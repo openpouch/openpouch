@@ -3,6 +3,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import {
   approveCommand,
+  availabilityCommand,
   dataCommand,
   deleteCommand,
   deployCommand,
@@ -84,7 +85,7 @@ async function runTool(run: () => Promise<CommandResult>): Promise<ReturnType<ty
         EXIT.UNEXPECTED,
         "internal",
         (e as Error).message,
-        "Unexpected failure — retry; if it persists, check network/credentials and report it.",
+        "Check the original target and any completed action before retrying. Keep credentials and logs private.",
       ),
     );
   }
@@ -130,10 +131,11 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
     "openpouch_init",
     {
       description:
-        "Initialize a project for openpouch: detects framework/build/env vars, writes deploy.manifest.json + deploy.policy.json (default policy: previews autonomous, production requires human approval), auto-matches an existing provider service by name. Idempotent.",
-      inputSchema: { ...cwdField, force: z.boolean().optional().describe("Overwrite existing manifest/policy") },
+        "Initialize a project for openpouch: detects framework/build/env vars, writes deploy.manifest.json + deploy.policy.json (default policy: previews autonomous, production requires human approval), auto-matches an existing provider service by name. Idempotent. Only enable agents with permission to edit this project’s AGENTS.md.",
+      inputSchema: { ...cwdField, force: z.boolean().optional().describe("Overwrite existing manifest/policy"),
+        agents: z.boolean().optional().describe("Opt in to a marked project-local AGENTS.md section. Default false.") },
     },
-    async ({ cwd, force }) => runTool(() => initCommand(makeCtx(cwd), { force: force === true })),
+    async ({ cwd, force, agents }) => runTool(() => initCommand(makeCtx(cwd), { force: force === true, agents: agents === true })),
   );
 
   server.registerTool(
@@ -158,47 +160,77 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
     async ({ cwd }) => runTool(() => planCommand(makeCtx(cwd))),
   );
 
+  const name = z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/);
+  const instantInput = z.object({
+    ...cwdField,
+    dir: z.string().optional().describe("Subfolder to deploy (e.g. `dist` for a built frontend) — default: the project folder itself (source trees build server-side)"),
+    envFile: z.string().optional().describe("Protected local dotenv file path. Use this for secrets, outside the project; values stay out of tool arguments."),
+    env: z
+      .record(z.string(), z.string())
+      .optional()
+      .describe("Env vars for the deployed app as NAME→value. Use this only for nonsecret configuration: tool arguments enter model context. Pass secrets through envFile. PORT/HOME are reserved."),
+    healthPath: z
+      .string()
+      .startsWith("/", "must be an origin-relative path like /api/health")
+      .optional()
+      .describe("Extra health check: after `/` answers, GET <path> must return 200 too (e.g. /api/health); recorded in the manifest so verify re-checks it"),
+    redactSecrets: z
+      .boolean()
+      .optional()
+      .describe("Compatibility option; claim links are always omitted, even if false. .openpouch/claim.json points to a protected file outside the project."),
+    volume: z
+      .boolean()
+      .optional()
+      .describe("Paid tiers: mount the account's persistent /data volume (keyed to account+project — survives redeploys). Dynamic apps only; denied with an honest fix on free tiers."),
+    alwaysOn: z
+      .boolean()
+      .optional()
+      .describe("Paid tiers: keep the container running (no scale-to-zero cold start). Capped per tier; denied with an honest fix when unavailable."),
+  }).strict();
+  const runInstant = ({ cwd, dir, app, envFile, env, healthPath, redactSecrets, volume, alwaysOn, slug, ifRevision }:
+    z.infer<typeof instantInput> & { app?: string; slug?: string; ifRevision?: string }) =>
+    runTool(() =>
+      instantCommand(makeCtx(cwd), dir, {
+        ...(envFile !== undefined ? { envFile } : {}),
+        ...(env !== undefined ? { vars: Object.entries(env).map(([k, v]) => `${k}=${v}`) } : {}),
+        redactSecrets: redactSecrets !== false,
+        ...(healthPath !== undefined ? { healthPath } : {}),
+        ...(volume === true ? { volume: true } : {}),
+        ...(alwaysOn === true ? { alwaysOn: true } : {}),
+        ...(app !== undefined ? { app } : {}),
+        ...(slug !== undefined ? { updateOnly: slug } : {}),
+        ...(ifRevision !== undefined ? { ifRevision } : {}),
+      }),
+    );
+
+  // A separate tool prevents an older server from dropping an unfamiliar field
+  // on a normal deploy. Keep both inputs strict to catch a misrouted update.
   server.registerTool(
     "openpouch_deploy",
     {
       description:
-        "Zero-config INSTANT preview on openpouch's own infra — the `openpouch deploy` command (was CLI-only; Codex 2026-07-04). No account, no provider key, no manifest needed (a saved openpouch API key lifts the deploy into your tier; otherwise anonymous). Uploads the folder, builds on deploy (dynamic Node apps run in a container), probes health, and returns top-level `url`, `healthStatus` (+ `pending`), and a plain-language `summary` to relay to your human. The private claim link (a save token — like a password) is REDACTED from the result BY DEFAULT here, because tool results flow through chat context; it is saved locally to .openpouch/claim.json (0600, gitignored), so nothing is lost. Env var VALUES are secrets: injected into the container only, never in output or evidence (names only). For a full-stack app set healthPath (e.g. /api/health) so the deploy is held to its API too, not just `/`.",
-      inputSchema: {
-        ...cwdField,
-        dir: z.string().optional().describe("Subfolder to deploy (e.g. `dist` for a built frontend) — default: the project folder itself (source trees build server-side)"),
-        env: z
-          .record(z.string(), z.string())
-          .optional()
-          .describe("Env vars for the deployed app as NAME→value. Values are secrets (never surfaced; PORT/HOME are reserved and rejected)."),
-        healthPath: z
-          .string()
-          .startsWith("/", "must be an origin-relative path like /api/health")
-          .optional()
-          .describe("Extra health check: after `/` answers, GET <path> must return 200 too (e.g. /api/health); recorded in the manifest so verify re-checks it"),
-        redactSecrets: z
-          .boolean()
-          .optional()
-          .describe("Default TRUE (unlike the CLI flag): the private claim link is omitted from the result and kept only in .openpouch/claim.json. Set false to include it — only in a private context, never in a shared report."),
-        volume: z
-          .boolean()
-          .optional()
-          .describe("Paid tiers: mount the account's persistent /data volume (keyed to account+project — survives redeploys). Dynamic apps only; denied with an honest fix on free tiers."),
-        alwaysOn: z
-          .boolean()
-          .optional()
-          .describe("Paid tiers: keep the container running (no scale-to-zero cold start). Capped per tier; denied with an honest fix when unavailable."),
-      },
+        "Publish a public preview of a reviewed folder with permission. Check openpouch_availability for a new link. Anonymous access and capacity depend on the host. This tool can create a new URL or replace an existing named app. Use openpouch_list and openpouch_update to preserve an existing link. Check url, healthStatus and the actual feature before sharing. Keep keys, private claim material, runtime values and logs out of chat. The local .openpouch/claim.json pointer is private. Prefer envFile over inline values.",
+      annotations: { destructiveHint: true, readOnlyHint: false },
+      inputSchema: instantInput.extend({
+        app: name.optional().describe("Account-owned app name. If absent from the account, a new link is created."),
+      }),
     },
-    async ({ cwd, dir, env, healthPath, redactSecrets, volume, alwaysOn }) =>
-      runTool(() =>
-        instantCommand(makeCtx(cwd), dir, {
-          ...(env !== undefined ? { vars: Object.entries(env).map(([k, v]) => `${k}=${v}`) } : {}),
-          redactSecrets: redactSecrets !== false,
-          ...(healthPath !== undefined ? { healthPath } : {}),
-          ...(volume === true ? { volume: true } : {}),
-          ...(alwaysOn === true ? { alwaysOn: true } : {}),
-        }),
-      ),
+    runInstant,
+  );
+
+  server.registerTool(
+    "openpouch_update",
+    {
+      description: "Update exactly one live URL on the signed-in account. Match the project, latest preview and URL to openpouch_list. Keep conflicting history and stop. Without a local revision, review the live source with the owner first and pass ifRevision. Never substitute a newer ID to retry. For an unnamed link choose an unused app name. Back up files first. Sessions can disconnect. If unavailable or rejected, never fall back to openpouch_deploy.",
+      annotations: { destructiveHint: true, readOnlyHint: false },
+      inputSchema: instantInput.extend({
+        app: name.describe("Current app name or an unused name for an unnamed link."),
+        slug: z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/).describe("Exact owned deployment slug from openpouch_list, without a domain or URL."),
+        ifRevision: z.string().regex(/^[a-f0-9]{32}$/).optional().describe("Reviewed code revision from openpouch_list. Required without a local base. Cannot override a mismatch."),
+        volume: z.boolean().optional().describe("May only confirm an existing mount. Cannot attach new storage."),
+      }),
+    },
+    runInstant,
   );
 
   server.registerTool(
@@ -288,17 +320,27 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
     "openpouch_upgrade",
     {
       description:
-        "Get a hosted-checkout URL for a paid openpouch tier (plan). Payment is deliberately a HUMAN step: hand the returned checkoutUrl to your human — they pay in the browser at the Merchant of Record; agents never enter payment data and there is no pay tool. The account tier updates automatically after payment (verify with openpouch_whoami). Needs an API key; returns availablePlans in the error when the plan name is unknown.",
+        "Request a paid-plan checkout link only on the owner's explicit request for that plan. A link does not confirm capacity, payment or activation. Keep it private. The owner handles payment in the browser. Confirm activation via openpouch_whoami. Do not start a checkout to bypass a quota.",
       inputSchema: { plan: z.string().describe("Paid tier to buy, e.g. starter | pro | scale | business") },
     },
     async ({ plan }) => runTool(() => upgradeCommand(makeCtx(), plan)),
   );
 
   server.registerTool(
+    "openpouch_availability",
+    {
+      description: "Check new preview capacity before uploading. No project, key or upload. Only open indicates possible room. For the same URL, check the exact owned record with openpouch_list even if new capacity is full.",
+      inputSchema: z.object({}).strict(),
+      annotations: readOnly,
+    },
+    async () => runTool(() => availabilityCommand(makeCtx())),
+  );
+
+  server.registerTool(
     "openpouch_list",
     {
       description:
-        "List the instant-lane apps owned by the current openpouch account key: name (slug), kind (static/dynamic), status, live URL, and expiry. Read-only; needs an account key (anonymous previews aren't grouped under an account → an empty list with a signup pointer). Carries a plain-language `summary` to relay to your human. Pair with openpouch_delete to free a quota slot when a deploy hits a 'limit reached' error.",
+        "Read the signed-in account's live apps. Match the exact URL, current name and supportsExactUpdate before a revision. Anonymous previews are not listed. Missing or unknown links require an ownership check. An empty list is not permission to create or remove a deployment.",
       inputSchema: {},
       annotations: readOnly,
     },
@@ -309,7 +351,8 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
     "openpouch_delete",
     {
       description:
-        "Delete one of YOUR OWN instant-lane apps by name (slug) → frees a quota slot. This is the self-service fix for a 'limit reached' deploy error: list your apps, delete an unused one, redeploy. Owner-only — it uses your account key and the server verifies ownership, so you can never delete another account's app. Deleting an ephemeral preview is NOT a governed-production action, so it needs no approval (there is still no approve tool, D13). Returns the removed name + a plain-language `summary`.",
+        "Remove a specific account-owned app. This ends its public URL and may affect data or availability. Requires explicit permission to delete this exact slug. Verify the owner and URL with openpouch_list, check backups and stop if uncertain. Never remove an app to retry a deploy.",
+      annotations: { destructiveHint: true, readOnlyHint: false },
       inputSchema: {
         slug: z.string().describe("The app name (slug / subdomain) to delete — exactly as shown by openpouch_list"),
       },
@@ -321,7 +364,8 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
     "openpouch_data_push",
     {
       description:
-        "Replace a named app's persistent /data volume with a local directory's contents (L13 — the migration/restore primitive). The server stops the app for the write and restarts it health-gated, so files like a SQLite DB are never swapped under a running process. Owner-only (account key); file CONTENTS never appear in logs or results (counts/sizes only). Typical migration: export data from the old host (your own means — you own the code), then push it here.",
+        "Replace a named app's persistent /data volume with a local directory's contents (L13 — the migration/restore primitive). Updated servers stop all shared-volume writers, snapshot old data and accept only after required restarts pass health; failed restoration requires operator recovery. Use an offline export of regular files; data packing preserves dotfiles and build/dependency directories. Owner-only (account key); file CONTENTS never appear in logs or results (counts/sizes only). Typical migration: export data from the old host (your own means — you own the code), then push it here.",
+      annotations: { destructiveHint: true, readOnlyHint: false },
       inputSchema: {
         app: z.string().describe("The named app (created with deploy --app <name> --volume)"),
         dir: z.string().describe("Local directory whose contents REPLACE the app's /data"),
@@ -334,7 +378,7 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
     "openpouch_data_pull",
     {
       description:
-        "Download a named app's persistent /data volume as a gzipped tar file (L13 — the BACKUP primitive: your human's data is never locked in). Owner-only (account key). Writes the archive to a local path and returns its location + size.",
+        "Download a named app's persistent /data volume as a gzipped tar file (L13 — the BACKUP primitive: your human's data is never locked in). Owner-only (account key). Updated servers stop/resume shared-volume writers for a cold snapshot. Streams to a new private local file without overwriting an existing path and returns its location + size.",
       inputSchema: {
         app: z.string().describe("The named app whose /data to back up"),
         dest: z.string().optional().describe("Local file path for the backup (default: <app>-data.tgz)"),
@@ -348,9 +392,9 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
     "openpouch_data_ls",
     {
       description:
-        "List the files in a named app's persistent /data volume — names, sizes and timestamps only, never contents. Owner-only (account key). Use it to verify a data push/migration landed.",
+        "List the files in a named app's persistent /data volume — names, sizes and timestamps only, never contents. Owner-only (account key). Updated servers briefly stop and resume all shared-volume writers for a cold inventory; this affects availability.",
       inputSchema: { app: z.string().describe("The named app whose /data to list") },
-      annotations: readOnly,
+      // No readOnlyHint: taking a cold inventory stops/resumes runtime writers.
     },
     async ({ app }) => runTool(() => dataCommand(makeCtx(), "ls", app)),
   );
@@ -388,7 +432,7 @@ export function mcpCliResponse(argv: readonly string[]): string | undefined {
       `Protocol on stdin/stdout and waits for an MCP client, so register it in your`,
       `harness instead of running it by hand, e.g.:`,
       `  claude mcp add openpouch -- npx -y @openpouch/mcp`,
-      `13 tools (openpouch_deploy, _verify, _logs, _inspect, …) — and deliberately no`,
+      `19 tools (openpouch_availability, _deploy, _update, _verify, _logs, …) — and deliberately no`,
       `approve tool: production approval stays human-only in every harness.`,
       `Per-tool spec + one-command toolset probe from any shell: https://openpouch.dev/docs/MCP.md`,
       `Prefer a plain CLI? npx -y openpouch --help (same functions, --json output).`,

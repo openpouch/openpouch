@@ -30,6 +30,22 @@ describe("manifest", () => {
     expect(result.value.environments.production?.serviceId).toBe("srv-abc123");
   });
 
+  it("keeps sparse v0 environment maps and rejects unknown environment names after the parser upgrade", () => {
+    for (const key of ["preview", "staging", "production"]) {
+      const environments = { [key]: { provider: "render" } };
+      const result = parseManifest({ ...validManifest, environments });
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(Object.keys(result.value.environments)).toEqual([key]);
+      const policy = policySchema.parse({ version: 0, environments: { [key]: {} } });
+      expect(Object.keys(policy.environments)).toEqual([key]);
+      expect(policy.environments[key as "preview" | "staging" | "production"]).toEqual({ allow: [], requireApproval: [] });
+      expect(evaluateAction(policy, "production", "deploy-production")).toBe("denied");
+    }
+    expect(policySchema.parse({ version: 0 }).environments).toEqual({});
+    expect(parseManifest({ ...validManifest, environments: { dev: { provider: "render" } } }).ok).toBe(false);
+    expect(policySchema.safeParse({ version: 0, environments: { dev: {} } }).success).toBe(false);
+  });
+
   it("rejects unknown providers with a path-prefixed error", () => {
     const broken = structuredClone(validManifest) as Record<string, unknown>;
     (broken.environments as Record<string, { provider: string }>).production!.provider = "heroku";

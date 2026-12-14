@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, writeFile, stat } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, writeFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -12,6 +12,48 @@ async function freshStore() {
 }
 
 describe("instant-lane store", () => {
+  it("persists one independent code revision per imported app across activity and restarts", async () => {
+    const { dir, store } = await freshStore();
+    const now = Date.now();
+    const rows = await Promise.all(["a", "b"].map((hint) =>
+      store.create({ hint, bytes: 42, fileCount: 1, accountId: "owner", now })));
+    const legacy = { version: 0, deployments: rows.map((r) => ({ ...r, revision: undefined })) };
+    const path = join(dir, "registry.json");
+    await writeFile(path, JSON.stringify(legacy));
+    const migrated = new Store({ dataDir: dir });
+    await migrated.init(now);
+    const first = migrated.get(rows[0]!.id)!.revision;
+    const second = migrated.get(rows[1]!.id)!.revision;
+    expect(first).toMatch(/^[a-f0-9]{32}$/);
+    expect(second).toMatch(/^[a-f0-9]{32}$/);
+    expect(first).not.toEqual(second);
+    const reloaded = new Store({ dataDir: dir });
+    await reloaded.init(now);
+    expect(reloaded.get(rows[0]!.id)?.revision).toBe(first);
+    await reloaded.touchActivity(rows[0]!.id, now + 86_400_000);
+    const active = new Store({ dataDir: dir });
+    await active.init(now + 86_400_000);
+    expect(active.get(rows[0]!.id)?.revision).toBe(first);
+    expect(active.get(rows[1]!.id)?.revision).toBe(second);
+  });
+
+  it.each([
+    { revisionVersion: undefined, readinessVersion: 1, revision: "a".repeat(32) },
+    { revisionVersion: 1, readinessVersion: undefined, revision: "a".repeat(32) },
+    { revisionVersion: 1, readinessVersion: 1, revision: undefined },
+    { revisionVersion: 1, readinessVersion: 1, revision: "A".repeat(32) },
+    { revisionVersion: 1, readinessVersion: 1, revision: "a".repeat(31) },
+    { revisionVersion: 2, readinessVersion: 1, revision: "a".repeat(32) },
+  ])("rejects ambiguous code revisions %# without writing a replacement", async ({ revisionVersion, readinessVersion, revision }) => {
+    const { dir, store } = await freshStore();
+    const row = await store.create({ bytes: 42, fileCount: 1, now: Date.now() });
+    const path = join(dir, "registry.json");
+    const raw = JSON.stringify({ version: 0, readinessVersion, revisionVersion, deployments: [{ ...row, revision }] });
+    await writeFile(path, raw);
+    await expect(new Store({ dataDir: dir }).init(Date.now())).rejects.toThrow("Invalid deployment registry");
+    expect(await readFile(path, "utf8") === raw).toBe(true);
+  });
+
   it("sanitizeHint produces DNS-label-safe hints with a fallback", () => {
     expect(sanitizeHint("My Cool App!")).toBe("my-cool-app");
     expect(sanitizeHint("___")).toBe("joey");
@@ -146,11 +188,12 @@ describe("instant-lane store", () => {
     const rec = await store.create({ hint: "x", bytes: 1, fileCount: 1, now: 0, accountId: "acct_a" });
     const denied = await store.remove(rec.id, {}); // no accountId, no mgmt token
     expect(denied.ok).toBe(false);
-    if (!denied.ok) expect(denied.reason).toBe("bad-token");
+    if (!denied.ok) expect(denied.reason).toBe("not-owner");
     expect(store.get(rec.id)).toBeDefined();
-    // a truly anonymous unclaimed preview, by contrast, stays tokenlessly removable (M1 behaviour)
+    // An anonymous preview also needs its private claim capability.
     const anon = await store.create({ hint: "x", bytes: 1, fileCount: 1, now: 0 });
-    expect((await store.remove(anon.id, {})).ok).toBe(true);
+    expect((await store.remove(anon.id, {})).ok).toBe(false);
+    expect((await store.remove(anon.id, { claimToken: anon.claimToken })).ok).toBe(true);
   });
 
   it("sweepExpired removes only past-expiry deployments", async () => {
@@ -179,5 +222,34 @@ describe("instant-lane store", () => {
     await reopened.init();
     expect(reopened.get(rec.id)).toBeDefined(); // registry survived the burst and is valid JSON
     expect(reopened.get(rec.id)!.events.map((e) => e.message)).toContain("probe 9");
+  });
+});
+
+describe("readiness migration", () => {
+  it("defaults old custom paths to strict probes and marks new dynamic records only", async () => {
+    const { dir, store } = await freshStore();
+    const now = Date.now();
+    const dynamic = await store.create({ kind: "dynamic", bytes: 42, fileCount: 1, now });
+    const plain = await store.create({ kind: "static", bytes: 33, fileCount: 1, now });
+    expect(dynamic).toMatchObject({ readiness: "http-200" });
+    expect(plain).not.toHaveProperty("readiness");
+    const old = { ...dynamic, healthPath: "/health", readiness: undefined, revision: undefined };
+    await writeFile(join(dir, "registry.json"), JSON.stringify({ version: 0, deployments: [old] }));
+    await store.init(now);
+    expect(store.get(old.id)).toMatchObject({ readiness: "http-200", healthPath: "/health" });
+  });
+
+  it.each([
+    { readinessVersion: 2, readiness: "http-200" },
+    { readinessVersion: 1, readiness: undefined },
+    { readinessVersion: 1, readiness: "allow-all" },
+    { readinessVersion: 1, readiness: "legacy-http", healthPath: "/health" },
+    { readinessVersion: 1, readiness: "legacy-http", kind: "static" },
+    { readinessVersion: undefined, readiness: "legacy-http" },
+  ])("rejects malformed or mixed registry markers %#", async ({ readinessVersion, ...patch }) => {
+    const { dir, store } = await freshStore();
+    const item = await store.create({ kind: "dynamic", bytes: 1, fileCount: 1, now: Date.now() });
+    await writeFile(join(dir, "registry.json"), JSON.stringify({ version: 0, readinessVersion, revisionVersion: 1, deployments: [{ ...item, ...patch }] }));
+    await expect(store.init(Date.now())).rejects.toThrow("Invalid deployment registry");
   });
 });

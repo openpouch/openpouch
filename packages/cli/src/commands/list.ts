@@ -4,6 +4,7 @@ import {
   EXIT,
   errorResult,
   isProviderApiError,
+  validRevision,
   makeAdapter,
   resolveProviderApiKey,
   summarized,
@@ -43,17 +44,23 @@ export async function listCommand(ctx: CliContext): Promise<CommandResult> {
     return errorResult(EXIT.UNEXPECTED, "provider", "deployment list unavailable", "This is an internal wiring error.");
   }
   try {
-    const deployments = await adapter.listDeployments();
+    const deployments = (await adapter.listDeployments()).map(({ revision, ...row }) =>
+      validRevision(revision) ? { ...row, revision } : { ...row, supportsExactUpdate: false, revision: undefined });
     const human =
       deployments.length === 0
-        ? ["openpouch list — no live apps on your account", "  Deploy one: openpouch deploy"]
+        ? ["openpouch list — no live apps on your account", "  Missing an existing URL? Check the owning account or contact support before creating anything."]
         : [
             `openpouch list — ${deployments.length} live app${deployments.length === 1 ? "" : "s"}`,
             ...deployments.map(
               (d) =>
-                `  ${d.slug}  [${d.kind ?? "static"}${d.runtimeStatus ? `/${d.runtimeStatus}` : ""}]  expires ${friendlyUtc(d.expiresAt)}  ${d.url}`,
+                `  ${d.slug}  [${d.kind ?? "static"}${d.runtimeStatus ? `/${d.runtimeStatus}` : ""}]  app=${d.app ?? "(unnamed)"}  expires ${friendlyUtc(d.expiresAt)}  ${d.url}${d.revision ? `  revision=${d.revision}` : ""}`,
             ),
-            "  Remove one to free a slot: openpouch delete <name>",
+            ...(deployments.every((d) => d.supportsExactUpdate === true)
+              ? ["  Keep a link: openpouch deploy [dir] --app <name> --update-only <slug>",
+                "  If this folder has no recorded revision, review the live source first and pass --if-revision <reviewed-id>.",
+                "  Use the current app name, or choose an unused name for an unnamed link. Back up server files first."]
+              : ["  Exact-link updates are unconfirmed on this server. Contact support before changing an unnamed preview."]),
+            "  Remove an app only with explicit permission for that slug and a backup.",
           ];
     return summarized(
       EXIT.OK,
@@ -61,6 +68,8 @@ export async function listCommand(ctx: CliContext): Promise<CommandResult> {
       listDeploymentsSummary({
         authenticated: true,
         count: deployments.length,
+        unnamed: deployments.filter((d) => d.app === undefined).length,
+        exactSupported: deployments.every((d) => d.supportsExactUpdate === true),
         ...(deployments.length > 0
           ? { nextExpiry: deployments.map((d) => d.expiresAt).sort()[0] }
           : {}),

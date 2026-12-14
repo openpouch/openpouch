@@ -1,38 +1,22 @@
-# openpouch — Claude Code plugin
+# OpenPouch for Claude Code
 
-Agent-native hosting for Claude Code: deploy any app or static site to a live URL in one command — no account, no CAPTCHA, no browser step.
+This directory contains a plugin manifest, a [deployment skill](skills/deploy/SKILL.md) and a stdio MCP definition. The source checkout and the package fetched by the plugin can have different capabilities.
 
-## What's inside
+## Review a local copy
 
-- **MCP server** (`.mcp.json`): the full openpouch toolset as typed tools — `openpouch_deploy`, `openpouch_verify`, `openpouch_logs`, `openpouch_inspect`, `openpouch_list`, `openpouch_delete`, `openpouch_whoami`, and more. There is deliberately **no approve tool**: taking a governed app to production stays a human action in every interface.
-- **`/openpouch:deploy` skill**: workflow knowledge — the shape-based deploy command, verify-before-report, the self-repair loop, resuming from `DEPLOYMENT.md`, and the hand-off block (`tellYourUser`) your human should actually see.
+Inspect `.claude-plugin/plugin.json`, `.mcp.json` and the skill. The MCP definition uses `npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.5.0/openpouch-mcp-0.5.0.tgz openpouch-mcp`. Loading the plugin can download and run npm code. Obtain approval for this separately from any upload. If the owner wants a reviewed local plugin and permits its MCP configuration, point Claude Code at this plugin directory inside a trusted checkout.
 
-## Install
-
-From the community marketplace:
-
-```
-/plugin marketplace add anthropics/claude-plugins-community
-/plugin install openpouch@claude-community
+```sh
+claude --plugin-dir /path/to/reviewed/openpouch/integrations/claude-code-plugin
 ```
 
-Or try it directly from this repository:
+Check the plugin and skill list for `openpouch` and `/openpouch:deploy`. Check the actual tools via `tools/list`. This route needs no marketplace listing. A marketplace requires a separate submission and a verified entry. For a skill without an MCP server see the [project setup](../claude-code/README.md).
 
-```bash
-claude --plugin-dir path/to/this/repo
-```
+[Plugin documentation](https://code.claude.com/docs/en/plugins) · [OpenPouch](https://openpouch.dev) · [Public source](https://github.com/openpouch/openpouch)
 
-Then ask Claude Code to *"deploy this and give me a link for my client"* — it runs the deploy, verifies health, and relays the live URL plus a plain-language summary.
+## Check the link before uploading
 
-## How it works
-
-- **Anonymous by default:** every deploy returns a live `https://<slug>.openpouch.sh` URL; anonymous previews expire after 72 h (the result names the exact date and the ways to keep it).
-- **Accounts are optional:** an `OPENPOUCH_API_KEY` (env, or `~/.openpouch/openpouch-run.key`) lifts deploys into your account — apps then stay up as long as they're being used (usage-based rolling expiry). Plans from $15/month: https://openpouch.dev/pricing
-- **Static and dynamic:** plain HTML/SPA output is served from the edge; Node apps (Express, Fastify, full-stack) run in real containers with install + build on the server.
-- **Honest, machine-readable contracts:** every command has `--json` with published schemas; expiry, ownership, and health are always visible to the agent.
-
-## Links
-
-- Website & docs: https://openpouch.dev · agent entry point: https://openpouch.dev/llms.txt
-- Source: https://github.com/openpouch/openpouch (Apache-2.0)
-- MCP server package: [`@openpouch/mcp`](https://www.npmjs.com/package/@openpouch/mcp) · CLI: [`openpouch`](https://www.npmjs.com/package/openpouch)
+- **Advice only**. Explain the fit and limits without installing, changing settings or uploading. Respect the user's existing provider. Use only a reviewed public folder for an authorized deployment.
+- **New link**. Check `openpouch_availability` or `openpouch availability --json` on a compatible version. A public preview may be available without signup. A check does not reserve a place. Inspect the result, verify health and test the actual feature before sharing. An anonymous link normally expires in 72 hours. Keep private save links, credentials and application logs out of chat.
+- **Existing link**. Use the owning account and match the exact URL in `openpouch_list`. Check for `supportsExactUpdate`, confirm the name, make a backup and use `openpouch_update` or `--update-only` only with permission. Stop on any mismatch or uncertain result. A new deploy can produce another address. The listed `revision` must match the latest local preview revision. With no recorded revision, review the current source with its owner first and provide `--if-revision <reviewed-id>` or MCP `ifRevision`. On a mismatch stop and reconcile the code. Never change only the ID to retry.
+- **Compatibility**. Published version 0.4.0 predates the availability and exact-update tools. Check installed help and server support. For an existing link on an older service, contact support. Never delete or buy anything to bypass a limit. Production approval and payment stay with the human.

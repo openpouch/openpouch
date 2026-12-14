@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { inspectProjectFile, readProjectFile, writeProjectFile } from "./project-files.js";
 import { join } from "node:path";
 import {
   EVIDENCE_FILENAME,
@@ -11,19 +11,18 @@ export const DEPLOYMENT_MD_FILENAME = "DEPLOYMENT.md";
 
 /** Missing file → empty evidence; invalid file → throws (never silently overwrite history). */
 export async function readEvidence(dir: string): Promise<Evidence> {
-  let raw: string;
-  try {
-    raw = await readFile(join(dir, EVIDENCE_FILENAME), "utf8");
-  } catch {
-    return { version: 0, deployments: [] };
-  }
+  const raw = await readProjectFile(join(dir, EVIDENCE_FILENAME));
+  if (raw === undefined) return { version: 0, deployments: [] };
   return evidenceSchema.parse(JSON.parse(raw));
 }
 
 export async function writeEvidence(dir: string, evidence: Evidence): Promise<void> {
   const validated = evidenceSchema.parse(evidence);
-  await writeFile(join(dir, EVIDENCE_FILENAME), `${JSON.stringify(validated, null, 2)}\n`, "utf8");
-  await writeFile(join(dir, DEPLOYMENT_MD_FILENAME), renderDeploymentMd(validated), "utf8");
+  const data = `${JSON.stringify(validated, null, 2)}\n`;
+  if (Buffer.byteLength(data) > 16 * 1024 * 1024) throw new Error("archive existing deployment evidence before adding a new record");
+  await inspectProjectFile(join(dir, DEPLOYMENT_MD_FILENAME));
+  await writeProjectFile(join(dir, EVIDENCE_FILENAME), data);
+  await writeProjectFile(join(dir, DEPLOYMENT_MD_FILENAME), renderDeploymentMd(validated));
 }
 
 /** Append-only by convention: existing records are never mutated, newest first. */
@@ -67,6 +66,7 @@ export function renderDeploymentMd(evidence: Evidence): string {
     const detailLines: string[] = [];
     for (const [env, d] of latestByEnv) {
       const parts: string[] = [];
+      if (d.revision !== undefined) parts.push(`- Code revision: ${d.revision}. Stop if the owner's current revision differs. Reconcile source first.`);
       if (d.cliVersion !== undefined) parts.push(`- CLI: openpouch ${d.cliVersion}`);
       if (d.kind !== undefined || d.framework !== undefined) {
         parts.push(`- Kind: ${d.kind ?? "—"}${d.framework !== undefined ? ` · Framework: ${d.framework}` : ""}`);
@@ -115,9 +115,9 @@ export function renderDeploymentMd(evidence: Evidence): string {
     // file is read by a FRESH session that may have no global `openpouch`
     // binary — a bare command would exit 127 there (Codex F-02, 2026-07-12);
     // npx also resolves a locally/globally installed copy first.
-    const resumeHealthPath = evidence.deployments.find(
-      (d) => d.healthPath !== undefined && d.healthPath !== "/",
-    )?.healthPath;
+    // A previous app or a different environment must never supply a command.
+    const currentPath = evidence.deployments[0]?.healthPath;
+    const resumeHealthPath = currentPath && /^\/[A-Za-z0-9._/-]+$/.test(currentPath) ? currentPath : undefined;
     const verifyCmd = resumeHealthPath !== undefined ? `npx -y openpouch verify --json --health-path ${resumeHealthPath}` : "npx -y openpouch verify --json";
     lines.push("## Resume after context loss", "");
     lines.push("An agent returning to this project re-establishes state with:", "");
@@ -130,7 +130,7 @@ export function renderDeploymentMd(evidence: Evidence): string {
     lines.push("- `npx -y openpouch logs --json` — recent install/build/app output (shows why a deploy is unhealthy)");
     lines.push("");
     lines.push(
-      "If this was an instant preview, the private claim link (a save token — treat it like a password) is saved to `.openpouch/claim.json` (mode 0600, gitignored) — never in this file.",
+      "For an anonymous preview, let the owner use the private claim link before expiry. Treat `.openpouch/claim.json` as private. Older clients may include the capability itself. Never copy it into chat.",
     );
     lines.push("");
     // Self-repair runbook (Hermes 2026-07-04): resume tells an agent where it
@@ -142,14 +142,14 @@ export function renderDeploymentMd(evidence: Evidence): string {
     // `deploy .` or `deploy dist` — a hard-coded `deploy .` here contradicted a
     // bare-`deploy` first run (Codex 2026-07-05).
     lines.push(
-      "3. Redeploy — instant lane: rerun the same deploy command you used first (`npx -y openpouch deploy [dir] --json`; each redeploy gets a NEW preview URL); governed lane: `npx -y openpouch preview`.",
+      "3. Confirm the intended URL and authorization before any retry. For the same link, use `openpouch list --json` on the owning account and match the full URL, live slug and `supportsExactUpdate: true`. Keep the name or choose an unused name for an unnamed link. Back up files first. Then `openpouch deploy <dir> --app <name> --update-only <slug> --redact-secrets --json` or `openpouch_update`. Keep the health path. Require updated=true and the original URL. If unsupported or uncertain, stop. A plain deploy can create another URL. For a new link only, check `openpouch availability --json` first. For a mapped provider, use `openpouch preview` under project policy.",
     );
     lines.push(
       resumeHealthPath !== undefined
         ? `4. \`${verifyCmd}\` — proves \`/\` AND the API path, not just the shell.`
         : "4. `npx -y openpouch verify --json` — for a full-stack app add `--health-path /api/...` so the API is proven too, not just `/`.",
     );
-    lines.push("5. Repeat until it passes. Never share a URL that isn't healthy.");
+    lines.push("5. Stop on uncertainty. Report the verified URL and limits. Never share a URL as healthy without checking it.");
     lines.push("");
   }
   return lines.join("\n");

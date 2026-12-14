@@ -71,3 +71,23 @@ describe("CaddyAdminRouter", () => {
     expect(calls.every((c) => c.origin === "http://127.0.0.1:2019")).toBe(true);
   });
 });
+
+describe("Caddy admin failure propagation", () => {
+  it.each(["GET", "DELETE"])("does not treat %s 500 or a transport failure as a missing route", async (method) => {
+    for (const failure of ["status", "network"]) {
+      const calls: string[] = [];
+      const fetchImpl = (async (_url: unknown, init?: RequestInit) => {
+        calls.push(init?.method ?? "GET");
+        if (failure === "network") throw new Error("synthetic connection refused");
+        return new Response("fictional-private-detail", { status: 500 });
+      }) as typeof fetch;
+      const router = new CaddyAdminRouter({ ...CFG, fetchImpl });
+      await expect(router.sync(method === "GET" ? ["app.test"] : [])).rejects.toThrow();
+      expect(calls).toEqual([method]);
+    }
+  });
+  it("accepts an already absent route on deletion", async () => {
+    const router = new CaddyAdminRouter({ ...CFG, fetchImpl: (async () => new Response("", { status: 404 })) as typeof fetch });
+    await expect(router.sync([])).resolves.toBeUndefined();
+  });
+});

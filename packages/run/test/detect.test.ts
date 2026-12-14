@@ -69,9 +69,14 @@ describe("classifyUpload", () => {
     expect((await classifyUpload(dir)).kind).toBe("static-build");
   });
 
-  it("a build script with NO SPA markers stays static (e.g. a prebuilt site)", async () => {
+  it("an explicit build without SPA markers must build before publication", async () => {
     const dir = await fixture({ "package.json": JSON.stringify({ name: "site", scripts: { build: "x" } }), "index.html": "<h1>prebuilt</h1>" });
-    expect((await classifyUpload(dir)).kind).toBe("static");
+    expect((await classifyUpload(dir)).kind).toBe("static-build");
+  });
+
+  it("a custom static generator without index.html or src is built before publication", async () => {
+    const dir = await fixture({ "package.json": JSON.stringify({scripts:{build:"node build.cjs"}}), "build.cjs":"", "private-source.txt":"synthetic-private-source" });
+    expect((await classifyUpload(dir)).kind).toBe("static-build");
   });
 
   it("a server entry takes precedence over static-build (dynamic, even with a build script + src/)", async () => {
@@ -99,9 +104,9 @@ describe("classifyUpload", () => {
     expect(await classifyUpload(dir)).toEqual({ kind: "static" });
   });
 
-  it("malformed package.json is treated as static (fail-safe)", async () => {
+  it("malformed package.json fails closed rather than publishing server source", async () => {
     const dir = await fixture({ "package.json": "{ not json", "server.js": "" });
-    expect(await classifyUpload(dir)).toEqual({ kind: "static" });
+    await expect(classifyUpload(dir)).rejects.toThrow("invalid or unreadable package.json");
   });
 
   it("reports a lockfile when present (npm ci is usable)", async () => {

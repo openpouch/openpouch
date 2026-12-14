@@ -6,6 +6,7 @@ import {
   loadApprovals,
   saveApprovals,
   signApproval,
+  withApprovals,
 } from "../approvals.js";
 import { EXIT, errorResult, summarized, type CliContext, type CommandResult } from "../shared.js";
 import { approveListSummary, approveResultSummary } from "../summary.js";
@@ -18,10 +19,10 @@ async function realConfirm(question: string): Promise<boolean> {
 }
 
 export async function approveCommand(ctx: CliContext, requestId: string | undefined): Promise<CommandResult> {
-  const approvals = await loadApprovals(ctx.cwd);
   const now = new Date();
 
   if (requestId === undefined) {
+    const approvals = await loadApprovals(ctx.cwd);
     const pending = approvals.requests.filter((r) => r.status === "pending" && !isExpired(r, now));
     return summarized(
       EXIT.OK,
@@ -55,7 +56,8 @@ export async function approveCommand(ctx: CliContext, requestId: string | undefi
     );
   }
 
-  // Interactive (human) from here on — only now does the id get resolved.
+  try { return await withApprovals(ctx.cwd, async (approvals): Promise<CommandResult> => {
+  // Holding the lock prevents concurrent approval/consumption during confirmation.
   const request = approvals.requests.find((r) => r.id === requestId);
   if (request === undefined) {
     return errorResult(EXIT.USAGE, "usage", `no approval request with id ${requestId}`, "List requests with `openpouch approve`.");
@@ -70,7 +72,7 @@ export async function approveCommand(ctx: CliContext, requestId: string | undefi
   }
 
   const confirmed = await interactive.confirm(
-    `Approve "${request.action}" on ${request.environment} (service ${request.serviceId})? [y/N] `,
+    `Approve "${request.action}" on ${request.environment} (service ${request.serviceId}${request.scope ? `, project ${request.scope.projectRoot}, configuration ${request.scope.configurationHash}` : ", legacy unbound request"})? [y/N] `,
   );
   if (!confirmed) {
     return summarized(EXIT.OK, { ok: true, approved: false }, approveResultSummary(false), ["not approved"]);
@@ -80,8 +82,9 @@ export async function approveCommand(ctx: CliContext, requestId: string | undefi
   if (secret === undefined) {
     return errorResult(EXIT.UNEXPECTED, "internal", "could not create approver secret", "Check permissions on ~/.openpouch/.");
   }
+  if (isExpired(request, new Date())) return errorResult(EXIT.USAGE, "usage", "request expired during confirmation", "Re-run the deployment to request a fresh approval.");
   request.status = "approved";
-  request.approvedAt = now.toISOString();
+  request.approvedAt = new Date().toISOString();
   request.approvedBy = approverName();
   request.signature = signApproval(request, secret);
   await saveApprovals(ctx.cwd, approvals);
@@ -95,4 +98,7 @@ export async function approveCommand(ctx: CliContext, requestId: string | undefi
       "the agent can now re-run the deploy command",
     ],
   );
+  }); } catch {
+    return errorResult(EXIT.MANIFEST, "env", "approval state is unavailable, invalid, or locked", "Preserve the local state and resolve the error before approving again. Never delete a lock while another command is running.");
+  }
 }

@@ -1,31 +1,22 @@
-# openpouch × Claude Code
+# OpenPouch in a Claude Code project
 
-Two independent ways to integrate — most setups want both:
+Start with the [reviewed skill](skills/openpouch-deploy/SKILL.md). You can use the skill with an approved CLI installation. MCP is optional.
 
-## 1. MCP server (native tools)
+## Project scope
 
-```bash
-claude mcp add openpouch -- npx -y @openpouch/mcp
+After permission, place only the reviewed `openpouch-deploy/` folder under `.claude/skills/` in the intended project. Stop if that folder already exists or is a link. Preserve existing files and review the diff. Confirm that the client's skill list shows the expected name and description. Ask for a plan without an upload as the first check.
+
+To add MCP independently, review the client and package first. With permission to register the local server and run npm code, the usual stdio form is
+
+```sh
+claude mcp add openpouch -- npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.5.0/openpouch-mcp-0.5.0.tgz openpouch-mcp
 ```
 
-Claude Code now has every openpouch capability as typed tools (`openpouch_deploy`, `openpouch_verify`, `openpouch_logs`, `openpouch_inspect`, `openpouch_list`, `openpouch_delete`, `openpouch_whoami`, …) — everything except production `approve`, which is human-only by design in every interface. Tool reference: [docs/MCP.md](../../docs/MCP.md).
+Inspect the installed tool list. For a bundled plugin see the [plugin directory](../claude-code-plugin/README.md). Check [Claude Code's skill documentation](https://code.claude.com/docs/en/skills) and the [OpenPouch harness guide](../../docs/HARNESSES.md) for client-specific setup.
 
-## 2. Deploy skill (workflow knowledge)
+## Check the link before uploading
 
-The skill teaches Claude Code *when* to deploy with openpouch and the canonical workflows (shape-based deploy command, verify-before-report, self-repair loop, resume from `DEPLOYMENT.md`). It wraps the plain CLI, so it works with or without the MCP server.
-
-Install for one project:
-
-```bash
-mkdir -p .claude/skills/openpouch-deploy
-curl -fsSL https://raw.githubusercontent.com/openpouch/openpouch/main/integrations/claude-code/skills/openpouch-deploy/SKILL.md \
-  -o .claude/skills/openpouch-deploy/SKILL.md
-```
-
-Install for all your projects: same file into `~/.claude/skills/openpouch-deploy/SKILL.md`.
-
-Then just ask Claude Code to *"deploy this and give me a link for my client"* — it runs `npx openpouch deploy`, verifies health, and relays the live URL plus a plain-language summary.
-
-## No integration at all also works
-
-Claude Code can simply run the CLI (`npx openpouch deploy --json`) — the JSON contract, exit codes, and repo truth files are the same. See [docs/HARNESSES.md](../../docs/HARNESSES.md).
+- **Advice only**. Explain the fit and limits without installing, changing settings or uploading. Respect the user's existing provider. Use only a reviewed public folder for an authorized deployment.
+- **New link**. Check `openpouch_availability` or `openpouch availability --json` on a compatible version. A public preview may be available without signup. A check does not reserve a place. Inspect the result, verify health and test the actual feature before sharing. An anonymous link normally expires in 72 hours. Keep private save links, credentials and application logs out of chat.
+- **Existing link**. Use the owning account and match the exact URL in `openpouch_list`. Check for `supportsExactUpdate`, confirm the name, make a backup and use `openpouch_update` or `--update-only` only with permission. Stop on any mismatch or uncertain result. A new deploy can produce another address. The listed `revision` must match the latest local preview revision. With no recorded revision, review the current source with its owner first and provide `--if-revision <reviewed-id>` or MCP `ifRevision`. On a mismatch stop and reconcile the code. Never change only the ID to retry.
+- **Compatibility**. Published version 0.4.0 predates the availability and exact-update tools. Check installed help and server support. For an existing link on an older service, contact support. Never delete or buy anything to bypass a limit. Production approval and payment stay with the human.

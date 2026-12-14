@@ -60,6 +60,36 @@ describe("op-docker wrapper (B1 privilege boundary)", () => {
   const run = (args: string[]) => exec("bash", [SCRIPT, ...args], { env });
   const captured = async () => (existsSync(capture) ? (await readFile(capture, "utf8")).split("\n") : []);
 
+  it("distinguishes missing containers from Docker outages", async () => {
+    await writeFile(fakeDocker, '#!/bin/bash\necho "Cannot connect to Docker daemon" >&2\nexit 1\n');
+    await expect(run(["state", "demo"])).rejects.toThrow("container state unavailable");
+    await writeFile(fakeDocker, '#!/bin/bash\necho "Error: No such object: op-app-demo" >&2\nexit 1\n');
+    expect((await run(["state", "demo"])).stdout.trim()).toBe("missing");
+  });
+
+  it("accepts Docker 29 lowercase missing-object errors without hiding outages", async () => {
+    await writeFile(fakeDocker, '#!/bin/bash\necho "error: no such object: op-app-demo" >&2\nexit 1\n');
+    expect((await run(["state", "demo"])).stdout.trim()).toBe("missing");
+    await writeFile(fakeDocker, '#!/bin/bash\necho "error: no such container: op-build-demo" >&2\nexit 1\n');
+    await expect(run(["cancelbuild", "demo"])).resolves.toBeDefined();
+    await writeFile(fakeDocker, '#!/bin/bash\necho "error: permission denied" >&2\nexit 1\n');
+    await expect(run(["state", "demo"])).rejects.toThrow("container state unavailable");
+  });
+
+  it("only inspects the fixed container environment for private runtime recovery", async () => {
+    await run(["env", "demo"]);
+    expect(await captured()).toEqual(["inspect", "-f", "{{json .Config.Env}}", "op-app-demo", ""]);
+    await expect(run(["env", "../other"])).rejects.toThrow("invalid slug");
+  });
+
+  it("cancels only the fixed build container and propagates Docker outages", async () => {
+    await run(["cancelbuild", "demo"]);
+    expect(await captured()).toEqual(["rm", "-f", "op-build-demo", ""]);
+    await expect(run(["cancelbuild", "../other"])).rejects.toThrow("invalid slug");
+    await writeFile(fakeDocker, '#!/bin/bash\necho "Docker unavailable" >&2\nexit 1\n');
+    await expect(run(["cancelbuild", "demo"])).rejects.toThrow("build cleanup failed");
+  });
+
   it("build constructs the fixed hardened profile and passes installCmd intact", async () => {
     await run(["build", "demo", "npm ci --ignore-scripts ; echo pwned"]);
     const lines = await captured();

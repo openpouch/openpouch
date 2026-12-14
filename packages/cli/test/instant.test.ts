@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, writeFile, mkdir } from "node:fs/promises";
+import { link, symlink, mkdtemp, readFile, realpath, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import type { ProviderAdapter } from "@openpouch/core";
+import { dirname, join } from "node:path";
+import { defaultPolicy, type ProviderAdapter } from "@openpouch/core";
 import { describe, expect, it } from "vitest";
 import { collectDotenvExcludes, instantCommand } from "../src/commands/instant.js";
 import type { CliContext } from "../src/shared.js";
+import { run } from "../src/main.js";
 
 /** A ProviderAdapter mock that also carries the instant-lane primitive. */
 function mockRunAdapter() {
@@ -58,7 +59,8 @@ describe("openpouch deploy (instant lane)", () => {
 
     // R5: the live link is the primary result — promoted to the top level, ready to share.
     expect(result.json.url).toBe("https://cool-site-zzz999.openpouch.sh");
-    expect(result.json.claimUrl).toBe("https://openpouch.sh/claim/x-zzz999?token=tok");
+    expect(result.json.claimUrl).toBeUndefined();
+    expect(result.json.claimUrlRedacted).toBe(true);
     // The claim link carries a secret token — flagged private so agents don't leak it (OpenClaw 2026-06-29).
     expect(result.json.claimUrlIsPrivate).toBe(true);
     // A live (static) deploy is reachable immediately — not flagged pending (R9.10),
@@ -94,7 +96,9 @@ describe("openpouch deploy (instant lane)", () => {
     // it to a pointer, and the real link is persisted privately in .openpouch/claim.json.
     expect(evidenceRaw).not.toContain("token=");
     expect(evidence.deployments[0].notes).toContain(".openpouch/claim.json");
-    const claim = JSON.parse(await readFile(join(cwd, ".openpouch", "claim.json"), "utf8"));
+    const pointer = JSON.parse(await readFile(join(cwd, ".openpouch", "claim.json"), "utf8"));
+    expect(pointer.claimToken).toBeUndefined();
+    const claim = JSON.parse(await readFile(pointer.privateFile, "utf8"));
     expect(claim.claimUrl).toBe("https://openpouch.sh/claim/x-zzz999?token=tok");
     expect(claim.claimToken).toBe("tok");
     // …and .openpouch/ is gitignored so the private link never enters git history.
@@ -130,7 +134,9 @@ describe("openpouch deploy (instant lane)", () => {
     expect(result.json.summary as string).toContain("deliberately left out");
     expect(result.json.summary as string).toContain(".openpouch/claim.json");
     // …but the real link is still saved locally (0600) so nothing is lost.
-    const claim = JSON.parse(await readFile(join(cwd, ".openpouch", "claim.json"), "utf8"));
+    const pointer = JSON.parse(await readFile(join(cwd, ".openpouch", "claim.json"), "utf8"));
+    expect(pointer.claimToken).toBeUndefined();
+    const claim = JSON.parse(await readFile(pointer.privateFile, "utf8"));
     expect(claim.claimUrl).toBe("https://openpouch.sh/claim/x-zzz999?token=tok");
   });
 
@@ -448,6 +454,21 @@ describe("openpouch deploy (instant lane)", () => {
     expect(result.human.join("\n")).toContain("saves data locally");
   });
 
+  it.each([true, false])("reports only server-confirmed storage, even when --volume was requested (confirmed=%s)", async (confirmed) => {
+    const cwd = await tmpProject("data-app");
+    await writeFile(join(cwd, "package.json"), JSON.stringify({ name: "data-app", dependencies: { "better-sqlite3": "^9" } }));
+    const base = mockRunAdapter();
+    const ctx: CliContext = { cwd, env: {}, probeUrl: healthyProbe, createAdapter: () => ({ ...base,
+      instantDeploy: async (...args: Parameters<typeof base.instantDeploy>) => ({ ...await base.instantDeploy(...args),
+        ...(confirmed ? { storage: { volumeMounted: true, persistentPath: "/data" as const, otherWrites: "ephemeral" as const } } : {}) }),
+    }) };
+    const result = await instantCommand(ctx, ".", { volume: true });
+    expect(result.exitCode).toBe(0);
+    expect(result.json.dataDurability).toMatchObject({ mode: confirmed ? "mixed" : "unverified", ephemeral: !confirmed,
+      persistentPaths: confirmed ? ["/data"] : [], applicationWritesVerified: false });
+    expect(String(result.json.summary)).toContain(confirmed ? "Writes elsewhere are NOT kept" : "not confirmed by the server");
+  });
+
   it("flags a live-but-unhealthy deploy as degraded so the agent fixes it before sharing (P0)", async () => {
     // The container reports `live`, but GET / returns 404 (e.g. an Express server
     // serving an unbuilt React dist/). The deploy "succeeds" — but handing this
@@ -476,7 +497,7 @@ describe("openpouch deploy (instant lane)", () => {
     expect(result.json.tellYourUser).toBeUndefined();
   });
 
-  it("OPENPOUCH_INSTANT_SMOKE_TIMEOUT_MS=0 disables the health check (reports healthy, no probe)", async () => {
+  it("OPENPOUCH_INSTANT_SMOKE_TIMEOUT_MS=0 disables the health check (reports unverified, no probe)", async () => {
     const cwd = await tmpProject("nocheck");
     let probed = false;
     const ctx: CliContext = {
@@ -490,16 +511,18 @@ describe("openpouch deploy (instant lane)", () => {
     };
     const result = await instantCommand(ctx);
     expect(result.exitCode).toBe(0);
+    expect(result.json.tellYourUser).toBeUndefined();
+    expect(result.json.summary).toContain("has not been checked");
     expect(probed).toBe(false); // budget 0 → never probes
-    expect(result.json.healthStatus).toBe("healthy");
+    expect(result.json.healthStatus).toBe("unverified");
   });
 
   it("does not pack openpouch's own deploy artifacts into the upload bundle (Fix F, Codex 2026-07-01)", async () => {
     // A follow-up deploy: artifacts from a prior deploy already sit in the folder.
     // They belong in the repo, but must not be re-uploaded (file count grew 17->20).
     const cwd = await tmpProject("repack");
-    await writeFile(join(cwd, "deploy.manifest.json"), "{}");
-    await writeFile(join(cwd, "deploy.policy.json"), "{}");
+    await writeFile(join(cwd, "deploy.manifest.json"), JSON.stringify({ version: 0, project: { name: "repack" }, environments: {} }));
+    await writeFile(join(cwd, "deploy.policy.json"), JSON.stringify(defaultPolicy()));
     await writeFile(join(cwd, "deploy.evidence.json"), '{"version":0,"deployments":[]}');
     await writeFile(join(cwd, "DEPLOYMENT.md"), "# old");
     let captured: Uint8Array | undefined;
@@ -772,6 +795,23 @@ describe("openpouch deploy — failure-path legibility (OpenClaw suite run 2026-
     expect(result.human.join("\n")).toContain("Error: boom at server.js:2");
   });
 
+  it("keeps local runtime values out of build failures from an older host", async () => {
+    const dir = await tmpProject("private-output");
+    const values = ["fictional-private", "fictional-private-extension"];
+    class ExampleError extends Error {
+      readonly category = "provider";
+      readonly fix = "Review " + values[0];
+      readonly status = 422;
+      readonly serverLogs = "[build] " + values[1] + "\n[app] readable " + values[0] + "\x1b[0m\n";
+    }
+    const adapter = { ...mockRunAdapter(), instantDeploy: async () => { throw new ExampleError("error " + values[0]); } };
+    const ctx: CliContext = { cwd: dir, env: {}, createAdapter: () => adapter, probeUrl: healthyProbe };
+    const result = await instantCommand(ctx, undefined, {vars: ["FIRST="+values[0], "SECOND="+values[1]]});
+    expect(result.exitCode).toBe(5);
+    expect(JSON.stringify(result)).not.toMatch(/fictional-private|extension|\\u001b/);
+    expect(result.human.join("\n")).toContain("[app] readable [REDACTED]");
+  });
+
   it("maps the server's empty-upload 400 to a usage error (backstop behind the local preflight)", async () => {
     const dir = await tmpProject("weird-app");
     class FakeNoFilesError extends Error {
@@ -925,5 +965,474 @@ describe("openpouch deploy on a governed project — the migration intent fork (
     expect(result.json.migratingFrom).toEqual(["render"]);
     expect(result.human.join("\n")).toContain("rollback anchor");
     expect(result.human.join("\n")).toContain("data push");
+  });
+});
+
+
+describe("harness secret and verification boundaries", () => {
+  it("redactSecrets false cannot expose a claim capability in CLI results", async () => {
+    const cwd = await tmpProject("always-redacted");
+    const result = await instantCommand({ cwd, env: {}, createAdapter: () => mockRunAdapter(), probeUrl: healthyProbe }, undefined, { redactSecrets: false });
+    expect(result.exitCode).toBe(0); expect(JSON.stringify(result)).not.toContain("token=tok"); expect(result.json.claimUrl).toBeUndefined();
+  });
+  it("preflights external claim storage before any upload", async () => {
+    const cwd = await tmpProject("unsafe-home"); let uploads=0;
+    const adapter = { ...mockRunAdapter(), instantDeploy: async () => { uploads++; return mockRunAdapter().instantDeploy(new Uint8Array()); } };
+    const result = await instantCommand({ cwd, env: { OPENPOUCH_HOME: cwd }, createAdapter: () => adapter });
+    expect(result.exitCode).toBe(3); expect(uploads).toBe(0);
+  });
+  it("invalid health paths and malformed secret assignments fail without echoing values", async () => {
+    const cwd = await tmpProject("unsafe-args"); let uploads=0;
+    const adapter = { ...mockRunAdapter(), instantDeploy: async () => { uploads++; return mockRunAdapter().instantDeploy(new Uint8Array()); } };
+    const ctx = { cwd, env: {}, createAdapter: () => adapter };
+    const badPath = await instantCommand(ctx, undefined, { healthPath: "//elsewhere.invalid" }); expect(badPath.exitCode).toBe(2);
+    const badVar = await instantCommand(ctx, undefined, { vars: ["fictional-private-marker"] }); expect(badVar.exitCode).toBe(2); expect(JSON.stringify(badVar)).not.toContain("fictional-private-marker");
+    const home = await mkdtemp(join(tmpdir(), "op-env-fixture-")); const path=join(home,"config"); await writeFile(path, "fictional-private-marker");
+    const badFile = await instantCommand(ctx, undefined, { envFile: path }); expect(badFile.exitCode).toBe(2); expect(JSON.stringify(badFile)).not.toContain("fictional-private-marker"); expect(uploads).toBe(0);
+  });
+  it("uses server-acknowledged environment names and labels old-server evidence unverified", async () => {
+    const cwd = await tmpProject("env-ack");
+    const adapter = { ...mockRunAdapter(), instantDeploy: async () => ({ ...await mockRunAdapter().instantDeploy(new Uint8Array()), envVarNames: ["RETAINED_NAME"] }) };
+    const result = await instantCommand({ cwd, env: {}, createAdapter: () => adapter, probeUrl: healthyProbe });
+    expect(result.json.envVars).toEqual(["RETAINED_NAME"]); expect(result.json.envVarsVerified).toBe(true);
+    const evidence=JSON.parse(await readFile(join(cwd,"deploy.evidence.json"),"utf8")); expect(evidence.deployments[0].envVarNames).toEqual(["RETAINED_NAME"]);
+    const old = await instantCommand({ cwd, env: {}, createAdapter: () => mockRunAdapter(), probeUrl: healthyProbe }); expect(old.json.envVarsVerified).toBe(false);
+  });
+});
+
+describe("exact updates via CLI", () => {
+  const slug = "atelier-abc123";
+  const url = `https://${slug}.openpouch.sh`;
+  const item = { id: slug, slug, status: "live", url, supportsExactUpdate: true, revision: "a".repeat(32) as string | undefined };
+  const options = { app: "studio", updateOnly: slug };
+  const bare = ["deploy", ".", "--app", "studio", "--update-only", slug, "--json"];
+  const args = [...bare, "--if-revision", item.revision!];
+
+  it("stops a stale handoff before accepting any local configuration or uploading", async () => {
+    const { ctx, calls } = await setup();
+    const evidence = join(ctx.cwd, "deploy.evidence.json");
+    const saved = JSON.stringify({ version: 0, deployments: [{ id: slug, url, environment: "preview",
+      provider: "openpouch-run", status: "live", deployedAt: "2026-07-14T00:00:00.000Z", revision: "c".repeat(32) }] });
+    await writeFile(evidence, saved);
+    for (const argv of [bare, args]) {
+      const result = await run([...argv, "--env-file", "unreadable"], ctx);
+      expect(result.exitCode).toBe(2);
+      expect(result.output).toContain("revision");
+      expect(result.output).toContain("--update-only");
+      expect(await readFile(evidence, "utf8")).toBe(saved);
+    }
+    expect(calls).toHaveLength(0);
+  });
+
+  it("requires the reviewed revision for a fresh checkout and verifies the returned revision", async () => {
+    const { ctx, calls } = await setup();
+    expect((await run(bare, ctx)).exitCode).toBe(2);
+    expect((await run([...bare, "--if-revision", "c".repeat(32)], ctx)).exitCode).toBe(2);
+    expect(calls).toHaveLength(0);
+    const success = await run(args, ctx);
+    expect(success.exitCode).toBe(0);
+    expect(calls[0]).toMatchObject({ baseRevision: "a".repeat(32), updateOnly: slug });
+    const updated = JSON.parse(success.output);
+    expect(updated.revision).toBe("b".repeat(32));
+    expect(JSON.parse(await readFile(join(ctx.cwd, "deploy.evidence.json"), "utf8")).deployments[0].revision).toBe(updated.revision);
+    expect((await run(bare, ctx)).exitCode).toBe(0);
+    expect(calls[1]).toMatchObject({ baseRevision: updated.revision });
+  });
+
+  it.each([undefined, "abc", "A".repeat(32), "a".repeat(31), "a".repeat(33)])(
+    "stops when the owner list lacks a valid revision %#", async (revision) => {
+      const { ctx, calls } = await setup([{ ...item, revision }]);
+      const result = await run(args, ctx);
+      expect(result.exitCode).toBe(5);
+      expect(calls).toHaveLength(0);
+    });
+
+  it("rejects a missing, invalid or unchanged revision in the acknowledgement", async () => {
+    for (const revision of [undefined, "bad", "a".repeat(32)]) {
+      const { ctx, calls } = await setup([item], { revision });
+      const result = await run(args, ctx);
+      expect(result.exitCode).toBe(5);
+      expect(calls).toHaveLength(1);
+      await expect(readFile(join(ctx.cwd, "deploy.evidence.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    }
+  });
+
+  it("rejects a misplaced, duplicate or invalid reviewed revision", async () => {
+    const { ctx, calls } = await setup();
+    for (const argv of [["deploy", "--if-revision", item.revision!], ["list", "--if-revision", item.revision!],
+      [...args, "--if-revision", item.revision!], [...bare, "--if-revision", "malformed"],
+      ["deploy", "--", "--if-revision=" + item.revision]]) {
+      expect((await run(argv, ctx)).exitCode).toBe(2);
+    }
+    expect(calls).toHaveLength(0);
+  });
+
+  async function setup(list = [item] as Array<typeof item & { app?: string }>, change = {}) {
+    list = list.map((d) => ({ ...d }));
+    const cwd = await tmpProject("test-studio");
+    const calls: unknown[] = [];
+    const adapter = {
+      ...mockRunAdapter(),
+      listDeployments: async () => list,
+      instantDeploy: async (_tar: Uint8Array, opts: unknown) => {
+        calls.push(opts);
+        const revision = String.fromCharCode(97+calls.length).repeat(32);
+        if (list[0]) list[0].revision = revision;
+        return { ...item, revision, ownership: "account", updated: true, app: "studio", expiresAt: "2030-01-02T03:04:05.000Z", ...change };
+      },
+    };
+    const ctx: CliContext = { cwd, env: { OPENPOUCH_API_KEY: "fixture", OPENPOUCH_HOME: cwd }, createAdapter: () => adapter, probeUrl: healthyProbe };
+    return { ctx, calls };
+  }
+
+  it.each(["wrong-owner-link", "different-origin", "no-id", "no-url", "other-provider", "extra-environment", "empty"])(
+    "stops an exact update before upload when the local manifest shows %s", async (reason) => {
+      const { ctx, calls } = await setup();
+      const manifest = JSON.stringify({ version: 0, project: { name: "test-studio" },
+        environments: reason === "empty" ? {} : {
+          preview: {
+            provider: reason === "other-provider" ? "render" : "openpouch-run",
+            serviceId: reason === "wrong-owner-link" ? "other" : reason === "no-id" ? undefined : slug,
+            url: reason === "different-origin" ? `https://${slug}.other.test` : reason === "no-url" ? undefined : url,
+          },
+          ...(reason === "extra-environment" ? { production: { provider: "vercel" } } : {}),
+        } });
+      await writeFile(join(ctx.cwd, "deploy.manifest.json"), manifest);
+      const result = await run(args, ctx);
+      expect(calls).toHaveLength(0);
+      expect(result.exitCode).toBe(2);
+      expect(result.output).toContain("project");
+      expect(result.output).toContain("--update-only");
+      expect(await readFile(join(ctx.cwd, "deploy.manifest.json"), "utf8")).toBe(manifest);
+    });
+
+  it("migrates the 0.4.0 project claim before the first authenticated exact update and only once", async () => {
+    const { ctx, calls } = await setup();
+    const home = await mkdtemp(join(tmpdir(), "op-external-"));
+    const { claimUrl, claimToken, expiresAt } = await mockRunAdapter().instantDeploy(new Uint8Array());
+    const state = join(ctx.cwd, ".openpouch", "claim.json");
+    await mkdir(dirname(state));
+    await writeFile(state, JSON.stringify({ slug, url, claimUrl, claimToken, expiresAt }), { mode: 0o600 });
+    const upgrade = { ...ctx, env: { ...ctx.env, OPENPOUCH_HOME: home } };
+    expect((await run(args, upgrade)).exitCode).toBe(0);
+    const pointer = await readFile(state, "utf8");
+    expect(Boolean(claimToken) && !pointer.includes(claimToken!)).toBe(true);
+    const lookup = JSON.parse(pointer);
+    expect(lookup.privateFile.startsWith(await realpath(home) + "/")).toBe(true);
+    expect(JSON.parse(await readFile(lookup.privateFile, "utf8")).claimToken === claimToken).toBe(true);
+    expect((await run(bare, upgrade)).exitCode).toBe(0);
+    expect((await readFile(state, "utf8")) === pointer).toBe(true);
+    expect(calls).toHaveLength(2);
+  });
+
+  it.each(["malformed", "linked", "locked", "unsafe-home"])("rejects a %s legacy claim before an authenticated upload", async (reason) => {
+    const { ctx, calls } = await setup();
+    const home = await mkdtemp(join(tmpdir(), "op-external-"));
+    const state = join(ctx.cwd, ".openpouch", "claim.json");
+    const { claimUrl, claimToken, expiresAt } = await mockRunAdapter().instantDeploy(new Uint8Array());
+    const input = reason === "malformed" ? "malformed" : JSON.stringify({ slug, url, claimUrl, claimToken, expiresAt });
+    await mkdir(dirname(state));
+    if (reason === "linked") {
+      const file = join(home, "external");
+      await writeFile(file, input);
+      await symlink(file, state);
+    } else await writeFile(state, input);
+    if (reason === "locked") await mkdir(join(dirname(state), "claims.lock"));
+    const result = await run(args, { ...ctx, env: { ...ctx.env, OPENPOUCH_HOME: reason === "unsafe-home" ? ctx.cwd : home } });
+    expect(result.exitCode).toBe(3);
+    expect(calls).toHaveLength(0);
+    expect((await readFile(state, "utf8")) === input).toBe(true);
+    expect(!result.output.includes(input)).toBe(true);
+  });
+
+  it("uses the most recent preview evidence and refuses a different link even if the manifest was lost", async () => {
+    const { ctx, calls } = await setup();
+    const record = { provider: "openpouch-run", environment: "preview", status: "live", id: slug, url, deployedAt: "2026-07-14T00:00:00.000Z" };
+    const previous = { ...record, id: "another", url: "https://another.openpouch.sh" };
+    const file = join(ctx.cwd, "deploy.evidence.json");
+    await writeFile(file, JSON.stringify({ version: 0, deployments: [previous, record] }));
+    const result = await run(args, ctx);
+    expect(calls).toHaveLength(0);
+    expect(result.exitCode).toBe(2);
+    expect(result.output).toContain("project");
+    expect(result.output).not.toContain("another.openpouch.sh");
+    await writeFile(file, JSON.stringify({ version: 0, deployments: [record, previous] }));
+    expect((await run(args, ctx)).exitCode).toBe(0);
+    expect((await run(bare, ctx)).exitCode).toBe(0);
+    expect(calls).toHaveLength(2);
+  });
+
+  it.each(["deploy.manifest.json", "deploy.policy.json", "deploy.evidence.json"])(
+    "honors project boundaries when a separate source folder has its own %s", async (name) => {
+      const { ctx, calls } = await setup();
+      const dest = join(ctx.cwd, "nested");
+      await mkdir(dest);
+      await writeFile(join(dest, name), "{}");
+      await writeFile(join(dest, "index.html"), "fixture");
+      const result = await instantCommand(ctx, "nested", { ...options, ifRevision: item.revision, envFile: "must-not-read" });
+      expect(calls).toHaveLength(0);
+      expect(result.exitCode).toBe(2);
+      expect(result.json.error).toMatchObject({ fix: expect.stringContaining("--update-only") });
+    });
+
+  it("accepts a separate build output folder without independent deployment files", async () => {
+    const { ctx, calls } = await setup();
+    const dest = join(ctx.cwd, "dist");
+    await mkdir(dest);
+    await writeFile(join(dest, "index.html"), "public");
+    expect((await instantCommand(ctx, "dist", { ...options, ifRevision: item.revision })).exitCode).toBe(0);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("rechecks the existing API after an update in a fresh checkout, even without an explicit route", async () => {
+    const { ctx } = await setup([item], { healthPath: "/api/status" });
+    const checked: string[] = [];
+    const result = await run(args, { ...ctx, probeUrl: async url => { checked.push(url); return healthyProbe(); } });
+    expect(result.exitCode).toBe(0);
+    expect(checked).toContain(url + "/api/status");
+    expect(JSON.parse(result.output).healthPathCheck.passed).toBe(true);
+    expect(JSON.parse(await readFile(join(ctx.cwd, "deploy.manifest.json"), "utf8")).healthcheck.path).toBe("/api/status");
+    const resume = await readFile(join(ctx.cwd, "DEPLOYMENT.md"), "utf8");
+    expect(resume).toContain("supportsExactUpdate: true");
+    expect(resume).not.toContain("each redeploy gets a NEW");
+  });
+
+  it("threads the precise target and records the same link after acceptance", async () => {
+    const { ctx, calls } = await setup();
+    const result = await run(args, ctx);
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.output)).toMatchObject({ ok: true, ...options, updated: true, url, urlStability: "stable" });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject(options);
+    expect(await readFile(join(ctx.cwd, "deploy.evidence.json"), "utf8")).toContain(`--update-only ${slug}`);
+    expect((await run(["deploy", "--help"], ctx)).output).toContain("--update-only");
+  });
+
+  it("refuses ambiguous CLI input, other commands, bad slugs and missing accounts without uploading", async () => {
+    const { ctx, calls } = await setup();
+    for (const argv of [["deploy", "--update-only", slug], ["list", "--app", "studio", "--update-only", slug],
+      [...args, "--app", "other"], [...args, "--update-only", slug], [...args, "other"],
+      ["deploy", "--app", "studio", "--", "--update-only", slug],
+      ["deploy", ".", "--app", "studio", "--", "--update-only=" + slug],
+      ["deploy", "--app", "studio", "--update-only", "https://site.test"]]) {
+      expect((await run(argv, ctx)).exitCode).toBe(2);
+    }
+    expect((await run(args, { ...ctx, env: { OPENPOUCH_HOME: ctx.cwd } })).exitCode).toBe(4);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("sends no archive or environment when talking to an older server", async () => {
+    const { ctx, calls } = await setup([{ ...item, supportsExactUpdate: false }]);
+    const result = await run([...args, "--env-file", "does-not-exist"], ctx);
+    expect(result.exitCode).toBe(5);
+    expect(result.output).toContain("No files were uploaded");
+    expect(calls).toHaveLength(0);
+  });
+
+  it("lists first and rejects missing, mismatched and ambiguous targets without uploading", async () => {
+    for (const list of [[], [item, item], [{ ...item, status: "expired" }], [{ ...item, app: "other" }],
+      [{ ...item, url: "https://other.example.org" }], [item, { ...item, id: "other", slug: "other", app: "studio" }]]) {
+      const { ctx, calls } = await setup(list);
+      expect((await instantCommand(ctx, ".", options)).exitCode).toBe(2);
+      expect(calls).toHaveLength(0);
+    }
+  });
+
+  it("never saves local success or a claim pointer if the returned URL or ownership changed", async () => {
+    for (const change of [{ url: `https://${slug}.different.test` }, { updated: false }, { ownership: "anonymous" }, { claimUrl: "private" }]) {
+      const { ctx, calls } = await setup([item], change);
+      const result = await run(args, ctx);
+      expect(result.exitCode).toBe(5);
+      expect(result.output).toContain("Keep --update-only");
+      expect(calls).toHaveLength(1);
+      for (const file of ["deploy.manifest.json", "deploy.evidence.json", ".openpouch/claim.json"]) {
+        await expect(readFile(join(ctx.cwd, file))).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    }
+  });
+});
+
+describe("openpouch availability", () => {
+  it("uses an anonymous read even with a key, no project, and a full dynamic lane", async () => {
+    const calls: string[] = [];
+    const adapter = { ...mockRunAdapter(), availability: async () => ({
+      ok: true, version: 1, scope: "new", anonymous: true, static: "open", build: "open",
+      dynamic: "full", supportsExactUpdate: true,
+    }) };
+    const ctx: CliContext = { cwd: "/nonexistent", env: { OPENPOUCH_API_KEY: "fixture" },
+      createAdapter: (id, key) => { expect(id).toBe("openpouch-run"); calls.push(key); return adapter; } };
+    const result = await run(["availability", "--json"], ctx);
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.output)).toMatchObject({ ok: true, dynamic: "full", static: "open", scope: "new" });
+    expect(result.output).toContain("no reservation");
+    expect(result.output).not.toContain("fixture");
+    expect((await run(["availability"], ctx)).output).toContain("Node.js: full");
+    expect(calls).toEqual(["anonymous", "anonymous"]);
+  });
+
+  it("fails closed on old servers and suppresses arbitrary network details", async () => {
+    const adapter = { ...mockRunAdapter(), availability: async () => { throw Error("opaque detail"); } };
+    const result = await run(["availability", "--json"], { cwd: ".", env: {}, createAdapter: () => adapter });
+    expect(result.exitCode).toBe(5);
+    expect(JSON.parse(result.output)).toMatchObject({ ok: false });
+    expect(result.output).toContain("unknown");
+    expect(result.output).not.toContain("opaque detail");
+  });
+
+  it("rejects extra arguments before any provider or project access", async () => {
+    let count = 0;
+    for (const extra of [["dist"], ["--app", "demo"], ["--env-file", "never"], ["--force"]]) {
+      const result = await run(["availability", "--json", ...extra], { cwd: "/nonexistent", env: {},
+        createAdapter: () => { count++; return mockRunAdapter(); } });
+      expect(result.exitCode).toBe(2);
+    }
+    expect(count).toBe(0);
+  });
+});
+
+describe("local files and public previews", () => {
+  it("omits installed agents and entire skill bundles, retaining unrelated public folders", async () => {
+    const cwd = await tmpProject("preview");
+    const local = [".heRmes/skills/demo/SKILL.md", ".openclaw/config.json", ".gemini/settings.json",
+      ".pi/settings.json", ".opencode/commands/local.md", ".clawhub/lock.json", "skills-lock.json",
+      ".skill-lock.json", "skills/demo/sKill.md", "skills/demo/references/private.md", "nested/.other/skills/demo/SKILL.md",
+      "nested/.other/skills/demo/scripts/local.sh"];
+    const safe = ["memory/game.js", "skills/scores.json", "skills/tools/level.png", ".well-known/skills/sample/SKILL.md"];
+    for (const file of [...local, ...safe]) {
+      await mkdir(dirname(join(cwd, file)), { recursive: true });
+      await writeFile(join(cwd, file), "local fixture");
+    }
+    let captured: Uint8Array | undefined;
+    const mock = mockRunAdapter();
+    const adapter = { ...mock, instantDeploy: async (bytes: Uint8Array) => {
+      captured = bytes;
+      const { id, slug, url, status, expiresAt } = await mock.instantDeploy(bytes);
+      return { id, slug, url, status, expiresAt, ownership: "account" };
+    } };
+    const result = await instantCommand({ cwd, env: { OPENPOUCH_API_KEY: "fixture" }, createAdapter: () => adapter, probeUrl: healthyProbe }, ".");
+    expect(result.exitCode).toBe(0);
+    const entries = execFileSync("tar", ["-tzf", "-"], { input: captured!, encoding: "utf8" })
+      .trim().split("\n").map(name => name.replace(/^\.\//, "")).sort();
+    expect(entries).toEqual(["index.html", "package.json", ...safe].sort());
+  });
+
+  it.each([["AgENts.md", "identity.md"], ["User.md", "Identity.md"], [".openclaw", "USER.MD"]])(
+    "stops before uploading a workspace with %s and %s", async (a, b) => {
+      const cwd = await tmpProject("preview");
+      for (const name of [a, b]) await writeFile(join(cwd, name), "fixture");
+      await expect(collectDotenvExcludes(cwd)).rejects.toThrow("private agent workspace");
+    });
+
+  it.each(["SOUL.md", "memory.md", "USER.md", "SKILL.md"])("blocks an agent workspace with %s and stays local", async marker => {
+    const cwd = await tmpProject("preview");
+    await mkdir(join(cwd, "memory"));
+    await writeFile(join(cwd, "memory", "entry.md"), "private");
+    await writeFile(join(cwd, marker), "fixture");
+    let uploads = 0;
+    const adapter = { ...mockRunAdapter(), instantDeploy: async () => { uploads++; throw Error("unexpected upload"); } };
+    const result = await instantCommand({ cwd, env: {}, createAdapter: () => adapter }, ".");
+    expect(uploads).toBe(0);
+    expect(result.exitCode).toBe(2);
+  });
+
+  it("ships source files only, with nested agent configuration, credentials and evidence left on disk", async () => {
+    const cwd = await tmpProject("preview");
+    const hidden = ["AGENTS.md", "CLAUDE.md", ".npmrc", ".git-credentials", ".netrc", ".env.local",
+      ".agents/skills/demo/SKILL.md", ".cursor/rules/private.mdc", ".claude/settings.json", ".git/config",
+      "deploy.evidence.json", ".openpouch/claim.json", ".ssh/config", ".mcp.json", ".codex/config.toml"];
+    const child = "pages/[slug]";
+    for (const prefix of ["", child]) {
+      for (const entry of hidden) {
+        if (!prefix && (entry === ".openpouch/claim.json" || entry === "deploy.evidence.json")) continue;
+        const path = join(cwd, prefix, entry);
+        await mkdir(dirname(path), { recursive: true });
+        await writeFile(path, "local fixture");
+      }
+    }
+    await writeFile(join(cwd, child, "content.js"), "export default 1");
+    await writeFile(join(cwd, "..settings[sample]"), "ABC=fixture");
+    let captured: Uint8Array | undefined;
+    const mock = mockRunAdapter();
+    const adapter = { ...mock, instantDeploy: async (bytes: Uint8Array) => {
+      captured = bytes;
+      const { id, slug, url, status, expiresAt } = await mock.instantDeploy(bytes);
+      return { id, slug, url, status, expiresAt, ownership: "account" };
+    } };
+    const ctx = { cwd, env: { OPENPOUCH_API_KEY: "fixture" }, createAdapter: () => adapter, probeUrl: healthyProbe };
+    const result = await instantCommand(ctx, ".", { envFile: "..settings[sample]" });
+    expect(result.exitCode).toBe(0);
+    const entries = execFileSync("tar", ["-tzf", "-"], { input: captured!, encoding: "utf8" })
+      .trim().split("\n").map(name => name.replace(/^\.\//, "")).filter(name => !name.endsWith("/")).sort();
+    expect(entries).toEqual(["index.html", "package.json", child + "/content.js"]);
+  });
+
+  it.each(["symlink", "hardlink"])("refuses a %s before the upload", async kind => {
+    const cwd = await tmpProject("link");
+    await (kind === "symlink" ? symlink : link)(join(cwd, "index.html"), join(cwd, "linked-content"));
+    let uploads = 0;
+    const adapter = { ...mockRunAdapter(), instantDeploy: async () => { uploads++; throw Error("unexpected upload"); } };
+    const failure = await instantCommand({ cwd, env: {}, createAdapter: () => adapter }, ".");
+    expect(uploads).toBe(0);
+    expect(failure.exitCode).toBe(2);
+  });
+
+  it("does not reserve a preview for a directory containing only private metadata", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "op-local-only-"));
+    await writeFile(join(cwd, "AGENTS.md"), "private");
+    const failure = await instantCommand({ cwd, env: {}, createAdapter: () => mockRunAdapter() }, ".");
+    expect(failure.exitCode).toBe(2);
+  });
+});
+
+describe("guard the project before an upload", () => {
+  it.each(["deploy.evidence.json", "deploy.policy.json", "deploy.manifest.json"])("preserves invalid %s without contacting the provider", async artifact => {
+    const cwd = await tmpProject("preserve");
+    await writeFile(join(cwd, artifact), "invalid private text");
+    let uploads = 0;
+    const adapter = { ...mockRunAdapter(), instantDeploy: async () => { uploads++; throw Error("unexpected upload"); } };
+    const result = await run(["deploy", ".", "--json"], { cwd, env: {}, createAdapter: () => adapter });
+    expect(result.exitCode).toBe(3);
+    expect(result.output).not.toContain("invalid private text");
+    expect(await readFile(join(cwd, artifact), "utf8")).toBe("invalid private text");
+    expect(uploads).toBe(0);
+  });
+
+  it.each(["deploy.evidence.json", "DEPLOYMENT.md", "deploy.policy.json", "deploy.manifest.json"])("rejects linked %s before upload", async artifact => {
+    const cwd = await tmpProject("no-links");
+    const external = join(cwd, "other-file");
+    await writeFile(external, "keep me");
+    await symlink(external, join(cwd, artifact));
+    let uploads = 0;
+    const adapter = { ...mockRunAdapter(), instantDeploy: async () => { uploads++; throw Error("unexpected upload"); } };
+    const result = await run(["deploy", ".", "--json"], { cwd, env: {}, createAdapter: () => adapter });
+    expect(result.exitCode).toBe(3);
+    expect(await readFile(external, "utf8")).toBe("keep me");
+    expect(uploads).toBe(0);
+  });
+
+  it("preserves a custom policy and refuses denied or approval-gated actions without a new URL", async () => {
+    const cwd = await tmpProject("policy");
+    const path = join(cwd, "deploy.policy.json");
+    const custom = defaultPolicy();
+    custom.environments.preview = { allow: ["deploy-preview"], requireApproval: ["env-write"] };
+    custom.environments.production = { allow: [], requireApproval: [] };
+    const before = JSON.stringify(custom, null, 3) + "\n";
+    await writeFile(path, before);
+    const ctx = { cwd, env: {}, createAdapter: () => mockRunAdapter(), probeUrl: healthyProbe };
+    expect((await instantCommand(ctx, ".", { vars: ["MODE=test"] })).exitCode).toBe(6);
+    expect((await instantCommand(ctx, ".")).exitCode).toBe(0);
+    expect(await readFile(path, "utf8")).toBe(before);
+    custom.environments.preview.allow = [];
+    await writeFile(path, JSON.stringify(custom));
+    expect((await instantCommand(ctx, ".")).exitCode).toBe(6);
+  });
+
+  it("does not copy arbitrary shell inputs into a suggested command", async () => {
+    const cwd = await tmpProject("safe-commands");
+    const ctx = { cwd, env: {}, createAdapter: () => mockRunAdapter(), probeUrl: healthyProbe };
+    const result = await instantCommand(ctx, ".", { healthPath: "/check?code=one&alt=two" });
+    expect(result.exitCode).toBe(0);
+    expect(result.json.nextCommands).toMatchObject({ verify: "openpouch verify --json" });
+    expect(await readFile(join(cwd, "DEPLOYMENT.md"), "utf8")).not.toContain("--health-path /check?");
   });
 });

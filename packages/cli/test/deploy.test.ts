@@ -304,3 +304,31 @@ describe("url-less environment is legible (R9)", () => {
     expect(err.fix).toContain("openpouch inspect"); // actionable, not a bare "hand-edit the file"
   });
 });
+
+describe("governed target isolation", () => {
+  it("blocks a preview label mapped to the same Render production service before writes", async () => {
+    const { dir, home } = await makeInitialized();
+    const path = join(dir, "deploy.manifest.json"); const manifest = JSON.parse(await readFile(path, "utf8"));
+    manifest.environments.preview.serviceId = manifest.environments.production.serviceId;
+    await writeFile(path, JSON.stringify(manifest));
+    const trigger = vi.fn();
+    const result = await run(["preview", "--json"], ctx(dir, home, makeAdapter({ triggerDeploy: trigger })));
+    expect(result.exitCode).toBe(6); expect(trigger).not.toHaveBeenCalled();
+  });
+
+  it("passes preview scope, checks its deployment URL and persists that URL for verify", async () => {
+    const { dir, home } = await makeInitialized();
+    const path = join(dir, "deploy.manifest.json"); const manifest = JSON.parse(await readFile(path, "utf8"));
+    manifest.environments.preview = { provider: "vercel", serviceId: "prj_123", url: "https://production.example.com" };
+    await writeFile(path, JSON.stringify(manifest));
+    const trigger = vi.fn(async () => ({ id: "new-preview", status: "live" as const, createdAt: "2026-09-06T00:00:00Z", url: "https://new-preview.vercel.app" }));
+    const context = ctx(dir, home, makeAdapter({ id: "vercel", triggerDeploy: trigger }));
+    context.env = { ...context.env, ...{ VERCEL_TOKEN: "fictional" } };
+    const result = await run(["preview", "--json"], context);
+    expect(result.exitCode).toBe(0);
+    expect(trigger).toHaveBeenCalledWith("prj_123", { environment: "preview" });
+    expect(JSON.parse(result.output).url).toBe("https://new-preview.vercel.app");
+    expect(fetch).toHaveBeenCalledWith("https://new-preview.vercel.app/", expect.any(Object));
+    expect((JSON.parse(await readFile(path, "utf8"))).environments.preview.url).toBe("https://new-preview.vercel.app");
+  });
+});

@@ -1,5 +1,6 @@
 import type {
   DeploySummary,
+  EnvironmentName,
   EnvVarStatus,
   LogLine,
   ProviderAdapter,
@@ -41,6 +42,8 @@ export interface VercelAdapterConfig {
   apiKey: string;
   /** Team scope; appended as ?teamId= to every request when set. */
   teamId?: string;
+  /** Scope reads and redeploy source selection to this environment. */
+  environment?: EnvironmentName;
   baseUrl?: string;
   fetchImpl?: typeof fetch;
 }
@@ -72,6 +75,8 @@ type VercelDeployment = {
   state?: string;
   readyState?: string;
   url?: string;
+  target?: string | null;
+  projectId?: string;
   created?: number;
   createdAt?: number;
   ready?: number;
@@ -81,6 +86,7 @@ type VercelDeployment = {
 function mapDeployment(d: VercelDeployment): DeploySummary {
   return {
     id: d.uid ?? d.id ?? "",
+    ...(d.url ? { url: `https://${d.url.replace(/^https?:\/\//, "")}` } : {}),
     status: mapState(d.readyState ?? d.state ?? ""),
     commit: d.meta?.githubCommitSha,
     commitMessage: d.meta?.githubCommitMessage,
@@ -114,7 +120,7 @@ export function createVercelAdapter(config: VercelAdapterConfig): ProviderAdapte
   const doFetch = config.fetchImpl ?? fetch;
 
   const withTeam = (path: string): string =>
-    config.teamId === undefined ? path : `${path}${path.includes("?") ? "&" : "?"}teamId=${config.teamId}`;
+    config.teamId === undefined ? path : `${path}${path.includes("?") ? "&" : "?"}teamId=${encodeURIComponent(config.teamId)}`;
 
   async function request(path: string, init?: RequestInit): Promise<unknown> {
     const response = await doFetch(`${baseUrl}${withTeam(path)}`, {
@@ -130,6 +136,16 @@ export function createVercelAdapter(config: VercelAdapterConfig): ProviderAdapte
     return response.json();
   }
 
+  async function recentDeployments(serviceId: string, limit: number, environment?: EnvironmentName): Promise<DeploySummary[]> {
+    const query = new URLSearchParams({ projectId: serviceId, limit: String(Math.max(1, Math.min(100, limit))) });
+    if (environment) query.set("target", environment);
+    const payload = await request(`/v7/deployments?${query}`) as { deployments?: VercelDeployment[] };
+    return (payload.deployments ?? [])
+      .filter((d) => environment === undefined || (environment === "preview" ? d.target === null : d.target === environment))
+      .filter((d) => d.projectId === undefined || d.projectId === serviceId)
+      .map(mapDeployment);
+  }
+
   return {
     id: "vercel",
 
@@ -139,23 +155,28 @@ export function createVercelAdapter(config: VercelAdapterConfig): ProviderAdapte
     },
 
     async getService(serviceId: string): Promise<ServiceSummary> {
-      return mapProject((await request(`/v9/projects/${serviceId}`)) as VercelProject);
+      const project = mapProject((await request(`/v9/projects/${encodeURIComponent(serviceId)}`)) as VercelProject);
+      if (config.environment && config.environment !== "production") {
+        const recent = await recentDeployments(serviceId, 5, config.environment);
+        const current = recent.find((d) => d.status === "live") ?? recent[0];
+        delete project.url;
+        if (current?.url) project.url = current.url;
+      }
+      return project;
     },
 
     async getRecentDeploys(serviceId: string, limit = 5): Promise<DeploySummary[]> {
-      const payload = (await request(`/v6/deployments?projectId=${serviceId}&limit=${limit}`)) as {
-        deployments?: VercelDeployment[];
-      };
-      return (payload.deployments ?? []).map(mapDeployment);
+      return recentDeployments(serviceId, limit, config.environment);
     },
 
     async getEnvVarNames(serviceId: string): Promise<EnvVarStatus[]> {
-      const payload = (await request(`/v9/projects/${serviceId}/env`)) as {
-        envs?: Array<{ key?: string; value?: unknown }>;
+      const payload = (await request(`/v9/projects/${encodeURIComponent(serviceId)}/env`)) as {
+        envs?: Array<{ key?: string; value?: unknown; target?: string[]; gitBranch?: string }>;
       };
       // Values (plain or encrypted) are dropped at this boundary — names only.
       return (payload.envs ?? [])
         .filter((v) => typeof v.key === "string" && v.key.length > 0)
+        .filter((v) => config.environment === undefined || (v.target?.includes(config.environment) === true && !v.gitBranch))
         .map((v) => ({
           name: v.key as string,
           present: v.value === undefined ? true : String(v.value).length > 0,
@@ -176,9 +197,12 @@ export function createVercelAdapter(config: VercelAdapterConfig): ProviderAdapte
       }));
     },
 
-    async triggerDeploy(serviceId: string, opts?: { clearCache?: boolean; commitId?: string }): Promise<DeploySummary> {
+    async triggerDeploy(serviceId: string, opts?: { clearCache?: boolean; commitId?: string; environment?: EnvironmentName }): Promise<DeploySummary> {
       // Redeploy pattern: source deployment = latest (or the one matching commitId — rollback).
-      const recent = await this.getRecentDeploys(serviceId, 20);
+      const environment = opts?.environment ?? config.environment ?? "preview";
+      if (config.environment && config.environment !== environment) throw new VercelApiError(409, "deployment environment differs from adapter scope");
+      if (opts?.clearCache) throw new VercelApiError(400, "clearCache is not supported by this adapter");
+      const recent = await recentDeployments(serviceId, 20, environment);
       const source =
         opts?.commitId === undefined ? recent[0] : recent.find((d) => d.commit === opts.commitId);
       if (source === undefined) {
@@ -189,15 +213,19 @@ export function createVercelAdapter(config: VercelAdapterConfig): ProviderAdapte
         method: "POST",
         body: JSON.stringify({
           name: project.name,
+          project: serviceId,
           deploymentId: source.id,
-          target: "production",
+          ...(environment === "preview" ? {} : { target: environment }),
         }),
       })) as VercelDeployment;
       return mapDeployment(payload);
     },
 
-    async getDeploy(_serviceId: string, deployId: string): Promise<DeploySummary> {
-      return mapDeployment((await request(`/v13/deployments/${deployId}`)) as VercelDeployment);
+    async getDeploy(serviceId: string, deployId: string): Promise<DeploySummary> {
+      const deployment = await request(`/v13/deployments/${encodeURIComponent(deployId)}`) as VercelDeployment;
+      if (deployment.projectId !== undefined && deployment.projectId !== serviceId) throw new VercelApiError(409, "deployment belongs to a different project");
+      if (config.environment !== undefined && deployment.target !== (config.environment === "preview" ? null : config.environment)) throw new VercelApiError(409, "deployment target cannot be verified for this environment");
+      return mapDeployment(deployment);
     },
   };
 }

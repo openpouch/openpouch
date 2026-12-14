@@ -17,15 +17,10 @@ const SLUG_RE = /^[a-z0-9-]+$/;
 
 /**
  * `openpouch delete <name>` — delete one of your OWN instant-lane deployments,
- * freeing a quota slot. This is the self-service answer to a "limit reached"
- * error: the agent clears space itself instead of waiting for the 72h sweep.
- *
- * Owner-only: it needs your account key, and the server verifies the deployment
- * belongs to that account — a key can never delete another account's (or an
- * anonymous) app. Deleting an ephemeral preview is NOT a governed-production
- * action, so it needs no approval and is agent-usable (PRD R8, D13). No
- * interactive confirmation (an agent has no TTY; the app is re-creatable with
- * `openpouch deploy`).
+ * ending the existing address. The owner must authorize the exact target.
+ * The server checks account ownership. The CLI has no interactive prompt
+ * or governed production approval here. A later upload can create a different
+ * address. Never remove a link automatically to recover from a quota error.
  */
 export async function deleteCommand(ctx: CliContext, slug: string | undefined): Promise<CommandResult> {
   if (!slug || !SLUG_RE.test(slug)) {

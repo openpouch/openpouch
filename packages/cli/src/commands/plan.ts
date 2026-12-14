@@ -17,6 +17,7 @@ import {
   makeAdapter,
   resolveProviderApiKey,
   summarized,
+  targetIsolationError,
   type CliContext,
   type CommandResult,
 } from "../shared.js";
@@ -50,13 +51,14 @@ export async function planCommand(ctx: CliContext): Promise<CommandResult> {
   }
   const policy = policyLoad.policy;
 
-  const adapters = new Map<ProviderId, ProviderAdapter | undefined>();
-  const adapterFor = async (provider: ProviderId): Promise<ProviderAdapter | undefined> => {
-    if (!adapters.has(provider)) {
+  const adapters = new Map<string, ProviderAdapter | undefined>();
+  const adapterFor = async (provider: ProviderId, environment: EnvironmentName): Promise<ProviderAdapter | undefined> => {
+    const key = `${provider}:${environment}`;
+    if (!adapters.has(key)) {
       const apiKey = await resolveProviderApiKey(ctx.env, provider);
-      adapters.set(provider, apiKey === undefined ? undefined : makeAdapter(ctx, provider, apiKey));
+      adapters.set(key, apiKey === undefined ? undefined : makeAdapter(ctx, provider, apiKey, environment));
     }
-    return adapters.get(provider);
+    return adapters.get(key);
   };
 
   const plans: Record<string, EnvironmentPlan> = {};
@@ -98,9 +100,10 @@ export async function planCommand(ctx: CliContext): Promise<CommandResult> {
       const blockers: string[] = [];
       let missingRequired: string[] = [];
 
+      if (targetIsolationError(manifest, name)) blockers.push("non-production target resolves to the production service; map a separate service");
       if (!mapped) blockers.push("no serviceId mapped");
       if (decision === "denied") blockers.push(`policy denies ${action}`);
-      const adapter = mapped ? await adapterFor(cfg.provider) : undefined;
+      const adapter = mapped ? await adapterFor(cfg.provider, name) : undefined;
       if (mapped && adapter !== undefined && cfg.serviceId !== undefined) {
         missingRequired = (await computeEnvVarReport(adapter, manifest, name, cfg.serviceId)).missingRequired;
         if (missingRequired.length > 0) blockers.push(`missing required env vars: ${missingRequired.join(", ")}`);

@@ -52,7 +52,7 @@ interface ProviderAdapter {
   getEnvVarNames(serviceId: string): Promise<EnvVarStatus[]>; // names/presence ONLY — never values
   getLogs(serviceId: string, opts?: { limit?: number }): Promise<LogLine[]>;
   // write path — callers MUST consult evaluateAction first; adapters execute, they do not decide:
-  triggerDeploy(serviceId: string, opts?: { clearCache?: boolean; commitId?: string }): Promise<DeploySummary>; // commitId = provider-portable rollback primitive (redeploy that commit)
+  triggerDeploy(serviceId: string, opts?: { clearCache?: boolean; commitId?: string; environment?: EnvironmentName }): Promise<DeploySummary>; // commitId = provider-portable rollback primitive (redeploy that commit)
   getDeploy(serviceId: string, deployId: string): Promise<DeploySummary>;
 }
 type AdapterFactory = (config: { apiKey: string; environment?: EnvironmentName }) => ProviderAdapter;
@@ -63,8 +63,8 @@ type AdapterFactory = (config: { apiKey: string; environment?: EnvironmentName }
 | Export | Kind | Behavior |
 |---|---|---|
 | `approvalRequestSchema`, `approvalsFileSchema`, `approvalStatusSchema` | zod | see DATA-MODEL §4 |
-| `canonicalApprovalPayload(req)` | function | stable signing string `id\|action\|environment\|serviceId\|requestedAt\|expiresAt` |
-| `findUsableApproval(file, {action, environment, serviceId}, now)` | function | approved + exact match + unexpired, else `undefined` |
+| `canonicalApprovalPayload(req)` | function | versioned signing payload: scoped requests use canonical JSON including project/configuration and approver identity; legacy records retain the original pipe string (DATA-MODEL §4) |
+| `findUsableApproval(file, {action, environment, serviceId, scope?}, now)` | function | approved + exact match + unexpired, else `undefined` |
 | `isExpired(req, now)` | function | inclusive at the boundary (`expiresAt <= now` → expired) |
 | `APPROVALS_DIR`, `APPROVALS_FILENAME` | const | `".openpouch"`, `".openpouch/approvals.json"` |
 | Types | — | `ApprovalRequest`, `ApprovalsFile`, `ApprovalStatus` |
@@ -79,15 +79,64 @@ type AdapterFactory = (config: { apiKey: string; environment?: EnvironmentName }
 | `renderDeploymentMd(evidence)` | function | "Currently live" table (latest per environment) + full history list |
 | `DEPLOYMENT_MD_FILENAME` | const | `"DEPLOYMENT.md"` |
 
-Supporting types: `ServiceSummary {id, name, url?, branch?, runtime?, suspended?}` · `DeploySummary {id, status: "live"|"building"|"failed"|"canceled"|"queued", commit?, commitMessage?, createdAt, finishedAt?}` · `EnvVarStatus {name, present}` · `LogLine {timestamp?, message}`.
+Supporting types: `ServiceSummary {id, name, url?, branch?, runtime?, suspended?}` · `DeploySummary {id, url?, status: "live"|"building"|"failed"|"canceled"|"queued", commit?, commitMessage?, createdAt, finishedAt?}` · `EnvVarStatus {name, present}` · `LogLine {timestamp?, message}`.
 
 Contract rules: (1) implementations must never return secret values across this boundary; (2) every write operation added in week 2 must consult `evaluateAction` before executing.
 
 ## Dependencies
 
-`zod ^3.25.0` (only runtime dependency). Dev: TypeScript ^5.5 (strict, NodeNext ESM), vitest ^3, Node ≥ 20.
+The core package uses `zod ^4.6.7` at runtime. MCP also depends on `@modelcontextprotocol/sdk ^1.32.2`. Development uses TypeScript 5 with strict NodeNext ESM, Vitest 4 and Vite 7. Use Node 20.19+ or 22.12+ from the tested major lines. The committed lockfile pins exact dependency versions.
 
 ## Billing routes (0.3.0+; dormant without a configured provider)
 
 - `POST /api/billing/checkout` (Bearer key): `{plan}` → `201 {checkoutUrl, plan, founderPricing, summary}`; unknown plan → `400` with `availablePlans`; billing disabled → `503`. Founder cohort: accounts created before `OPENPOUCH_RUN_BILLING_GA_DATE` check out at launch prices.
 - `POST /api/billing/webhook` (public): Paddle-signed (`Paddle-Signature`, HMAC-SHA256 over `ts:rawBody`, small replay window). Idempotent by event id; out-of-order events are ignored via `lastEventAt`; `subscription.canceled` downgrades to `free` NON-destructively; `past_due` leaves the tier to the MoR's dunning. Invalid signature → `403` without detail.
+
+## Provider target isolation (current hardened source)
+
+The governed pipeline always passes its policy-checked `environment` to `triggerDeploy`, including rollbacks. `createVercelAdapter` and the CLI factory also accept an environment scope for read APIs. Inspect/plan cache adapters per provider **and environment**; logs, deploy and rollback pass the selected scope.
+
+Vercel uses `GET /v7/deployments` filtered by project and target, then checks each result target again (`null` means preview). Redeploy/rollback sources must belong to the same target; unknown/mismatched targets are excluded. A first preview therefore needs an existing preview deployment; production source/env is never silently copied into it. POST `/v13/deployments?forceNew=1` includes project ID and source deployment ID; preview omits `target`, production explicitly sets it, staging explicitly sets staging. An unscoped direct adapter deploy defaults to preview; an explicit option conflicting with adapter scope fails. `clearCache: true` is unsupported and fails instead of being ignored. Polled/rollback records reject a reported foreign project or unverified/mismatched target. Environment presence reporting includes only global variables scoped to the selected target, excluding branch-specific values whose branch was not verified.
+
+`DeploySummary.url?` is the provider's specific deployment URL. For Vercel preview/staging, the governed pipeline uses it for smoke tests, returned evidence and subsequent manifest URL; it never falls back to the production alias. With no reported deployment URL, smoke remains explicitly unverified. Production and service-scoped providers keep their configured URL precedence. A non-production Render/service-scoped mapping that shares the manifest's production service is rejected before policy approval consumption or provider writes; labels alone do not isolate a service.
+
+Contracts checked 2026-09-06 against Vercel's [create deployment](https://vercel.com/docs/rest-api/deployments/create-a-new-deployment) and [list deployments](https://vercel.com/docs/rest-api/deployments/list-deployments) references. Local request-body/target/URL and approval tests use isolated mocks; no new Vercel/Render deployment was executed. The mapping does not prove that an arbitrarily named service is non-production when the owner has not declared that relationship.
+
+### Billing hardening (Step 70, 0.5.0)
+
+`POST /api/billing/checkout` additionally returns 409 for an existing non-cancelled subscription. New checkouts carry a server-authenticated account proof in provider metadata. Webhooks derive the tier from actual price IDs, associate existing subscription IDs before considering metadata, and grant no tier for unproved new account associations or unknown/non-active states. Concurrent billing writes return 503/Retry-After 2; replay history persists with account billing state. Full metadata, state, migration and ignored-event semantics are in ACCOUNTS.md, Billing trust and replay boundaries.
+
+## Exact link updates
+
+Built in 0.5.0 source. The adapter exposes `instantDeploy(bytes, { app, updateOnly, baseRevision, ...options })` and `listDeployments()`. On the owner list, `app` is an optional label distinct from `id` and `slug`. This server advertises `supportsExactUpdate: true` on every owner record. This describes API support only. Before reading a local environment file or uploading, CLI and MCP require this value on the selected record, reject a redirected listing and stop on absent or false support. Revalidate ownership and constraints on POST. A separate POST to `/api/deployments/<slug>/update` uses the ordinary gzipped project tarball and headers. Require a valid Bearer credential and `X-Openpouch-App` (1–40 lowercase letters or digits with internal hyphens). The slug is a single 1–63 character DNS label with the same alphabet, equal to the existing ID. No new name is minted from the folder. The client does not follow redirects.
+
+The owner list and successful deploy responses include `revision`, an opaque code ID of 32 lowercase hex characters. The exact route requires `X-Openpouch-Base-Revision` with that reviewed value. The adapter requires `baseRevision` and `updateOnly` together. No revision header is accepted on ordinary creation or upsert. A name-only replacement still rotates the code revision. This prevents a later stale exact update, but does not make the upsert conditional.
+
+1. Acquire the same deployment mutation lease as create. Validate authentication, request size, environment, paths, flags and app name. Match only a live, unexpired, non-shadow deployment of this account. Require the same name if already named. Otherwise require a name unused on this account. The same label on a different account is independent. Compare the required base to the record inside the lease before build or replacement. Never refresh the base on conflict.
+2. Keep the existing app kind. A static build counts as static. A targeted update cannot add a volume. An existing mount, always-on flag, health path and omitted runtime environment survive. Explicit environment replacement follows the usual deploy rules. Any requested paid feature remains subject to tier checks.
+3. Existing slots are excluded from per-account and global admission counts only for their own replacement. Size and rate limits still apply. The private shadow, backup and maintenance cutover require temporary disk and can interrupt sessions. Persist the name with publication. Restore the complete prior snapshot on failed acceptance or block further mutations for operator recovery.
+4. A confirmed 201 has `ok`, `id`, a new `revision`, `slug`, `url`, `app`, `updated: true`, `ownership: "account"`, `expiryPolicy: "rolling-while-used"`, `expiresAt`, `status: "live"`, `kind`, `storage` and `envVarNames`. There is no claim credential. Verify health separately after acceptance.
+
+| Status | Meaning |
+|---|---|
+| 400 / 413 | Missing, malformed or misplaced revision, invalid input, archive, option or size |
+| 401 / 403 | Missing or invalid owner credential, or a requested paid capability unavailable |
+| 404 | Unknown route on an older server, invalid slug, expired, missing, foreign, unbound or internal target |
+| 409 | `revision_conflict` for a stale base, busy operation, name conflict, storage attachment or kind mismatch. Only a busy operation is a retry hint. |
+| 422 | Rejected update. Check `rolledBack` and `recoveryRequired` when present. Inspect the prior URL and logs. |
+| 429 | Account rate or slot limit |
+| 500 / 503 | Internal failure, unavailable runtime, capacity or required recovery. Confirm actual state before any retry. |
+
+A timeout, redirect or invalid reply does not establish whether the server committed. Check the original link and account list. Do not retry as a create. `POST /api/deployments` remains the separate create-or-update route.
+
+### Checkout availability
+
+A configured provider can keep processing authenticated webhooks while new link creation is paused. New checkout can also return 503 when operation is unsafe or the requested plan plus existing commitments exceeds known hosting limits. No URL is returned on refusal. A link is neither a charge nor a reservation. The paying human completes checkout separately.
+
+## Project files and public availability
+
+- CLI and MCP exact updates also reconcile the current working directory, its local preview mapping, newest preview evidence and the selected folder. See [the CLI rules](CLI.md). The HTTP server has no local project context. Its archive checks cover direct API calls too, as specified under [file selection](INSTANT-LANE.md#preview-file-selection).
+
+- The core exports `inspectProjectFile(path)`, `readProjectFile(path, limit?)` and `writeProjectFile(path, value, options?)` from `project-files.ts`. Work inside a trusted, stable directory. Inspect and read return undefined only on absence. They reject linked and non-regular files. Read checks the opened identity, requires UTF-8 text without NUL and defaults to 16 MiB. Writes use an exclusive temporary file, fsync, a new link for creation or atomic rename over an unchanged regular destination. Existing permission bits are retained. The optional `expected` compares the original text or expected absence immediately before replacement. Serialize concurrent edits externally. Local files, the remote action and multiple local writes are not transactional as a group.
+- `RunAdapter.availability()` sends an anonymous GET with a six-second timeout and no redirects. A validated version-1 response is projected to known fields. The method throws a generic error for all unknown responses. See the [CLI contract](CLI.md#openpouch-availability---json) and [instant HTTP routes](INSTANT-LANE.md).
+- On successful replacement, `InstantDeployResult.healthPath?` records the runtime check retained by the server. No secret belongs in a path.

@@ -113,6 +113,9 @@ describe("store: classified sweep (anonymous TTL vs usage-based)", () => {
     expect(result.removed).toEqual([]);
     // The public expiry is kept honest: rolling from the last activity.
     expect(store.get(rec.id)!.expiresAt).toBe(new Date(T0 + 80 * DAY_MS + 90 * DAY_MS).toISOString());
+    // Warn seven days before expiry, then acknowledge actual delivery.
+    await store.sweep(T0 + 163 * DAY_MS);
+    await store.markInactivityWarned(rec.id, rec.expiresAt, T0 + 163 * DAY_MS);
     // 90 days after the last visit it expires.
     result = await store.sweep(T0 + 80 * DAY_MS + 90 * DAY_MS + 1);
     expect(result.removed.map((r) => r.id)).toEqual([rec.id]);
@@ -124,6 +127,8 @@ describe("store: classified sweep (anonymous TTL vs usage-based)", () => {
     // Day 83 since creation (= last activity floor): inside the warn window.
     let result = await store.sweep(T0 + 83 * DAY_MS + 1);
     expect(result.warned.map((r) => r.id)).toEqual([rec.id]);
+    expect(store.get(rec.id)!.inactivityWarnedAt).toBeUndefined(); // not delivered yet
+    await store.markInactivityWarned(rec.id, rec.expiresAt, T0 + 83 * DAY_MS + 1);
     expect(store.get(rec.id)!.inactivityWarnedAt).toBeDefined();
     // Next tick: no duplicate warning.
     result = await store.sweep(T0 + 84 * DAY_MS);
@@ -149,6 +154,7 @@ describe("store: classified sweep (anonymous TTL vs usage-based)", () => {
     const rec = await store.create({ bytes: 1, fileCount: 1, now: T0, accountId: "acct_a" });
     let result = await store.sweep(T0 + 8 * DAY_MS + 1);
     expect(result.warned.map((r) => r.id)).toEqual([rec.id]);
+    await store.markInactivityWarned(rec.id, rec.expiresAt, T0 + 8 * DAY_MS + 1);
     result = await store.sweep(T0 + 10 * DAY_MS + 1);
     expect(result.removed.map((r) => r.id)).toEqual([rec.id]);
   });
@@ -158,7 +164,7 @@ describe("store: bindToAccount + rollout migration", () => {
   it("binds a live record: ownership, mgmt token, activity clock, spent claim token", async () => {
     const store = await makeStore();
     const rec = await store.create({ bytes: 1, fileCount: 1, now: T0 });
-    const bound = await store.bindToAccount(rec.id, "acct_a", T0 + 1000);
+    const bound = await store.bindToAccount(rec.id, "acct_a", T0 + 1000, rec.claimToken);
     expect(bound.ok).toBe(true);
     const r = store.get(rec.id)!;
     expect(r.accountId).toBe("acct_a");
@@ -173,7 +179,7 @@ describe("store: bindToAccount + rollout migration", () => {
   it("refuses to rebind a record owned by a different account", async () => {
     const store = await makeStore();
     const rec = await store.create({ bytes: 1, fileCount: 1, now: T0, accountId: "acct_a" });
-    const bound = await store.bindToAccount(rec.id, "acct_b", T0 + 1000);
+    const bound = await store.bindToAccount(rec.id, "acct_b", T0 + 1000, rec.claimToken);
     expect(bound).toEqual({ ok: false, reason: "other-account" });
   });
 
@@ -304,14 +310,18 @@ async function makeTarball(): Promise<Buffer> {
 async function start(deps: RunServerDeps = {}) {
   const dir = await mkdtemp(join(tmpdir(), "oprun-persistsrv-"));
   const base = configFromEnv({});
+  const accessLogPath = join(dir, "access.log");
+  await writeFile(accessLogPath, "");
   const config: RunConfig = {
     ...base,
     dataDir: dir,
     baseDomain: "test.sh",
     publicBase: "http://localhost",
     accounts: { ...base.accounts, publicBase: "http://localhost" },
+    persistence: { ...base.persistence, accessLogPath },
   };
   const run = await createRunServer(config, deps);
+  await run.sweep(Date.now()); // establish the initial observation window before creating apps
   await new Promise<void>((r) => run.server.listen(0, "127.0.0.1", r));
   servers.push(run.server);
   const port = (run.server.address() as AddressInfo).port;
@@ -333,6 +343,146 @@ async function anonDeploy(base: string): Promise<string> {
 }
 
 describe("server: claim-page account paths (D25)", () => {
+  async function requestSave(base: string, store: Store, slug: string, email: string) {
+    return postJson(base, "/api/accounts", { email, claim: { id: slug, token: store.get(slug)!.claimToken } });
+  }
+  function confirmation(link: string) {
+    const url = new URL(link);
+    return { account: url.searchParams.get("account"), token: url.searchParams.get("token") };
+  }
+
+  it("shows a verified owner the exact link and the supported, non-creating revision path", async () => {
+    const mailer = new CapturingMailer();
+    const { base, run } = await start({ mailer });
+    const slug = await anonDeploy(base);
+    const original = run.store.get(slug)!.claimToken;
+    const signup = await requestSave(base, run.store, slug, "review@example.com");
+    expect(signup.status).toBe(201);
+    expect(mailer.sent[0]!.previewHost).toBe(slug + ".test.sh");
+    expect(JSON.stringify(mailer.sent).includes(original)).toBe(false);
+    const res = await postJson(base, "/api/accounts/verify", {
+      ...confirmation(mailer.sent[0]!.verifyUrl), responseFormat: "html",
+    });
+    const text = await res.text();
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    for (const phrase of [slug + ".test.sh", "openpouch list --json", "supportsExactUpdate",
+      "--update-only " + slug, "--if-revision", "If revisions disagree, stop", "openpouch_update", "Keep it out of chat", "Back up files"]) {
+      // The response contains a one-time credential. Never print it in a test failure.
+      expect(text.includes(phrase)).toBe(true);
+    }
+    expect(text.includes(original)).toBe(false);
+    const publicPage = await (await fetch(base + "/claim/" + slug)).text();
+    expect(publicPage).toContain("owning account");
+    expect(publicPage).not.toContain("--update-only");
+    expect(publicPage).not.toContain("review@example.com");
+    expect(publicPage).not.toContain("Claim for 7 days");
+  });
+
+  it.each(["spent", "expired", "replaced", "capacity"] as const)(
+    "activates the new account without claiming success for a %s preview", async (failure) => {
+      const mailer = new CapturingMailer();
+      const { base, run } = await start({ mailer });
+      const slug = await anonDeploy(base);
+      const rec = run.store.get(slug)!;
+      expect((await requestSave(base, run.store, slug, "review@example.com")).status).toBe(201);
+      if (failure === "spent") expect((await run.store.claim(slug, rec.claimToken, Date.now())).ok).toBe(true);
+      if (failure === "expired") rec.expiresAt = new Date(Date.now() - 1).toISOString();
+      if (failure === "replaced") rec.claimToken = "other-proof";
+      if (failure === "capacity") run.config.accounts.tiers.free!.maxLiveDeployments = 0;
+      const res = await postJson(base, "/api/accounts/verify", confirmation(mailer.sent[0]!.verifyUrl));
+      expect(res.status).toBe(200);
+      const body = await res.json() as { key?: string; boundDeployment?: string; previewNotSaved?: string };
+      expect(Boolean(body.key)).toBe(true);
+      expect(body.boundDeployment).toBeUndefined();
+      expect(body.previewNotSaved).toBe(failure === "capacity" ? "capacity" : "unavailable");
+      expect(rec.accountId).toBeUndefined();
+      expect(run.store.list()).toHaveLength(1);
+      expect(rec.claimed).toBe(failure === "spent");
+      if (failure === "spent" || failure === "expired") {
+        expect((await requestSave(base, run.store, slug, "again@example.com")).status).toBe(400);
+        expect(mailer.sent).toHaveLength(1);
+      }
+    },
+  );
+
+  it("requires a fresh confirmation after a capacity denial and preserves the original anonymous link", async () => {
+    const mailer = new CapturingMailer();
+    const { base, run } = await start({ mailer });
+    const email = "full@example.com";
+    await postJson(base, "/api/accounts", { email });
+    await postJson(base, "/api/accounts/verify", confirmation(mailer.sent[0]!.verifyUrl));
+    const rec = await run.store.create({ now: Date.now(), bytes: 1, fileCount: 1, kind: "dynamic" });
+    const before = rec.expiresAt;
+    expect((await requestSave(base, run.store, rec.slug, email)).status).toBe(201);
+    run.config.accounts.tiers.free!.maxDynamic = 0;
+    const confirm = confirmation(mailer.binds[0]!.confirmUrl);
+    const denied = await postJson(base, "/api/accounts/bind", confirm);
+    expect(denied.status).toBe(429);
+    expect(await denied.text()).toContain("no available slot");
+    expect(rec.expiresAt).toBe(before);
+    expect(rec.accountId).toBeUndefined();
+    expect(rec.claimed).toBe(false);
+    run.config.accounts.tiers.free!.maxDynamic = 1;
+    expect((await postJson(base, "/api/accounts/bind", confirm)).status).toBe(404);
+    await requestSave(base, run.store, rec.slug, email);
+    const retry = await postJson(base, "/api/accounts/bind", confirmation(mailer.binds[1]!.confirmUrl));
+    expect(retry.status).toBe(200);
+    expect(await retry.text()).toContain("--update-only " + rec.slug);
+    expect(rec.accountId).toBeDefined();
+    expect(run.store.list()).toHaveLength(1);
+  });
+
+  it("checks a pending bind again if a seven-day save completed while the mail was in transit", async () => {
+    const mailer = new CapturingMailer();
+    const { base, run } = await start({ mailer });
+    const email = "one-choice@example.com";
+    await postJson(base, "/api/accounts", { email });
+    await postJson(base, "/api/accounts/verify", confirmation(mailer.sent[0]!.verifyUrl));
+    const slug = await anonDeploy(base);
+    await requestSave(base, run.store, slug, email);
+    const rec = run.store.get(slug)!;
+    expect((await postJson(base, "/api/deployments/" + slug + "/claim", { token: rec.claimToken })).status).toBe(200);
+    const expiry = rec.expiresAt;
+    const res = await postJson(base, "/api/accounts/bind", confirmation(mailer.binds[0]!.confirmUrl));
+    expect(res.status).toBe(410);
+    expect(await res.text()).toContain("did not save the preview");
+    expect(rec.expiresAt).toBe(expiry);
+    expect(rec.accountId).toBeUndefined();
+  });
+
+  it("a new plain signup cannot inherit a previous preview request", async () => {
+    const mailer = new CapturingMailer();
+    const { base, run } = await start({ mailer });
+    const email = "plain@example.com";
+    const slug = await anonDeploy(base);
+    await requestSave(base, run.store, slug, email);
+    await postJson(base, "/api/accounts", { email });
+    expect(mailer.sent[1]!.previewHost).toBeUndefined();
+    const res = await postJson(base, "/api/accounts/verify", confirmation(mailer.sent[1]!.verifyUrl));
+    expect(res.status).toBe(200);
+    const body = await res.json() as { boundDeployment?: string; previewNotSaved?: string };
+    expect(body.boundDeployment).toBeUndefined();
+    expect(body.previewNotSaved).toBeUndefined();
+    expect(run.store.get(slug)!.accountId).toBeUndefined();
+  });
+
+  it("excludes elapsed previews, private build records and directly owned apps from both save methods", async () => {
+    const { base, run } = await start();
+    const now = Date.now();
+    const expired = await run.store.create({ now: now - 4*DAY_MS, bytes: 1, fileCount: 1 });
+    const shadow = await run.store.create({ now, bytes: 1, fileCount: 1, shadowFor: "synthetic" });
+    const owned = await run.store.create({ now, bytes: 1, fileCount: 1, accountId: "owner" });
+    for (const rec of [expired, shadow, owned]) {
+      const page = await fetch(base + "/claim/" + rec.slug);
+      expect(page.status).toBe(rec === owned ? 200 : 404);
+      expect(await page.text()).not.toContain("Claim for 7 days");
+      expect((await requestSave(base, run.store, rec.slug, "no@example.com")).status).toBe(400);
+      expect((await run.store.claim(rec.slug, rec.claimToken, now)).ok).toBe(false);
+      expect((await run.store.bindToAccount(rec.slug, "owner", now, rec.claimToken)).ok).toBe(false);
+    }
+  });
+
   it("signup-with-claim ties the deployment to the new account on verify", async () => {
     const mailer = new CapturingMailer();
     const { base, run } = await start({ mailer });
@@ -341,7 +491,7 @@ describe("server: claim-page account paths (D25)", () => {
 
     const created = await postJson(base, "/api/accounts", { email: "new@example.com", claim: { id: slug, token: claimToken } });
     expect(created.status).toBe(201);
-    expect(((await created.json()) as { message: string }).message).toContain("stay live");
+    expect(((await created.json()) as { message: string }).message).toContain("available app slot");
 
     const u = new URL(mailer.sent.at(-1)!.verifyUrl);
     const verify = await postJson(base, "/api/accounts/verify", { account: u.searchParams.get("account"), token: u.searchParams.get("token") });
@@ -366,12 +516,19 @@ describe("server: claim-page account paths (D25)", () => {
     const claimToken = run.store.get(slug)!.claimToken;
     const res = await postJson(base, "/api/accounts", { email: "have@example.com", claim: { id: slug, token: claimToken } });
     expect(res.status).toBe(201); // NOT 409 — same shape as the fresh-signup branch (anti-enumeration)
-    expect(((await res.json()) as { message: string }).message).toContain("stay live");
+    expect(((await res.json()) as { message: string }).message).toContain("available app slot");
     expect(mailer.binds).toHaveLength(1);
 
-    const confirm = await fetch(mailer.binds[0]!.confirmUrl.replace("http://localhost", base));
+    const confirmUrl = new URL(mailer.binds[0]!.confirmUrl);
+    const landing = await fetch(confirmUrl.toString().replace("http://localhost", base));
+    expect(landing.status).toBe(200);
+    expect(run.store.get(slug)!.accountId).toBeUndefined(); // GET is inert
+    const confirm = await postJson(base, "/api/accounts/bind", { account: confirmUrl.searchParams.get("account"), token: confirmUrl.searchParams.get("token"), responseFormat: "html" });
     expect(confirm.status).toBe(200);
-    expect(await confirm.text()).toContain("tied to your account");
+    const saved = await confirm.text();
+    expect(saved).toContain("tied to your account");
+    expect(saved).toContain("--update-only " + slug);
+    expect(saved).not.toContain('id="opkey"');
     expect(run.store.get(slug)!.accountId).toBeDefined();
   });
 
@@ -406,7 +563,7 @@ describe("server: claim-page account paths (D25)", () => {
     // A fixed past T0 here made the test a time bomb (green on the day it was
     // written, red once wall time passed T0 + warn lead).
     const B0 = Date.now();
-    await run.store.bindToAccount(slug, acctView.id, B0);
+    await run.store.bindToAccount(slug, acctView.id, B0, run.store.get(slug)!.claimToken);
 
     await run.sweep(B0 + 84 * DAY_MS);
     expect(mailer.warnings).toHaveLength(1);
@@ -415,5 +572,72 @@ describe("server: claim-page account paths (D25)", () => {
     // And the record survives day 90-from-creation because binding restarted its clock at B0.
     const swept = await run.sweep(B0 + 89 * DAY_MS);
     expect(swept).toEqual([]);
+  });
+});
+
+describe("measurement failure and notification safety", () => {
+  it.each(["missing", "disabled", "malformed"])("retains a 91-day-old app across %s metering and subsequent recovery", async (fault) => {
+    const dir = await mkdtemp(join(tmpdir(), "op-meter-gap-"));
+    const path = join(dir, "access.log");
+    if (fault === "malformed") await writeFile(path, "invalid log line\n");
+    const config = configFromEnv({});
+    const run = await createRunServer({ ...config, dataDir: dir, persistence: { ...config.persistence, accessLogPath: fault === "disabled" ? "" : path } });
+    const record = await run.store.create({ bytes: 1, fileCount: 1, accountId: "acct_example", now: T0 });
+    expect(await run.sweep(T0 + 91 * DAY_MS)).toEqual([]);
+    expect(run.store.get(record.id)).toBeDefined();
+    const reopened = new Store({ dataDir: dir });
+    await reopened.init();
+    expect(reopened.get(record.id)?.activityGraceUntil).toBeDefined();
+    await writeFile(path, "");
+    expect(await run.sweep(T0 + 92 * DAY_MS)).toEqual([]);
+    expect(await run.sweep(T0 + 93 * DAY_MS)).toEqual([]);
+  });
+
+  it("does not fall back to creation time when lastRequestAt is corrupt", async () => {
+    const store = await makeStore();
+    const record = await store.create({ bytes: 1, fileCount: 1, accountId: "acct_example", now: T0 });
+    await store.update(record.id, { lastRequestAt: "invalid" });
+    expect((await store.sweep(T0 + 400 * DAY_MS)).removed).toEqual([]);
+  });
+
+  it("retries failed warning delivery and gives a full notice period after success", async () => {
+    let fail = true;
+    class FlakyMailer extends CapturingMailer {
+      override async sendInactivityWarning(mail: InactivityWarningMail) {
+        if (fail) throw new Error("synthetic transport failure");
+        await super.sendInactivityWarning(mail);
+      }
+    }
+    const mailer = new FlakyMailer();
+    const { run } = await start({ mailer });
+    const now = Date.now();
+    const pending = await run.accounts.createPendingEmail("notice@example.invalid", now);
+    if (!pending.ok) throw new Error("setup");
+    await run.accounts.verifyEmail(pending.account.id, pending.token, now);
+    const record = await run.store.create({ bytes: 1, fileCount: 1, accountId: pending.account.id, now });
+    expect(await run.sweep(now + 91 * DAY_MS)).toEqual([]);
+    expect(record.inactivityWarnedAt).toBeUndefined();
+    expect(await run.sweep(now + 99 * DAY_MS)).toEqual([]);
+    fail = false;
+    expect(await run.sweep(now + 100 * DAY_MS)).toEqual([]);
+    expect(mailer.warnings).toHaveLength(1);
+    expect(record.inactivityWarnedAt).toBeDefined();
+    expect(await run.sweep(now + 106 * DAY_MS)).toEqual([]);
+    expect(await run.sweep(now + 107 * DAY_MS + 1)).toEqual([record.slug]);
+  });
+
+  it("detects rotation even when the replacement log is larger", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "op-log-rotate-"));
+    const path = join(dir, "access.log");
+    const line = (host: string) => JSON.stringify({ request: { host } }) + "\n";
+    await writeFile(path, line("old.test.sh"));
+    const activity = new AccessLogActivity(path, "test.sh");
+    await activity.collect();
+    await activity.collect();
+    expect(activity.measurementComplete).toBe(true);
+    await rename(path, `${path}.1`);
+    await writeFile(path, line("new.test.sh") + line("another.test.sh"));
+    expect((await activity.collect()).sort()).toEqual(["another", "new"]);
+    expect(activity.measurementComplete).toBe(false);
   });
 });

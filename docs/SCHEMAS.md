@@ -26,3 +26,9 @@ Agents read contracts literally (field lesson from the 2026-07-05 agent-test-sui
 ## Drift protection
 
 [`packages/cli/test/schemas.test.ts`](../packages/cli/test/schemas.test.ts) validates every published schema against REAL command results produced by the actual command code on every CI run (deploy healthy path, verify/inspect/logs on a deployed project, whoami/list anonymous + authenticated, upgrade authenticated, delete success, and error results across `usage`/`quota`/`auth`). A contract change that isn't reflected here fails the build — the schemas cannot drift into fiction.
+
+The current `deploy` schema adds server-confirmed `storage` and expands `dataDurability`: boolean `ephemeral` distinguishes wholly ephemeral/unverified storage from a confirmed mixed `/data` mount; `mode`, `persistentPaths` and `applicationWritesVerified: false` prevent interpreting a volume flag as proof that every write is durable. Old optional-field responses remain valid.
+
+## Existing links
+
+`list.schema.json` includes the optional account-scoped `app` on each record. `deploy.schema.json` covers both deployment and exact update. An exact accepted update adds `updateOnly` containing the slug. The command checks its equality with `deployment.id` and compares the preflight URL, name and ownership at runtime. JSON schema validates shape and the label alphabet. It cannot verify remote state.

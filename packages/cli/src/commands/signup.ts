@@ -23,9 +23,11 @@ import { signupEmailSummary, signupGithubSummary } from "../summary.js";
  */
 export async function signupCommand(
   ctx: CliContext,
-  opts: { email?: string | undefined; github?: boolean },
+  opts: { email?: string | undefined; github?: boolean; recover?: boolean },
 ): Promise<CommandResult> {
   const adapter = makeAdapter(ctx, "openpouch-run", "anonymous") as Partial<RunAdapter>;
+
+  if (opts.github && opts.recover) return errorResult(EXIT.USAGE, "usage", "Email recovery needs --email, not --github", "Use openpouch signup --email <your-email> --recover.");
 
   if (opts.github === true) {
     const url = typeof adapter.githubStartUrl === "function" ? adapter.githubStartUrl() : "";
@@ -50,6 +52,13 @@ export async function signupCommand(
     return errorResult(EXIT.UNEXPECTED, "provider", "signup unavailable", "This is an internal wiring error.");
   }
   try {
+    if (opts.recover) {
+      if (typeof adapter.recoverEmail !== "function") return errorResult(EXIT.PROVIDER, "provider", "Account recovery is not supported by this adapter", "Update openpouch and retry.");
+      const result = await adapter.recoverEmail(email);
+      return summarized(EXIT.OK, { ok: true, method: "email-recovery", message: result.message },
+        "Check your inbox for an account recovery link. Confirming it replaces your existing account keys; your apps and data stay in place.",
+        [result.message, "Finish with openpouch activate --account <id-from-email> --token <token-from-email>."]);
+    }
     const res = await adapter.signupEmail(email);
     return summarized(
       EXIT.OK,
@@ -81,7 +90,7 @@ export async function signupCommand(
         EXIT.USAGE,
         "usage",
         `an openpouch account for ${email} already exists`,
-        `This email is already registered. If it's yours, you already have an account — run \`openpouch whoami\` to check it (and reuse the key from your original verification email). To create a separate account, use a different email.`,
+        `This email is already registered. If it's yours, you already have an account — run \`openpouch whoami\` to check it or recover lost access with \`openpouch signup --email ${email} --recover\`. Confirming recovery replaces previous keys and preserves your apps. To create a separate account, use a different email.`,
       );
     }
     if (isProviderApiError(e)) {

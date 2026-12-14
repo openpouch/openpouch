@@ -17,7 +17,10 @@
         "required": ["id", "slug", "status", "url", "createdAt", "expiresAt", "claimed"],
         "properties": {
           "id": { "type": "string" },
-          "slug": { "type": "string", "description": "Use with `openpouch delete <slug>` to free a quota slot." },
+          "slug": { "type": "string", "description": "Exact host label for --update-only or delete." },
+          "app": { "type": "string", "pattern": "^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$", "description": "Optional account-scoped app name. Can differ from slug." },
+          "revision": { "type": "string", "pattern": "^[a-f0-9]{32}$", "description": "Code revision for an exact update. Review the matching source before using it." },
+          "supportsExactUpdate": { "type": "boolean", "description": "Require true on the target record before sending a revision. Absent on older servers." },
           "status": { "enum": ["live", "expired"] },
           "url": { "type": "string", "format": "uri" },
           "kind": { "enum": ["static", "dynamic"] },

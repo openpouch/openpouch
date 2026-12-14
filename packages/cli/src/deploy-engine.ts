@@ -1,5 +1,7 @@
 import {
   appendDeployment,
+  healthcheckSchema,
+  MANIFEST_FILENAME,
   type DeploymentRecord,
   type EnvironmentConfig,
   type EnvironmentName,
@@ -8,6 +10,8 @@ import {
   type ProviderAdapter,
   type SmokeCheck,
 } from "@openpouch/core";
+import { join } from "node:path";
+import { writeJsonFile } from "./shared.js";
 
 export interface DeployRunOptions {
   approvedBy?: string;
@@ -30,10 +34,10 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 const TERMINAL = new Set(["live", "failed", "canceled"]);
 
 export async function runSmokeChecks(url: string, healthcheck?: Healthcheck): Promise<SmokeCheck[]> {
-  const check: Healthcheck = healthcheck ?? { path: "/", expectStatus: 200, timeoutMs: 10_000 };
+  const check = healthcheckSchema.parse(healthcheck ?? { path: "/", expectStatus: 200, timeoutMs: 10_000 });
   const target = new URL(check.path, url).toString();
   try {
-    const response = await fetch(target, { signal: AbortSignal.timeout(check.timeoutMs), redirect: "follow" });
+    const response = await fetch(target, { signal: AbortSignal.timeout(check.timeoutMs), redirect: "manual" });
     return [
       {
         name: `GET ${check.path} expects ${check.expectStatus}`,
@@ -72,7 +76,7 @@ export async function runDeploy(
 
   const triggered = await adapter.triggerDeploy(
     cfg.serviceId,
-    opts.commitId !== undefined ? { commitId: opts.commitId } : undefined,
+    { environment, ...(opts.commitId !== undefined ? { commitId: opts.commitId } : {}) },
   );
 
   let current = triggered;
@@ -88,9 +92,12 @@ export async function runDeploy(
   }
 
   const deployLive = current.status === "live";
+  // A Vercel preview must never smoke/relay the project's production alias.
+  const url = adapter.id === "vercel" && environment !== "production"
+    ? current.url ?? triggered.url : cfg.url ?? current.url ?? triggered.url;
   let smoke: SmokeCheck[] | undefined;
-  if (deployLive && cfg.url !== undefined) {
-    smoke = await runSmokeChecks(cfg.url, manifest.healthcheck);
+  if (deployLive && url !== undefined) {
+    smoke = await runSmokeChecks(url, manifest.healthcheck);
   }
   const smokePassed = smoke?.every((s) => s.passed);
 
@@ -107,7 +114,7 @@ export async function runDeploy(
     environment,
     provider: adapter.id,
     status: deployLive ? "live" : "failed",
-    ...(cfg.url !== undefined ? { url: cfg.url } : {}),
+    ...(url !== undefined ? { url } : {}),
     ...(current.commit !== undefined ? { commit: current.commit } : {}),
     deployedAt: current.finishedAt ?? (current.createdAt !== "" ? current.createdAt : new Date().toISOString()),
     ...(opts.approvedBy !== undefined ? { approvedBy: opts.approvedBy } : {}),
@@ -117,5 +124,9 @@ export async function runDeploy(
   };
 
   await appendDeployment(cwd, record);
+  if (adapter.id === "vercel" && environment !== "production" && deployLive && url) {
+    manifest.environments[environment] = { ...cfg, url };
+    await writeJsonFile(join(cwd, MANIFEST_FILENAME), manifest);
+  }
   return { record, deployLive, smokePassed };
 }

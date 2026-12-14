@@ -1,3 +1,5 @@
+export { readProjectFile, writeProjectFile, inspectProjectFile } from "./project-files.js";
+
 export {
   ENVIRONMENT_NAMES,
   MANIFEST_FILENAME,

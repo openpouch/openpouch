@@ -1,7 +1,7 @@
 {
   "name": "openpouch",
-  "version": "0.4.0",
-  "description": "openpouch \ud83e\udd98 \u2014 agent-native hosting, built for coding agents. Deploy any folder to a live URL in one command: npx openpouch deploy",
+  "version": "0.5.0",
+  "description": "Deploy public previews of static sites and Node.js apps from a CLI. Check capacity before upload and update an owned OpenPouch URL in place.",
   "license": "Apache-2.0",
   "type": "module",
   "bin": {
@@ -17,6 +17,10 @@
     "node": ">=20"
   },
   "keywords": [
+    "hosting",
+    "nodejs",
+    "static-site",
+    "agent-skills",
     "deployment",
     "deploy",
     "cli",

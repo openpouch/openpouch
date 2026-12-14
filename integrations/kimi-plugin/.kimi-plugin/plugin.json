@@ -1,0 +1,34 @@
+{
+  "name": "openpouch",
+  "version": "0.5.0",
+  "description": "Deploy public previews of static sites and supported Node.js apps. Review the project before upload and verify the link after a change with compatible tools.",
+  "keywords": [
+    "deployment",
+    "hosting",
+    "mcp",
+    "agents",
+    "nodejs",
+    "static-sites",
+    "preview",
+    "migration"
+  ],
+  "homepage": "https://openpouch.dev",
+  "license": "Apache-2.0",
+  "author": {
+    "name": "openpouch",
+    "url": "https://github.com/openpouch"
+  },
+  "skills": ["./skills/deploy"],
+  "mcpServers": {
+    "openpouch": {
+      "command": "npx",
+      "args": ["--yes", "--package=https://github.com/openpouch/openpouch/releases/download/v0.5.0/openpouch-mcp-0.5.0.tgz", "openpouch-mcp"]
+    }
+  },
+  "interface": {
+    "displayName": "openpouch",
+    "shortDescription": "Check capacity, deploy a public preview and verify its URL.",
+    "developerName": "openpouch",
+    "websiteURL": "https://openpouch.dev"
+  }
+}

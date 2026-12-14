@@ -34,6 +34,11 @@ export function proxyRequest(
   targetPort: number,
   opts?: { timeoutMs?: number; onUnavailable?: (res: ServerResponse, err?: Error) => void },
 ): void {
+  // A client may have left while the container was waking. Never start a
+  // second request, retry a body or manufacture a 502 for a closed connection.
+  if (res.destroyed || res.writableEnded || req.socket.destroyed) return;
+  let downstreamGone = false;
+  let response: IncomingMessage | undefined;
   const upstream = httpRequest(
     {
       host: "127.0.0.1",
@@ -43,16 +48,37 @@ export function proxyRequest(
       headers: withoutHopByHop(req.headers),
     },
     (ures) => {
+      response = ures;
+      if (downstreamGone || res.destroyed || res.writableEnded) { ures.destroy(); return; }
+      // Never finish a partial stream as a successful response. Headers may
+      // already be on the wire, so replacing the body with an error is unsafe.
+      const interrupt = () => { if (!res.writableEnded && !res.destroyed) res.destroy(); };
+      ures.once("error", interrupt);
+      ures.once("close", () => { if (!ures.complete) interrupt(); });
       res.writeHead(ures.statusCode ?? 502, withoutHopByHop(ures.headers));
       ures.pipe(res);
     },
   );
+
+  const disconnect = () => {
+    if (downstreamGone || res.writableFinished) return;
+    downstreamGone = true;
+    req.unpipe(upstream);
+    response?.destroy();
+    upstream.destroy();
+    if (!res.destroyed) res.destroy();
+  };
+  res.once("close", disconnect);
+  res.once("error", disconnect);
+  req.once("error", disconnect);
+  // IncomingMessage also closes on a complete upload. Leave the response
+  // running then, including server-sent events and slow dynamic pages.
+  req.once("close", () => { if (!req.complete) disconnect(); });
   upstream.setTimeout(opts?.timeoutMs ?? 30_000, () => upstream.destroy(new Error("upstream timeout")));
   upstream.on("error", (err) => {
-    // Container unreachable (crashed, or not up yet). When the caller supplies a
-    // white-label responder (this surface is END CUSTOMER-visible — D24), let it
-    // render; otherwise fall back to a neutral, brand-free plain-text 502.
-    if (res.headersSent) res.end();
+    if (downstreamGone || res.destroyed || res.writableEnded || req.socket.destroyed) return;
+    req.unpipe(upstream);
+    if (res.headersSent) res.destroy();
     else if (opts?.onUnavailable) opts.onUnavailable(res, err);
     else {
       res.writeHead(502, { "content-type": "text/plain; charset=utf-8" });
@@ -74,7 +100,7 @@ export function proxyUpgrade(
   clientSocket: Duplex,
   head: Buffer,
   targetPort: number,
-  opts?: { timeoutMs?: number },
+  opts?: { timeoutMs?: number; onClientActivity?: () => void },
 ): void {
   const upstream = httpRequest({
     host: "127.0.0.1",
@@ -88,7 +114,18 @@ export function proxyUpgrade(
   // the long-lived socket manages its own lifetime.
   upstream.setTimeout(opts?.timeoutMs ?? 30_000, () => upstream.destroy(new Error("upstream upgrade timeout")));
 
+  // Do not keep a rejected handshake (or a disconnected client) open.
+  const abort = () => upstream.destroy();
+  clientSocket.once("close", abort);
+  clientSocket.once("error", abort);
+  upstream.on("response", (response) => {
+    response.destroy();
+    clientSocket.destroy();
+  });
   upstream.on("upgrade", (ures, upstreamSocket, upstreamHead) => {
+    clientSocket.off("close", abort);
+    clientSocket.off("error", abort);
+    if (clientSocket.destroyed) { upstreamSocket.destroy(); return; }
     upstream.setTimeout(0); // handshake done — drop the timeout for the live connection
     // Relay the upstream's 101 status line + headers back to the client verbatim.
     const lines = [`HTTP/1.1 ${ures.statusCode} ${ures.statusMessage}`];
@@ -107,9 +144,19 @@ export function proxyUpgrade(
     upstreamSocket.on("error", shutdown);
     clientSocket.on("error", shutdown);
     upstreamSocket.on("close", () => clientSocket.destroy());
-    clientSocket.on("close", () => upstreamSocket.destroy());
+    // Observe only the presence of inbound bytes after acceptance. No parsing,
+    // logging, payload retention, extra writes or changes to pipe backpressure.
+    const active = (bytes: Buffer) => { if (bytes.length > 0) opts?.onClientActivity?.(); };
+    clientSocket.once("close", () => {
+      clientSocket.off("data", active);
+      upstreamSocket.destroy();
+    });
     upstreamSocket.pipe(clientSocket);
     clientSocket.pipe(upstreamSocket);
+    if (opts?.onClientActivity) {
+      clientSocket.on("data", active);
+      if (head.length > 0) active(head);
+    }
   });
 
   upstream.on("error", () => clientSocket.destroy());
@@ -117,15 +164,27 @@ export function proxyUpgrade(
 }
 
 /**
- * Single-shot health probe: resolves true if 127.0.0.1:<port> returns ANY HTTP
- * response (even 404/500 means the server is listening). The orchestrator polls
+ * Single-shot health probe: resolves true if 127.0.0.1:<port> returns HTTP 200
+ * at the selected application path. The orchestrator polls
  * this after start/wake.
  */
-export function probeHttp(port: number, timeoutMs = 2_000): Promise<boolean> {
+export function probeHttp(port: number, pathOrTimeout: string | number = "/", timeoutMs = 2_000): Promise<boolean> {
+  const path = typeof pathOrTimeout === "string" ? pathOrTimeout : "/";
+  if (typeof pathOrTimeout === "number") timeoutMs = pathOrTimeout;
+  return checkHttp(port, path, timeoutMs, false);
+}
+
+/** Old, unchanged code could answer 3xx, 4xx or even 5xx at /. This only detects
+ * a listener. The proxy must forward the app's status, never approve new code. */
+export function probeLegacyListener(port: number): Promise<boolean> {
+  return checkHttp(port, "/", 2_000, true);
+}
+
+function checkHttp(port: number, path: string, timeoutMs: number, listenerOnly: boolean): Promise<boolean> {
   return new Promise((resolve) => {
-    const reqObj = httpRequest({ host: "127.0.0.1", port, method: "GET", path: "/" }, (res) => {
+    const reqObj = httpRequest({ host: "127.0.0.1", port, method: "GET", path }, (res) => {
       res.resume(); // drain
-      resolve(typeof res.statusCode === "number");
+      resolve(listenerOnly ? typeof res.statusCode === "number" : res.statusCode === 200);
     });
     reqObj.setTimeout(timeoutMs, () => {
       reqObj.destroy();

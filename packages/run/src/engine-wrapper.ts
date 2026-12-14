@@ -1,5 +1,6 @@
 import {
   spawnCollect,
+  parseEnvironment,
   truncate,
   type BuildResult,
   type BuildScriptSpec,
@@ -80,29 +81,43 @@ export class WrapperEngine implements ContainerEngine {
     if (envLines !== "" || volumeKey !== "") args.push(envLines);
     if (volumeKey !== "") args.push(volumeKey);
     const res = await this.run("create", args);
-    if (res.code !== 0) throw new Error(`op-docker create failed: ${res.stderr.trim() || res.stdout.trim()}`);
+    if (res.code !== 0) throw new Error("op-docker create failed");
     // The wrapper addresses lifecycle verbs by slug; that is this engine's container id.
     return spec.slug;
   }
 
   async start(id: string): Promise<void> {
     const res = await this.run("start", [id]);
-    if (res.code !== 0) throw new Error(`op-docker start failed: ${res.stderr.trim()}`);
+    if (res.code !== 0) throw new Error("op-docker start failed");
+  }
+
+  async cancelBuild(slug: string): Promise<void> {
+    const res = await this.run("cancelbuild", [slug]);
+    if (res.code !== 0) throw new Error("op-docker build cleanup failed");
   }
 
   async stop(id: string): Promise<void> {
-    await this.run("stop", [id]).catch(() => {});
+    const res = await this.run("stop", [id]);
+    if (res.code !== 0) throw new Error("op-docker stop failed; app may still be running");
   }
 
   async remove(id: string): Promise<void> {
-    await this.run("rm", [id]).catch(() => {});
+    const res = await this.run("rm", [id]);
+    if (res.code !== 0 && await this.state(id) !== "missing") throw new Error("op-docker remove failed");
   }
 
   async state(id: string): Promise<ContainerState> {
     const res = await this.run("state", [id]);
-    if (res.code !== 0) return "missing";
+    if (res.code !== 0) throw new Error("op-docker state unavailable");
     const s = res.stdout.trim();
-    return s === "running" ? "running" : s === "missing" ? "missing" : "stopped";
+    if (s !== "running" && s !== "stopped" && s !== "missing") throw new Error("invalid op-docker state response");
+    return s;
+  }
+
+  async environment(id: string): Promise<Record<string, string>> {
+    const res = await this.run("env", [id]);
+    if (res.code !== 0) throw new Error("op-docker runtime environment unavailable");
+    return parseEnvironment(res.stdout);
   }
 
   async logs(id: string, tail = 200): Promise<string> {

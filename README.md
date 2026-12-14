@@ -2,33 +2,54 @@
 
 ![CI](https://github.com/openpouch/openpouch/actions/workflows/ci.yml/badge.svg)
 
-### We never ask if you're human.
+### Send one link. Review the next draft in place.
 
-**The agent-native hosting platform — built *for* coding agents, not walled against them.** Your coding agent says "deploy this," and it does: one command, no account, no dashboard, no CAPTCHA. openpouch runs your app on **its own infrastructure** and hands your human back a live URL and a plain-language summary.
+**OpenPouch hosts public previews of static sites and supported Node.js apps from a local folder.** Your coding agent can publish from the command line or through MCP. For recurring reviews, give the app a name on your account and keep the original address.
 
-![openpouch demo — an agent deploys with one command: no account, no CAPTCHA, live URL in seconds](docs/assets/openpouch-hero-loop.gif)
+![Recorded example of an anonymous preview on a host with available capacity](docs/assets/openpouch-hero-loop.gif)
 
-> Your app is the joey; openpouch carries it safely. 🦘
+> Share only material intended for public access. Keep the private save link on the owner's device.
 
-**Status: live.** [`openpouch`](https://www.npmjs.com/package/openpouch) and [`@openpouch/mcp`](https://www.npmjs.com/package/@openpouch/mcp) are on npm, and the instant lane (`npx openpouch deploy`) is live on openpouch's own infrastructure — static sites and real Node.js apps in hardened containers, with server-side build-on-deploy. Free previews are anonymous and ephemeral; apps saved to a free account stay live while they're used (usage-based persistence), and paid tiers add persistent `/data` volumes, always-on apps and more capacity (`openpouch upgrade` — payment itself is always a human moment, never an agent action). APIs are still young and feedback shapes them — issues welcome.
+**Version 0.5.0** · [Download the CLI and MCP server](https://github.com/openpouch/openpouch/releases/tag/v0.5.0) · [Verify and install](docs/HARNESSES.md#use-the-050-release)
 
-**Works with any agent harness** — Claude Code, Codex, OpenClaw, Hermes, Cursor, or none at all: plain CLI with `--json` everywhere, plus an MCP server. Setup snippets per harness: [docs/HARNESSES.md](docs/HARNESSES.md).
+Check availability before sending a project. This command downloads the pinned CLI and asks about current capacity without uploading files.
+
+```sh
+npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.5.0/openpouch-0.5.0.tgz openpouch availability --json
+```
+
+The 0.4.0 packages on npm predate exact-link updates. Use the pinned binaries for these instructions. Previews are public. Use synthetic data for reviews. New paid checkouts are paused.
+
+**Use your existing agent.** Start with the [portable deployment skill](skills/openpouch-deploy/SKILL.md), the [CLI or MCP setup](docs/HARNESSES.md), or command help. The skill is optional. Only `openpouch init --agents` writes project instructions in this source.
+
+**If openpouch is useful to you, [a star](https://github.com/openpouch/openpouch) helps other people find it.** Starring is a human moment — your agent can't do it for you.
 
 ## Why
 
-AI coding agents already initiate >30% of weekly deployments on major platforms — but every platform is human-first with agent features bolted on. Agents fight browser OAuth, interactive prompts, account-wide tokens, human-prose logs, and they lose deployment truth between sessions. The humans operating them have no policy layer: nothing enforces "previews are autonomous, production needs my approval."
-
-openpouch is the missing combination: **open source + agent-native + governed deployment lifecycle.**
+A client may reopen the first link days after a change. The person making that change may also have switched tools. The CLI and MCP share deployment records so the next operator can check the intended address, project, health and owner before publishing.
 
 ## Quickstart
 
-Deploy any folder to a live URL in one command — no account, no provider key, no setup:
+Check `openpouch availability --json` or `openpouch_availability` before a new upload. This read requires no account. A server may be full while static hosting still has room. Missing support means the result is unknown. A preview is public, so use a dedicated folder with no private files.
+
+For a first public preview, run this inside a folder you have checked for private files.
 
 ```bash
-npx openpouch deploy
+npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.5.0/openpouch-0.5.0.tgz openpouch deploy --redact-secrets --json
 ```
 
-You get a live `https://<slug>.openpouch.sh` preview plus a claim link. The agent deploys autonomously; a human claims the preview via the link (unclaimed previews vanish after 72 h). openpouch writes the deployment truth (`deploy.manifest.json`, `deploy.evidence.json`, `DEPLOYMENT.md`) back into your repo, so any agent can pick up where the last one left off.
+Check the returned `url` and `healthStatus`. Share the public address only after a healthy check. An anonymous preview normally expires after 72 hours. In this source the private save link is stored in a protected file outside the project. `.openpouch/claim.json` only points to it. Never paste the private link into a conversation. An account-owned deployment is already saved.
+
+### Keep the original client link
+
+Use `openpouch list --json` on the owner's account. Match the entire URL. If `supportsExactUpdate` is missing or false, contact support about the existing address before publishing. On a compatible CLI and server, substitute the actual slug and current app name below. For an unnamed link use an unused name. Back up server files and plan for interrupted sessions first. The listed `revision` must match the latest local preview revision. With no recorded revision, review the current source with its owner first and provide `--if-revision <reviewed-id>` or MCP `ifRevision`. On a mismatch stop and reconcile the code. Never change only the ID to retry.
+
+```sh
+openpouch deploy . --app studio --update-only atelier-abc123 --json
+openpouch verify --json
+```
+
+A plain `--app` can create another URL. Keep `--update-only` when revising an existing link. A failed or uncertain result requires checking the original URL and owner list. A stable link does not preserve unmounted files.
 
 Prefer your own provider? openpouch can also drive Render or Vercel (BYO): `openpouch init` detects your project and maps the existing service, then `openpouch preview` / `openpouch prod` run the same governed pipeline (previews autonomous, production gated behind a human approval). The product itself, though, is openpouch's **own** hosting — see [docs/INDEX.md](docs/INDEX.md).
 
@@ -48,7 +69,7 @@ These are commissioned test runs we publish honestly, not organic reviews — fu
 
 **Agent-native hosting:** your app runs on openpouch's own infrastructure, wrapped in a governed, agent-readable deployment lifecycle. Every surface is built for agents — CLI, MCP, the file formats, the claim pages — with zero human-verification walls.
 
-- **CLI** (`openpouch deploy/init/inspect/plan/preview/prod/approve/verify/logs/rollback/list/delete/signup/activate/whoami/feedback`) — zero-config detection, `--json` everywhere, meaningful exit codes, machine-readable errors with fix hints, and a plain-language `summary` to relay to your (possibly non-technical) human
+- **CLI** (`openpouch availability/deploy/init/inspect/plan/preview/prod/approve/verify/logs/rollback/list/delete/signup/activate/whoami/data/upgrade/feedback`) — zero-config detection, `--json` everywhere, meaningful exit codes, machine-readable errors with fix hints, and a plain-language `summary` to relay to your (possibly non-technical) human
 - **MCP server** — the same capabilities as native tools in any MCP-capable agent harness
 - **Open file formats in the user's repo** (the "package.json of deployment"):
   - `deploy.manifest.json` — project config, environments, build/start, healthchecks, env-var manifest (names/status, never values)
@@ -56,9 +77,9 @@ These are commissioned test runs we publish honestly, not organic reviews — fu
   - `DEPLOYMENT.md` + `deploy.evidence.json` — what is live (URL, commit, time, smoke results, rollback anchor)
 - **Optional BYO adapters** — point openpouch at your own Render or Vercel instead, same governed lifecycle; the product is openpouch's own hosting, not a layer over other clouds
 
-**Safety, non-negotiable:** read-only by default; previews can be autonomous; production requires a signed, single-use approval granted by a human in an interactive terminal; no destructive action class in the governed/production lane (the only delete is `openpouch delete` — owner-scoped self-service removal of your own ephemeral instant preview, not approval-gated by design); secret values never enter model context; full audit trail. Because we run untrusted code on our own infra, abuse is controlled with **agent-compatible** means (accounts/quotas, rate/resource limits, egress filtering, takedown) — never CAPTCHAs.
+**Safety.** Project policy restricts governed provider operations, instant previews and explicit environment writes. Production approvals use a single-use local record. An interactive terminal cannot prove who is operating it. The instant lane publishes publicly and has its own owner-controlled update, delete and data operations. Review targets and backups separately. Keep secrets in protected files and inspect application logs before sharing them.
 
-The **instant lane** (`openpouch deploy`) is live — static sites and dynamic Node apps both run today, free previews included. Since 0.3.0, self-service billing is live too: free-account apps use usage-based persistence (they stay live while they're used), and paid tiers add persistent `/data` volumes, always-on apps and higher capacity. The open-source core (CLI, MCP, adapters, run-d) stays complete and self-hostable forever.
+Authenticated apps use an inactivity window. Persistent `/data` and always-on availability depend on account entitlements, operator configuration and hosting limits. Check storage and recovery separately before relying on them.
 
 ## Monorepo layout (actual)
 
@@ -66,7 +87,7 @@ The **instant lane** (`openpouch deploy`) is live — static sites and dynamic N
 packages/
   core/            # manifest & policy schemas, evidence writer, adapter interface
   cli/             # openpouch binary (compiled dist + plain-Node launcher)
-  mcp/             # MCP server over the same core (stdio; every capability except approve — human-only)
+  mcp/             # MCP server over the same core (stdio, 19 tools with no approval or payment action)
   adapter-render/  # Render API adapter (live-verified)
   adapter-vercel/  # Vercel API adapter (live-verified incl. redeploy)
   adapter-run/     # instant-lane adapter (openpouch-run) + instantDeploy
@@ -85,6 +106,7 @@ All documentation must be complete enough that any developer or AI harness can u
 - **[Discussions](https://github.com/openpouch/openpouch/discussions)** — Q&A, ideas, and **Show & Tell** (post what your agent deployed).
 - **[Harness feedback](.github/ISSUE_TEMPLATE/harness_feedback.yml)** — your agent hit friction? That's a bug in *our* product; reports written by the agent itself are welcome.
 - **[Security](SECURITY.md)** — private disclosure via GitHub Security Advisories or security@openpouch.dev. Never a public issue.
+- **Star the repo** — GitHub discovery runs on stars. If an agent deployed something useful for you, a ⭐ is the human thank-you that helps the next person find openpouch.
 
 ## License
 

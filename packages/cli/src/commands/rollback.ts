@@ -1,3 +1,4 @@
+import { approvalScope } from "../approvals.js";
 import { readEvidence, type EnvironmentName } from "@openpouch/core";
 import { runDeploy } from "../deploy-engine.js";
 import { passPolicyGate } from "../gate.js";
@@ -12,6 +13,7 @@ import {
   positiveNumberEnv,
   resolveProviderApiKey,
   summarized,
+  targetIsolationError,
   type CliContext,
   type CommandResult,
 } from "../shared.js";
@@ -70,12 +72,16 @@ export async function rollbackCommand(ctx: CliContext, environment: EnvironmentN
     );
   }
 
-  const gate = await passPolicyGate(ctx, policyLoad.policy, environment, "rollback", cfg.serviceId, "openpouch rollback");
-  if (!gate.ok) return gate.result;
+  const isolation = targetIsolationError(manifest, environment);
+  if (isolation) return isolation;
 
   const apiKey = await resolveProviderApiKey(ctx.env, cfg.provider);
+
+  const gate = await passPolicyGate(ctx, policyLoad.policy, environment, "rollback", cfg.serviceId, "openpouch rollback", await approvalScope(ctx.cwd, { manifest, cfg, rollbackAnchor: latest.rollbackAnchor }), async () => apiKey === undefined ? missingKeyError(cfg.provider) : undefined);
+  if (!gate.ok) return gate.result;
+
   if (apiKey === undefined) return missingKeyError(cfg.provider);
-  const adapter = makeAdapter(ctx, cfg.provider, apiKey);
+  const adapter = makeAdapter(ctx, cfg.provider, apiKey, environment);
 
   try {
     const anchorDeploy = await adapter.getDeploy(cfg.serviceId, latest.rollbackAnchor);

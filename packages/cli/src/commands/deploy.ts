@@ -1,3 +1,4 @@
+import { approvalScope } from "../approvals.js";
 import type { ActionClass, EnvironmentName } from "@openpouch/core";
 import { runDeploy } from "../deploy-engine.js";
 import { passPolicyGate } from "../gate.js";
@@ -12,6 +13,7 @@ import {
   positiveNumberEnv,
   resolveProviderApiKey,
   summarized,
+  targetIsolationError,
   type CliContext,
   type CommandResult,
 } from "../shared.js";
@@ -48,6 +50,11 @@ export async function deployCommand(
     );
   }
 
+  const isolation = targetIsolationError(manifest, environment);
+  if (isolation) return isolation;
+
+  const apiKey = await resolveProviderApiKey(ctx.env, cfg.provider);
+
   const gate = await passPolicyGate(
     ctx,
     policy,
@@ -55,14 +62,15 @@ export async function deployCommand(
     action,
     cfg.serviceId,
     `openpouch ${environment === "preview" ? "preview" : "prod"}`,
+    await approvalScope(ctx.cwd, { manifest, cfg }),
+    async () => apiKey === undefined ? missingKeyError(cfg.provider) : undefined,
   );
   if (!gate.ok) return gate.result;
   const approvedBy = gate.approvedBy;
   const approvalId = gate.approvalId;
 
-  const apiKey = await resolveProviderApiKey(ctx.env, cfg.provider);
   if (apiKey === undefined) return missingKeyError(cfg.provider);
-  const adapter = makeAdapter(ctx, cfg.provider, apiKey);
+  const adapter = makeAdapter(ctx, cfg.provider, apiKey, environment);
 
   try {
     const result = await runDeploy(ctx.cwd, adapter, manifest, environment, { ...cfg, serviceId: cfg.serviceId }, {
@@ -81,7 +89,7 @@ export async function deployCommand(
     // R9.5: a live deploy whose env has no url skips the smoke check silently —
     // smokePassed stays null, which an agent can't tell apart from "healthy".
     // Flag it explicitly so "live but unchecked" is distinguishable from "live + healthy".
-    const smokeSkipped = result.deployLive && cfg.url === undefined;
+    const smokeSkipped = result.deployLive && result.smokePassed === undefined;
 
     const d = result.record;
     return summarized(

@@ -83,28 +83,36 @@ describe("openpouch-run adapter", () => {
     await expect(adapter.getService("x")).rejects.toMatchObject({ category: "quota", status: 429 });
   });
 
-  it("tunes the quota fix to the anonymous caller — no manual delete, wait for expiry or sign up (Hermes suite 2026-07-05)", async () => {
+  it.each([true, false])("does not solve a rate limit by freeing another URL (anonymous %s)", async anonymous => {
     const { impl } = mockFetch(() => ({ status: 429, body: { error: "rate limit exceeded — try later" } }));
-    const adapter = createRunAdapter({ apiBase: "https://run.test", fetchImpl: impl });
-    const err = (await adapter.instantDeploy(new Uint8Array([1])).catch((e) => e)) as RunApiError;
+    const adapter = createRunAdapter({ apiBase: "https://run.test", ...(!anonymous ? { apiKey: "fixture" } : {}), fetchImpl: impl });
+    const err = await adapter.instantDeploy(new Uint8Array([1])).catch(e=>e) as RunApiError;
     expect(err).toBeInstanceOf(RunApiError);
     expect(err.category).toBe("quota");
-    // the anonymous branch must state the hard truth and both real options
-    expect(err.fix).toContain("anonymous previews can't be deleted manually");
-    expect(err.fix).toContain("openpouch signup");
-    // and must NOT dangle the account-only self-service as if it applied now
-    expect(err.fix).not.toContain("If you have an openpouch account");
+    expect(err.fix).toContain("Wait");
+    expect(err.fix).not.toMatch(/openpouch (?:delete|signup|upgrade)|free a slot yourself/i);
   });
 
-  it("keeps the list/delete self-service quota fix for an authenticated caller", async () => {
-    const { impl } = mockFetch(() => ({ status: 429, body: { error: "rate limit exceeded — try later" } }));
-    const adapter = createRunAdapter({ apiBase: "https://run.test", apiKey: "opk_test", fetchImpl: impl });
-    const err = (await adapter.instantDeploy(new Uint8Array([1])).catch((e) => e)) as RunApiError;
-    expect(err).toBeInstanceOf(RunApiError);
-    expect(err.category).toBe("quota");
-    expect(err.fix).toContain("free a slot yourself");
+  it.each([401, 403, 413, 429, 503])("keeps the original address when an older service suggests a destructive workaround for %i", async status => {
+    const { impl } = mockFetch(() => ({ status, body: { error: status===503 ? "dynamic lane at capacity" : "limit reached",
+      fix: "openpouch delete old, drop --app or run openpouch upgrade" } }));
+    const adapter = createRunAdapter({ apiBase: "https://run.test", apiKey: "fixture", fetchImpl: impl });
+    const err = await adapter.instantDeploy(new Uint8Array([1]),{app:"test"}).catch(e=>e) as RunApiError;
+    expect(err.status).toBe(status);
+    expect(err.fix).not.toMatch(/openpouch (?:delete|upgrade)|drop --app/);
+    if (status===503) expect(err.fix).toContain("availability");
+    if (status===429) expect(err.fix).toContain("openpouch list");
+    if (status===413) expect(err.fix).toMatch(/size/i);
+  });
+
+  it("never treats a lost HTTP response as proof that no update happened", async () => {
+    const impl = (async () => { throw new Error("fictional-debug-value"); }) as typeof fetch;
+    const adapter = createRunAdapter({ apiBase: "https://run.test", apiKey: "fixture", fetchImpl: impl });
+    const err = await adapter.instantDeploy(new Uint8Array([1]), {app:"test",updateOnly:"test-link",baseRevision:"a".repeat(32)}).catch(e=>e) as RunNetworkError;
+    expect(err.category).toBe("network");
+    expect(err.message + err.fix).not.toMatch(/never reached|fictional-debug-value|then re-run/);
+    expect(err.fix).toMatch(/outcome is unknown/);
     expect(err.fix).toContain("openpouch list");
-    expect(err.fix).not.toContain("can't be deleted manually");
   });
 
   it("carries the server's captured output on a 422 build/start failure and gives app-directed guidance (OpenClaw suite 2026-07-05)", async () => {
@@ -117,7 +125,8 @@ describe("openpouch-run adapter", () => {
     expect(err).toBeInstanceOf(RunApiError);
     // the self-repair loop gets the CAUSE in hand — the failed record is gone server-side
     expect(err.serverLogs).toContain("Error: boom at server.js:2");
-    expect(err.fix).toContain("rerun the same deploy command");
+    expect(err.fix).toContain("existing URL");
+    expect(err.fix).not.toContain("fresh URL");
     // no misleading service-status/expiry guidance for an app-caused failure
     expect(err.fix).not.toContain("service status");
   });
@@ -223,7 +232,7 @@ describe("network failures are classified, not generic (Codex 2026-07-04)", () =
     expect(ne.message).toContain("run.test");
     expect(ne.message).toContain("DNS lookup failed");
     expect(ne.fix).toContain("curl -sS https://run.test/healthz"); // a concrete next check
-    expect(ne.fix).toContain("NOT a problem with your app");
+    expect(ne.fix).toContain("outcome is unknown");
   });
 
   it("connection refused and timeout map to their own causes", async () => {
@@ -236,5 +245,99 @@ describe("network failures are classified, not generic (Codex 2026-07-04)", () =
       });
     await expect(make("ECONNREFUSED").whoami()).rejects.toThrow(/connection refused/);
     await expect(make("UND_ERR_CONNECT_TIMEOUT").whoami()).rejects.toThrow(/connection timed out/);
+  });
+});
+
+describe("backup streaming", () => {
+  it("yields chunks and cancels the response when a consumer aborts", async () => {
+    let cancelled = false;
+    const response = new Response(new ReadableStream<Uint8Array>({
+      pull(controller) { controller.enqueue(Buffer.from("fictional")); },
+      cancel() { cancelled = true; },
+    }));
+    const adapter = createRunAdapter({ apiBase: "https://run.test", apiKey: "fixture-only", fetchImpl: (async () => response) as typeof fetch });
+    for await (const chunk of await adapter.dataPullStream("shop")) { expect(Buffer.from(chunk).toString()).toBe("fictional"); break; }
+    expect(cancelled).toBe(true);
+  });
+});
+
+it("sends an explicit empty environment replacement rather than dropping it", async () => {
+  const { impl, calls } = mockFetch(() => ({ body: {} }));
+  await createRunAdapter({ apiBase: "https://run.test", fetchImpl: impl }).instantDeploy(new Uint8Array([1]), { env: {} });
+  const header = (calls[0]!.init!.headers as Record<string,string>)["x-openpouch-env"]!;
+  expect(JSON.parse(Buffer.from(header, "base64").toString())).toEqual({});
+});
+
+describe("update-only adapter", () => {
+  const slug = "atelier-abc123";
+  const opts = { app: "studio", updateOnly: slug, baseRevision: "a".repeat(32) };
+  const upload = new Uint8Array([1, 2]);
+  const confirmed = { id: slug, slug, url: `https://${slug}.example.org`, status: "live", app: "studio", updated: true, ownership: "account", revision: "b".repeat(32) };
+
+  it("uses a separate route and rejects redirects", async () => {
+    const { impl, calls } = mockFetch(() => ({ status: 201, body: confirmed }));
+    const provider = createRunAdapter({ apiBase: "https://run.test/", apiKey: "fixture", fetchImpl: impl });
+    await expect(provider.instantDeploy(upload, opts)).resolves.toMatchObject(confirmed);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ url: "https://run.test/api/deployments/atelier-abc123/update",
+      init: { method: "POST", redirect: "error", headers: { "x-openpouch-app": opts.app, "x-openpouch-base-revision": opts.baseRevision } } });
+  });
+
+  it("rejects bad identities locally, never tries a normal deploy after a 404 and rejects mismatched acknowledgements", async () => {
+    const { impl, calls } = mockFetch(() => ({ status: 404, body: { error: "no such route" } }));
+    const provider = createRunAdapter({ apiBase: "https://run.test", apiKey: "fixture", fetchImpl: impl });
+    const anon = createRunAdapter({ apiBase: "https://run.test", fetchImpl: impl });
+    for (const updateOnly of ["", "../", "a.b", "-a", "a-", "a".repeat(64)]) {
+      await expect(provider.instantDeploy(upload, { ...opts, updateOnly })).rejects.toMatchObject({ status: 400 });
+    }
+    for (const o of [{ ...opts, baseRevision: undefined }, { ...opts, baseRevision: "bad" }, { baseRevision: opts.baseRevision }]) {
+      await expect(provider.instantDeploy(upload, o)).rejects.toMatchObject({ status: 400 });
+    }
+    await expect(anon.instantDeploy(upload, opts)).rejects.toMatchObject({ status: 400 });
+    await expect(provider.instantDeploy(upload, { updateOnly: slug })).rejects.toMatchObject({ status: 400 });
+    expect(calls).toHaveLength(0);
+    await expect(provider.instantDeploy(upload, opts)).rejects.toMatchObject({ status: 404 });
+    expect(calls).toHaveLength(1);
+    for (const change of [{ revision: opts.baseRevision }, { revision: undefined }, { revision: "bad" }, { updated: false }, { id: "other" }, { slug: "other" }, { app: "wrong" }, { status: "failed" },
+      { ownership: "anonymous" }, { url: "https://other.example.org" }, { claimToken: "fixture" }]) {
+      const bad = mockFetch(() => ({ status: 201, body: { ...confirmed, ...change } }));
+      const adapter = createRunAdapter({ apiBase: "https://run.test", apiKey: "fixture", fetchImpl: bad.impl });
+      await expect(adapter.instantDeploy(upload, opts)).rejects.toMatchObject({ status: 502 });
+      expect(bad.calls).toHaveLength(1);
+    }
+  });
+});
+
+describe("public availability", () => {
+  const snapshot = { ok: true, version: 1, scope: "new", anonymous: true, static: "open",
+    build: "disabled", dynamic: "disabled", supportsExactUpdate: true };
+
+  it("makes one credential-free read and projects only known fields", async () => {
+    const mock = mockFetch(() => ({ body: { ...snapshot, untrusted: "redact me" } }));
+    const adapter = createRunAdapter({ apiBase: "https://box.example/", apiKey: "fixture", fetchImpl: mock.impl });
+    expect(await adapter.availability()).toEqual(snapshot);
+    expect(mock.calls).toHaveLength(1);
+    expect(mock.calls[0]?.url).toBe("https://box.example/api/availability");
+    expect(mock.calls[0]?.init).toMatchObject({ method: "GET", redirect: "error", credentials: "omit" });
+    expect(mock.calls[0]?.init?.headers).toBeUndefined();
+    expect(mock.calls[0]?.init?.body).toBeUndefined();
+  });
+
+  it.each([{ status: 404, body: snapshot }, { status: 503, body: snapshot },
+    { body: { ...snapshot, version: 2 } }, { body: { ...snapshot, anonymous: "false" } },
+    { body: { ...snapshot, supportsExactUpdate: "yes" } }, { body: { ...snapshot, dynamic: "untrusted" } },
+    { body: { ...snapshot, scope: "all" } }, { body: null }])("fails closed on an unknown reply %#", async reply => {
+    const mock = mockFetch(() => reply);
+    await expect(createRunAdapter({ apiBase: "https://box.example", fetchImpl: mock.impl }).availability())
+      .rejects.toThrow("availability unknown");
+    expect(mock.calls).toHaveLength(1);
+  });
+
+  it("rejects authentication or query parameters embedded in the base URL", async () => {
+    const mock = mockFetch(() => ({ body: snapshot }));
+    for (const apiBase of ["https://user@box.example", "https://box.example/?x=1", "file:///tmp/box"]) {
+      await expect(createRunAdapter({ apiBase, fetchImpl: mock.impl }).availability()).rejects.toThrow("availability unknown");
+    }
+    expect(mock.calls).toHaveLength(0);
   });
 });

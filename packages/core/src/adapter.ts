@@ -17,6 +17,8 @@ export interface ServiceSummary {
 
 export interface DeploySummary {
   id: string;
+  /** URL of this specific deployment, when the provider reports one. */
+  url?: string;
   status: "live" | "building" | "failed" | "canceled" | "queued";
   commit?: string;
   commitMessage?: string;
@@ -59,7 +61,7 @@ export interface ProviderAdapter {
    * invoking; adapters execute, they do not decide.
    */
   /** opts.commitId deploys a specific commit — the provider-portable rollback primitive. */
-  triggerDeploy(serviceId: string, opts?: { clearCache?: boolean; commitId?: string }): Promise<DeploySummary>;
+  triggerDeploy(serviceId: string, opts?: { clearCache?: boolean; commitId?: string; environment?: EnvironmentName }): Promise<DeploySummary>;
   getDeploy(serviceId: string, deployId: string): Promise<DeploySummary>;
 }
 

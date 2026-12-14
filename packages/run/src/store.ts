@@ -1,14 +1,18 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { chmod, lstat, mkdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { constantTimeEqual } from "./auth.js";
+import { snapshotVolume } from "./transactions.js";
+import { assertProjectTree, makeWorldReadable } from "./tar.js";
+import { isObject, readState, StateWriter } from "./persistence.js";
 
 /**
  * Instant-lane deployment registry + on-disk site management.
  *
  * Local-first by analogy: a single run-d process owns one data directory.
- * The registry is a JSON file written atomically (temp + rename); the process
- * is single-threaded so writes are serialized without a lock. SQLite is a
+ * The registry is a JSON file written atomically (temp + rename); each process
+ * serializes saves through StateWriter; only one process may own a data directory. SQLite is a
  * planned hardening step (see docs) — JSON keeps M1 free of native deps,
  * matching the repo's zero-native-dependency rule.
  */
@@ -49,6 +53,8 @@ export interface DeploymentRecord {
   createdAt: string;
   expiresAt: string;
   claimed: boolean;
+  /** Opaque code revision. Not a credential, activity timestamp or data version. */
+  revision?: string;
   /** Capability token embedded in the claim URL (single-use to claim). */
   claimToken: string;
   /** Issued on claim; authorizes delete/extend. Absent until claimed. */
@@ -71,6 +77,10 @@ export interface DeploymentRecord {
   hostPort?: number;
   /** Dynamic only: shell command used to start the app (to recreate on reconcile). */
   startCmd?: string;
+  /** Extra HTTP path that must return 200 before accepting a start/update. */
+  healthPath?: string;
+  /** Dynamic only. Only imported code without a health path can retain the old listener contract. */
+  readiness?: "http-200" | "legacy-http";
   /**
    * Last observed inbound request to the app (ISO). Only tracked/meaningful for
    * account-owned records (usage-based persistence, D25). Absent → treat
@@ -79,6 +89,8 @@ export interface DeploymentRecord {
   lastRequestAt?: string;
   /** Set when the inactivity warning mail went out; cleared by new activity. */
   inactivityWarnedAt?: string;
+  /** Earliest expiry after an unmeasured interval (ISO); cleared by real activity. */
+  activityGraceUntil?: string;
   /** L10 (staged 0.3.0): the app mounts the account's persistent /data volume for this project key. */
   volumeProject?: string;
   /** Staged 0.3.0: never idle-stopped (paid tiers, capped by maxAlwaysOn). */
@@ -142,7 +154,10 @@ export function tokenString(): string {
 
 export class Store {
   readonly dataDir: string;
+  /** Private build/runtime trees, never a Caddy file-server root. */
   readonly sitesDir: string;
+  readonly publicDir: string;
+  readonly stagingDir: string;
   private readonly registryPath: string;
   private readonly ttlMs: number;
   private readonly claimedTtlMs: number;
@@ -151,14 +166,19 @@ export class Store {
   private records = new Map<string, DeploymentRecord>();
   /** Per-slug ms timestamp of the last PERSISTED activity write (damping). */
   private activityPersistedAt = new Map<string, number>();
-  /** Serializes save(): concurrent persists share one temp path, so an
-   *  unchained pair races on it and the losing rename throws ENOENT. */
-  private saveChain: Promise<void> = Promise.resolve();
+  /** Serializes private, atomic snapshots; startup must validate the registry first. */
+  private readonly writer: StateWriter;
+  private initialized = false;
+  /** Server hook stops/removes writers before any site files disappear. */
+  beforeRemove?: (record: DeploymentRecord) => Promise<void>;
 
   constructor(opts: StoreOptions) {
     this.dataDir = opts.dataDir;
     this.sitesDir = join(opts.dataDir, "sites");
+    this.publicDir = join(opts.dataDir, "public");
+    this.stagingDir = join(opts.dataDir, "staging");
     this.registryPath = join(opts.dataDir, "registry.json");
+    this.writer = new StateWriter(this.registryPath);
     this.ttlMs = opts.ttlMs ?? DEFAULT_TTL_MS;
     this.claimedTtlMs = opts.claimedTtlMs ?? CLAIMED_TTL_MS;
     this.inactivityMs = opts.inactivityMs ?? DEFAULT_INACTIVITY_MS;
@@ -173,19 +193,59 @@ export class Store {
    * design §3.5). Idempotent: the field exists afterwards.
    */
   async init(now?: number): Promise<void> {
-    await mkdir(this.sitesDir, { recursive: true });
-    try {
-      const raw = await readFile(this.registryPath, "utf8");
-      const parsed = JSON.parse(raw) as { deployments?: DeploymentRecord[] };
-      for (const r of parsed.deployments ?? []) {
-        // Back-compat: pre-M2 records have no `kind` → they are static.
-        this.records.set(r.id, { ...r, kind: r.kind ?? "static" });
-      }
-    } catch {
-      // no registry yet — start empty
+    await mkdir(this.dataDir, { recursive: true });
+    for (const [dir, mode] of [[this.sitesDir, 0o700], [this.stagingDir, 0o700], [this.publicDir, 0o755]] as const) {
+      await mkdir(dir, { recursive: true, mode });
+      const info = await lstat(dir);
+      if (!info.isDirectory() || info.isSymbolicLink()) throw new Error("unsafe managed site directory");
+      await chmod(dir, mode);
     }
+    this.initialized = false;
+    const parsed = await readState(this.registryPath);
+    const records = new Map<string, DeploymentRecord>();
+    let migrated = false;
+    if (parsed !== undefined) {
+      if (!isObject(parsed) || (parsed.version !== undefined && parsed.version !== 0) ||
+          (parsed.revisionVersion !== undefined && (parsed.revisionVersion !== 1 || parsed.readinessVersion !== 1)) ||
+          (parsed.readinessVersion !== undefined && parsed.readinessVersion !== 1) || !Array.isArray(parsed.deployments)) {
+        throw new Error("Invalid deployment registry; restore a valid backup before restarting");
+      }
+      for (const item of parsed.deployments) {
+        if (!isObject(item) || typeof item.id !== "string" || item.slug !== item.id ||
+            !/^[a-z0-9][a-z0-9-]{0,62}$/.test(item.id) || records.has(item.id) ||
+            !["live", "expired"].includes(String(item.status)) ||
+            typeof item.createdAt !== "string" || !Number.isFinite(Date.parse(item.createdAt)) ||
+            typeof item.expiresAt !== "string" || !Number.isFinite(Date.parse(item.expiresAt)) ||
+            typeof item.claimToken !== "string" || !Array.isArray(item.events) ||
+            (item.kind !== undefined && item.kind !== "static" && item.kind !== "dynamic")) {
+          throw new Error("Invalid deployment registry record; restore a valid backup before restarting");
+        }
+        const r = item as unknown as DeploymentRecord;
+        const normalized = { ...r, kind: r.kind ?? "static" };
+        if (parsed.readinessVersion === undefined || normalized.kind !== "dynamic") {
+          if (r.readiness !== undefined) throw new Error("Invalid deployment registry readiness marker");
+          if (normalized.kind === "dynamic") {
+            normalized.readiness = r.healthPath === undefined ? "legacy-http" : "http-200";
+            migrated = true;
+          }
+        } else if (r.readiness !== "http-200" && !(r.readiness === "legacy-http" && r.healthPath === undefined)) {
+          throw new Error("Invalid deployment registry readiness marker");
+        }
+        // New identity on import or create, and once per committed code replacement.
+        // Never derive it from request activity, mutable logs, counters or credentials.
+        if (parsed.revisionVersion === undefined) {
+          if (r.revision !== undefined) throw new Error("Invalid deployment registry revision marker");
+          normalized.revision = randomBytes(16).toString("hex");
+          migrated = true;
+        } else if (typeof r.revision !== "string" || !/^[a-f0-9]{32}$/.test(r.revision)) {
+          throw new Error("Invalid deployment registry revision marker");
+        }
+        records.set(r.id, normalized);
+      }
+    }
+    this.records = records;
+    this.initialized = true;
     if (now !== undefined) {
-      let migrated = false;
       for (const r of this.records.values()) {
         if (r.accountId !== undefined && r.status === "live" && r.lastRequestAt === undefined) {
           r.lastRequestAt = new Date(now).toISOString();
@@ -198,30 +258,48 @@ export class Store {
   }
 
   private save(): Promise<void> {
-    // Chained, not parallel: touchActivity persists fire-and-forget on the
-    // request hot path while e.g. the scale-to-zero wake persists update() in
-    // the same tick. Each turn serializes the records as of ITS moment, so the
-    // file is always a full, current snapshot; a failed save must not wedge
-    // the chain for later writers.
-    const run = this.saveChain.then(async () => {
-      const payload = { version: 0, deployments: [...this.records.values()] };
-      const tmp = `${this.registryPath}.tmp`;
-      await writeFile(tmp, JSON.stringify(payload), "utf8");
-      await rename(tmp, this.registryPath);
-    });
-    this.saveChain = run.catch(() => {});
-    return run;
+    if (!this.initialized) return Promise.reject(new Error("Deployment registry is not initialized"));
+    return this.writer.save(() => ({ version: 0, readinessVersion: 1, revisionVersion: 1, deployments: [...this.records.values()] }));
   }
 
   siteDir(slug: string): string {
     return join(this.sitesDir, slug);
   }
 
+  publicSiteDir(slug: string): string { return join(this.publicDir, slug); }
+
+  /** Build artifacts are copied into private staging, revalidated there, then
+   * published by rename. No customer process ever mounts the publication. */
+  async stagePublication(slug: string): Promise<string> {
+    const source = this.siteDir(slug);
+    const staged = join(this.stagingDir, `publish-${slug}-${randomBytes(12).toString("hex")}`);
+    await assertProjectTree(source);
+    try {
+      await snapshotVolume(source, staged);
+      await assertProjectTree(staged);
+      await makeWorldReadable(staged);
+      return staged;
+    } catch (error) { await rm(staged, { recursive: true, force: true }); throw error; }
+  }
+
+  /** Initial publication only; replacement belongs to a FileTransaction. */
+  async publishStatic(slug: string): Promise<void> {
+    if (existsSync(this.publicSiteDir(slug))) throw new Error("static publication already exists");
+    const staged = await this.stagePublication(slug);
+    try { await rename(staged, this.publicSiteDir(slug)); }
+    finally { await rm(staged, { recursive: true, force: true }); }
+  }
+
+  private async removeFiles(slug: string): Promise<void> {
+    await rm(this.publicSiteDir(slug), { recursive: true, force: true });
+    await rm(this.siteDir(slug), { recursive: true, force: true });
+  }
+
   private freshSlug(hint: string | undefined): string {
     const base = sanitizeHint(hint);
     for (let i = 0; i < 50; i++) {
       const slug = `${base}-${randomSlugSuffix()}`;
-      if (!this.records.has(slug)) return slug;
+      if (!this.records.has(slug) && !existsSync(this.siteDir(slug)) && !existsSync(this.publicSiteDir(slug))) return slug;
     }
     // astronomically unlikely; widen the suffix
     return `${base}-${randomSlugSuffix(12)}`;
@@ -237,6 +315,7 @@ export class Store {
       slug,
       status: "live",
       createdAt,
+      revision: randomBytes(16).toString("hex"),
       // Account-owned deploys live on the rolling inactivity window from second
       // zero — the deploy response is the surface agents trust, so it must not
       // show the anonymous 72h TTL and heal only on the first request
@@ -247,6 +326,7 @@ export class Store {
       bytes: input.bytes,
       fileCount: input.fileCount,
       kind,
+      ...(kind === "dynamic" ? { readiness: "http-200" as const } : {}),
       ...(input.accountId ? { accountId: input.accountId } : {}),
       ...(input.volumeProject ? { volumeProject: input.volumeProject } : {}),
       ...(input.alwaysOn ? { alwaysOn: true } : {}),
@@ -355,12 +435,22 @@ export class Store {
     return out;
   }
 
+  /** A preview can be saved just once, before its deadline, outside any shadow. */
+  canClaim(id: string, token: string, now: number): boolean {
+    const record = this.records.get(id);
+    return !!record && record.status === "live" && Date.parse(record.expiresAt) > now &&
+      record.shadowFor === undefined && record.accountId === undefined && record.claimed === false &&
+      typeof token === "string" && token.length > 0 && constantTimeEqual(token, record.claimToken);
+  }
+
   /** Claim with the single-use claim token → extend to the claimed TTL, issue a mgmt token. */
   async claim(id: string, token: string, now: number): Promise<{ ok: true; record: DeploymentRecord } | { ok: false; reason: "not-found" | "bad-token" | "already-claimed" }> {
     const record = this.records.get(id);
-    if (!record) return { ok: false, reason: "not-found" };
-    if (record.claimed) return { ok: false, reason: "already-claimed" };
-    if (!constantTimeEqual(token, record.claimToken)) return { ok: false, reason: "bad-token" };
+    if (!record || record.status !== "live" || record.shadowFor !== undefined || !(Date.parse(record.expiresAt) > now)) {
+      return { ok: false, reason: "not-found" };
+    }
+    if (record.claimed || record.accountId !== undefined) return { ok: false, reason: "already-claimed" };
+    if (!this.canClaim(id, token, now)) return { ok: false, reason: "bad-token" };
     record.claimed = true;
     record.mgmtToken = tokenString();
     record.expiresAt = new Date(now + this.claimedTtlMs).toISOString();
@@ -377,11 +467,12 @@ export class Store {
    *     else `not-owner`. This branch is exclusive — it never falls through to
    *     the token path, so a key can never delete a record it doesn't own
    *     (including an unclaimed or anonymous one, whose accountId can't match).
-   *   - else the claim/mgmt-token path: a claimed record needs its mgmt token.
+   *   - else: a claimed anonymous record needs its mgmt token; an unclaimed
+   *     anonymous record needs its claim capability. Public slugs never authorize deletion.
    */
   async remove(
     id: string,
-    opts?: { mgmtToken?: string; force?: boolean; accountId?: string },
+    opts?: { mgmtToken?: string; claimToken?: string; force?: boolean; accountId?: string },
   ): Promise<{ ok: true; record: DeploymentRecord } | { ok: false; reason: "not-found" | "bad-token" | "not-owner" }> {
     const record = this.records.get(id);
     if (!record) return { ok: false, reason: "not-found" };
@@ -390,24 +481,24 @@ export class Store {
         // Account-key path: owner-only, exclusive (never the token path below).
         if (record.accountId !== opts.accountId) return { ok: false, reason: "not-owner" };
       } else {
-        // Token/anonymous path: a record that is claimed OR owned by an account
-        // needs a valid mgmt token. Only a truly unowned anonymous preview (no
-        // account, not claimed) stays tokenlessly removable (M1 behaviour). This
-        // closes the edge where a stranger could tokenlessly delete someone's
-        // still-unclaimed keyed app — that app's owner deletes it with their key.
-        const needsToken = record.claimed || record.accountId !== undefined;
-        if (
-          needsToken &&
-          (record.mgmtToken === undefined || opts?.mgmtToken === undefined || !constantTimeEqual(opts.mgmtToken, record.mgmtToken))
-        ) {
-          return { ok: false, reason: "bad-token" };
-        }
+        if (record.accountId !== undefined) return { ok: false, reason: "not-owner" };
+        const expected = record.claimed ? record.mgmtToken : record.claimToken;
+        const supplied = record.claimed ? opts?.mgmtToken : opts?.claimToken;
+        if (!expected || !supplied || !constantTimeEqual(supplied, expected)) return { ok: false, reason: "bad-token" };
       }
     }
-    await rm(this.siteDir(record.slug), { recursive: true, force: true });
+    await this.beforeRemove?.(record);
+    await this.removeFiles(record.slug);
     this.records.delete(id);
     await this.save();
     return { ok: true, record };
+  }
+
+  /** Internal rollback: replace all fields so newly added metadata cannot survive. */
+  async restoreRecord(snapshot: DeploymentRecord): Promise<void> {
+    if (!this.records.has(snapshot.id)) throw new Error("cannot restore an absent deployment");
+    this.records.set(snapshot.id, structuredClone(snapshot));
+    await this.save();
   }
 
   /**
@@ -425,6 +516,7 @@ export class Store {
     if (record.accountId !== undefined) {
       record.expiresAt = new Date(now + this.inactivityMs).toISOString();
       if (record.inactivityWarnedAt !== undefined) delete record.inactivityWarnedAt;
+      delete record.activityGraceUntil;
     }
     const persisted = this.activityPersistedAt.get(id);
     if (persisted !== undefined && now - persisted < ACTIVITY_PERSIST_INTERVAL_MS) return;
@@ -439,10 +531,11 @@ export class Store {
    * token is spent (claimed=true) so the anonymous claim path can't re-run.
    * Owner-safety: a record already owned by a DIFFERENT account is refused.
    */
-  async bindToAccount(id: string, accountId: string, now: number): Promise<{ ok: true; record: DeploymentRecord } | { ok: false; reason: "not-found" | "other-account" }> {
+  async bindToAccount(id: string, accountId: string, now: number, claimToken: string): Promise<{ ok: true; record: DeploymentRecord } | { ok: false; reason: "not-found" | "other-account" }> {
     const record = this.records.get(id);
     if (!record || record.status !== "live") return { ok: false, reason: "not-found" };
     if (record.accountId !== undefined && record.accountId !== accountId) return { ok: false, reason: "other-account" };
+    if (!this.canClaim(id, claimToken, now)) return { ok: false, reason: "not-found" };
     record.accountId = accountId;
     record.claimed = true;
     if (!record.mgmtToken) record.mgmtToken = tokenString();
@@ -456,13 +549,18 @@ export class Store {
 
   /** The activity floor for the inactivity rule. A parse failure returns NaN → caller must fail safe (never delete). */
   private lastActivityMs(record: DeploymentRecord): number {
-    const stamps = [record.lastRequestAt, record.createdAt].filter((s): s is string => s !== undefined);
-    let max = Number.NaN;
-    for (const s of stamps) {
-      const t = Date.parse(s);
-      if (Number.isFinite(t) && !(t <= max)) max = t;
-    }
-    return max;
+    const created = Date.parse(record.createdAt);
+    const last = record.lastRequestAt === undefined ? created : Date.parse(record.lastRequestAt);
+    return Number.isFinite(created) && Number.isFinite(last) ? Math.max(created, last) : Number.NaN;
+  }
+
+  /** Acknowledge actual mail delivery only if no newer activity invalidated the notice. */
+  async markInactivityWarned(id: string, expiresAt: string, now: number): Promise<void> {
+    const record = this.records.get(id);
+    if (!record || record.expiresAt !== expiresAt || record.inactivityWarnedAt !== undefined) return;
+    record.inactivityWarnedAt = new Date(now).toISOString();
+    record.events.push({ timestamp: new Date(this.nextEventMs(record, now)).toISOString(), message: "inactivity warning delivered — a single visit keeps it live" });
+    await this.save();
   }
 
   /**
@@ -474,41 +572,50 @@ export class Store {
    *     timestamps don't parse is NEVER removed (measurement bugs must not
    *     delete, §3.5); its rolling `expiresAt` is kept in step as a side effect.
    */
-  async sweep(now: number): Promise<SweepResult> {
+  async sweep(now: number, opts: { staticActivityMeasured?: boolean } = {}): Promise<SweepResult> {
     const removed: DeploymentRecord[] = [];
     const warned: DeploymentRecord[] = [];
     let dirty = false;
     for (const record of [...this.records.values()]) {
       if (record.accountId === undefined) {
         if (Date.parse(record.expiresAt) <= now) {
-          await rm(this.siteDir(record.slug), { recursive: true, force: true });
+          await this.beforeRemove?.(record);
+          await this.removeFiles(record.slug);
           this.records.delete(record.id);
           removed.push(record);
         }
         continue;
       }
+      if (record.kind !== "dynamic" && opts.staticActivityMeasured === false) {
+        // Persist grace as well as skipping this tick: recovery must not delete
+        // an app immediately based on the earlier, incomplete measurement.
+        record.activityGraceUntil = new Date(now + this.inactivityMs).toISOString();
+        record.expiresAt = record.activityGraceUntil;
+        delete record.inactivityWarnedAt;
+        dirty = true;
+        continue;
+      }
       const last = this.lastActivityMs(record);
-      if (!Number.isFinite(last)) continue; // fail safe: unmeasurable → never delete
-      const idle = now - last;
-      if (idle >= this.inactivityMs) {
-        await rm(this.siteDir(record.slug), { recursive: true, force: true });
+      const grace = record.activityGraceUntil === undefined ? 0 : Date.parse(record.activityGraceUntil);
+      if (!Number.isFinite(last) || !Number.isFinite(grace)) continue;
+      const warning = record.inactivityWarnedAt === undefined ? undefined : Date.parse(record.inactivityWarnedAt);
+      if (warning !== undefined && !Number.isFinite(warning)) continue;
+      let deadline = Math.max(last + this.inactivityMs, grace, warning === undefined ? 0 : warning + this.inactivityWarnLeadMs);
+      if (now >= deadline && warning !== undefined) {
+        await this.beforeRemove?.(record);
+        await this.removeFiles(record.slug);
         this.records.delete(record.id);
         removed.push(record);
         continue;
       }
-      // Keep the public expiry honest (rolling), even if activity flushes were damped.
-      const rolling = new Date(last + this.inactivityMs).toISOString();
-      if (record.expiresAt !== rolling) {
-        record.expiresAt = rolling;
-        dirty = true;
-      }
-      if (idle >= this.inactivityMs - this.inactivityWarnLeadMs && record.inactivityWarnedAt === undefined) {
-        record.inactivityWarnedAt = new Date(now).toISOString();
-        record.events.push({ timestamp: new Date(this.nextEventMs(record, now)).toISOString(), message: "inactivity warning sent — a single visit keeps it live" });
-        warned.push(record);
-        dirty = true;
-      }
+      // A delayed/failed notification still gets the full promised notice period.
+      const needsWarning = now >= deadline - this.inactivityWarnLeadMs && warning === undefined;
+      if (needsWarning) deadline = Math.max(deadline, now + this.inactivityWarnLeadMs);
+      const rolling = new Date(deadline).toISOString();
+      if (record.expiresAt !== rolling) { record.expiresAt = rolling; dirty = true; }
+      if (needsWarning) warned.push({ ...record }); // delivery uses a stable expiry snapshot
     }
+
     if (removed.length > 0 || dirty) await this.save();
     return { removed, warned };
   }

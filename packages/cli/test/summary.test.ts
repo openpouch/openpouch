@@ -115,7 +115,7 @@ describe("instantDeploySummary — redacted claim wording (Codex 2026-07-04)", (
     expect(s).not.toContain("token");
   });
 
-  it("offers to hand the link over privately — not to use it itself (OpenClaw 2026-07-06)", () => {
+  it("points to local private storage without offering to put the link in chat", () => {
     const s = instantDeploySummary({
       name: "shop",
       url: "https://shop-x1.openpouch.sh",
@@ -123,20 +123,20 @@ describe("instantDeploySummary — redacted claim wording (Codex 2026-07-04)", (
       health: "healthy",
       claimRedacted: true,
     });
-    expect(s).toContain("hand it to you privately");
+    expect(s).toContain("Open it locally, without copying it into chat");
     // claiming is the human's action; the agent must not promise to redeem the link
     expect(s).not.toContain("I'll use it");
   });
 
-  it("without redaction the offer wording stays", () => {
+  it("also protects the private link when the compatibility flag is omitted", () => {
     const s = instantDeploySummary({
       name: "shop",
       url: "https://shop-x1.openpouch.sh",
       expiresAt: "2026-07-07T00:00:00.000Z",
       health: "healthy",
     });
-    expect(s).toContain("I'll give");
-    expect(s).not.toContain(".openpouch/claim.json");
+    expect(s).not.toContain("I'll give");
+    expect(s).toContain(".openpouch/claim.json");
   });
 });
 
@@ -217,7 +217,7 @@ describe("instantDeploySummary (R3 + R5)", () => {
   it("keeps the claim token OUT of the relayable summary (Balerion/Claude 2026-07-01)", () => {
     // The summary is meant to be relayed to a human verbatim — a naive agent could
     // paste it into a public report. The private save link/token must therefore not
-    // appear in it; the agent gets the link from the structured `claimUrl` field.
+    // appear in it or any structured result. The agent sees only the local pointer.
     expect(s).not.toContain("openpouch.sh/claim");
     expect(s).not.toContain("token");
     // …but it still tells the human, in plain words, that a private save link exists.
@@ -259,7 +259,7 @@ describe("dataDurabilityNote (L10)", () => {
   it("warns the data isn't kept and over-promises nothing", () => {
     expect(n.toLowerCase()).toContain("saves data");
     expect(n.toLowerCase()).toContain("not kept");
-    expect(n.toLowerCase()).toContain("isn't part of these previews yet"); // honest: no persistent feature
+    expect(n.toLowerCase()).toContain("not confirmed by the server");
   });
   it("is jargon-free", () => assertPlain(n));
 });

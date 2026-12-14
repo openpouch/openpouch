@@ -23,6 +23,19 @@ const TIER: Tier = {
 
 const emptyUsage = (): QuotaUsage => ({ recentDeploys: [], liveCount: 0, dynamicCount: 0 });
 
+describe("quota guidance protects existing links", () => {
+  it.each([true, false])("does not advise deleting another app when dynamic=%s", dynamic => {
+    const usage = { ...emptyUsage(), liveCount: 4, dynamicCount: 2 };
+    const res = checkQuota(TIER, usage, { now: NOW, bytes: 10, dynamic });
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.fix).toContain("openpouch list");
+      expect(res.fix).toContain("--update-only");
+      expect(res.fix).not.toMatch(/openpouch delete|higher tier/);
+    }
+  });
+});
+
 describe("quota: defaults + resolution", () => {
   it("ships an anonymous tier and tier lookup falls back to it", () => {
     const tiers = defaultTiers();
@@ -155,4 +168,9 @@ describe("tiersFromEnv: staged-0.3.0 fields are optional (rollout back-compat)",
     expect(tiers.pro!.volumeMaxBytes).toBe(5e9);
     expect(tiers.pro!.maxAlwaysOn).toBe(3);
   });
+});
+
+
+it("does not resolve inherited object properties as quota tiers", () => {
+  for (const name of ["constructor", "toString", "__proto__"]) expect(resolveTier(defaultTiers(), name)).toEqual(defaultTiers().anonymous);
 });

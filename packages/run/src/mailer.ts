@@ -1,4 +1,5 @@
-import { appendFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open } from "node:fs/promises";
 import { join } from "node:path";
 import { connect as netConnect, type Socket } from "node:net";
 import { connect as tlsConnect } from "node:tls";
@@ -18,6 +19,9 @@ import { randomBytes } from "node:crypto";
 
 export interface VerificationMail {
   to: string;
+  purpose?: "recovery";
+  /** Public address only. The save token must never be embedded in the message. */
+  previewHost?: string;
   /** The link that activates the account (carries the one-time token). */
   verifyUrl: string;
   accountId: string;
@@ -57,13 +61,20 @@ export interface Mailer {
 export class OutboxMailer implements Mailer {
   constructor(private readonly dataDir: string) {}
   private async spool(entry: Record<string, unknown>): Promise<void> {
-    await appendFile(join(this.dataDir, "mail.outbox.jsonl"), `${JSON.stringify(entry)}\n`, "utf8").catch(() => {});
+    const file = await open(join(this.dataDir, "mail.outbox.jsonl"), constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+    try {
+      const info = await file.stat();
+      if (!info.isFile() || info.nlink !== 1) throw new Error("mail spool must be a regular, unlinked file");
+      await file.chmod(0o600);
+      await file.writeFile(`${JSON.stringify(entry)}\n`, "utf8");
+    } finally { await file.close(); }
   }
   async sendVerification(mail: VerificationMail): Promise<void> {
-    await this.spool({ at: new Date().toISOString(), type: "verification", to: mail.to, accountId: mail.accountId, verifyUrl: mail.verifyUrl });
+    await this.spool({ at: new Date().toISOString(), type: mail.purpose === "recovery" ? "key-recovery" : "verification", to: mail.to, accountId: mail.accountId, verifyUrl: mail.verifyUrl });
   }
   async sendInactivityWarning(mail: InactivityWarningMail): Promise<void> {
     await this.spool({ at: new Date().toISOString(), type: "inactivity-warning", to: mail.to, slug: mail.slug, appUrl: mail.appUrl, expiresAt: mail.expiresAt });
+    throw new Error("Inactivity warning was only spooled; email delivery is not configured");
   }
   async sendBindConfirm(mail: BindConfirmMail): Promise<void> {
     await this.spool({ at: new Date().toISOString(), type: "bind-confirm", to: mail.to, slug: mail.slug, appUrl: mail.appUrl, confirmUrl: mail.confirmUrl });
@@ -145,11 +156,14 @@ function buildMessage(from: string, to: string, subject: string, bodyLines: stri
 }
 
 function buildVerificationMessage(from: string, mail: VerificationMail): string {
-  return buildMessage(from, mail.to, "Verify your openpouch account", [
+  return buildMessage(from, mail.to, mail.purpose === "recovery" ? "Recover your openpouch account access" : "Verify your openpouch account", [
     "Welcome to openpouch.",
     "",
-    "Confirm this email to activate your account and get your API key:",
+    mail.purpose === "recovery" ? "Confirm this recovery request to replace all existing account keys. Your apps and data will be kept. The link expires in one hour:" : "Confirm this email to activate your account and get your API key:",
     "",
+    ...(mail.previewHost && mail.purpose !== "recovery"
+      ? [`This also requests saving ${mail.previewHost} to your account. Confirm only if you recognize this preview.`, ""]
+      : []),
     mail.verifyUrl,
     "",
     "If you didn't request this, you can safely ignore this email.",
@@ -173,11 +187,11 @@ function buildInactivityWarningMessage(from: string, mail: InactivityWarningMail
 
 function buildBindConfirmMessage(from: string, mail: BindConfirmMail): string {
   return buildMessage(from, mail.to, `Tie ${mail.slug} to your openpouch account`, [
-    "Someone — probably you — asked to tie this preview to your openpouch account:",
+    "Someone asked to save this preview to your openpouch account.",
     "",
     `  ${mail.appUrl}`,
     "",
-    "Confirm to keep it live while it's used (instead of expiring on a timer):",
+    "Only confirm if you recognize the preview. It uses an available app slot.",
     "",
     `  ${mail.confirmUrl}`,
     "",

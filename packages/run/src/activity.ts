@@ -1,4 +1,4 @@
-import { open, stat } from "node:fs/promises";
+import { open } from "node:fs/promises";
 
 /**
  * Static-lane activity source for usage-based persistence (D25, design §3.3).
@@ -31,68 +31,74 @@ export class AccessLogActivity {
     private readonly maxBytesPerTick = 8 * 1024 * 1024,
   ) {}
 
-  /** Slugs that received at least one request since the last collect(). */
+  /** False on first observation, loss, rotation, backlog or malformed input. */
+  measurementComplete = false;
+  private identity: string | undefined;
+
+  /** Slugs observed since the previous call; consult measurementComplete before expiry. */
   async collect(): Promise<string[]> {
+    this.measurementComplete = false;
+    let chunk: Buffer;
+    let complete = true;
     let size: number;
     try {
-      size = (await stat(this.path)).size;
+      const fh = await open(this.path, "r");
+      try {
+        const info = await fh.stat();
+        if (!info.isFile()) throw new Error("access log is not a regular file");
+        const identity = `${info.dev}:${info.ino}`;
+        if (this.identity !== identity || info.size < this.offset) {
+          this.offset = 0;
+          complete = false; // first observation or rotation cannot prove continuity
+        }
+        this.identity = identity;
+        size = info.size;
+        const toRead = Math.min(size - this.offset, this.maxBytesPerTick);
+        const buf = Buffer.alloc(toRead);
+        const { bytesRead } = await fh.read(buf, 0, toRead, this.offset);
+        chunk = buf.subarray(0, bytesRead);
+      } finally { await fh.close(); }
     } catch {
+      this.identity = undefined; // recovery must establish a new observation window
       if (!this.warnedUnreadable) {
         this.warnedUnreadable = true;
-        this.log(`activity: access log ${this.path} not readable — static activity tracking degraded (fail-safe: nothing expires for lack of measurement)`);
+        this.log("activity: access log unavailable; static inactivity expiry is suspended");
       }
       return [];
     }
     this.warnedUnreadable = false;
-    if (size < this.offset) this.offset = 0; // rotated/truncated → start over
-    if (size === this.offset) return [];
-
-    const toRead = Math.min(size - this.offset, this.maxBytesPerTick);
-    let chunk: string;
-    try {
-      const fh = await open(this.path, "r");
-      try {
-        const buf = Buffer.alloc(toRead);
-        const { bytesRead } = await fh.read(buf, 0, toRead, this.offset);
-        chunk = buf.subarray(0, bytesRead).toString("utf8");
-      } finally {
-        await fh.close();
-      }
-    } catch (err) {
-      this.log(`activity: read failed (${(err as Error).message}) — retrying next tick`);
+    if (chunk.length === 0) {
+      this.measurementComplete = complete && size === this.offset;
       return [];
     }
-
-    // Only consume complete lines; a line still being written stays for next tick.
-    const lastNewline = chunk.lastIndexOf("\n");
-    if (lastNewline < 0) {
-      // No complete line in this chunk. If the chunk is cap-sized the line is
-      // absurdly long (not a Caddy access log) — skip it rather than stall forever.
+    // Count bytes before decoding, so a UTF-8 boundary cannot corrupt the offset.
+    const newline = chunk.lastIndexOf(10);
+    if (newline < 0) {
       if (chunk.length >= this.maxBytesPerTick) this.offset += chunk.length;
       return [];
     }
-    const complete = chunk.slice(0, lastNewline + 1);
-    this.offset += Buffer.byteLength(complete, "utf8");
-
+    const text = chunk.subarray(0, newline + 1).toString("utf8");
+    this.offset += newline + 1;
+    complete = complete && this.offset === size;
     const suffix = `.${this.baseDomain.toLowerCase()}`;
     const slugs = new Set<string>();
-    for (const line of complete.split("\n")) {
-      const trimmed = line.trim();
-      if (trimmed.length === 0) continue;
-      let host: string | undefined;
+    for (const line of text.split("\n")) {
+      if (!line.trim()) continue;
+      let host: string;
       try {
-        const parsed = JSON.parse(trimmed) as { request?: { host?: unknown } };
-        if (typeof parsed.request?.host === "string") host = parsed.request.host;
-      } catch {
-        continue; // malformed line — under-report, never fail
-      }
-      if (!host) continue;
+        const value: unknown = JSON.parse(line);
+        if (!value || typeof value !== "object" || !("request" in value) ||
+            !value.request || typeof value.request !== "object" || !("host" in value.request) ||
+            typeof value.request.host !== "string") { complete = false; continue; }
+        host = value.request.host;
+      } catch { complete = false; continue; }
       const lower = host.toLowerCase().replace(/:\d+$/, "");
       if (!lower.endsWith(suffix)) continue;
       const slug = lower.slice(0, -suffix.length);
-      if (slug.length === 0 || slug.includes(".")) continue; // apex or nested — not a preview slug
+      if (!slug || slug.includes(".")) continue;
       slugs.add(slug);
     }
+    this.measurementComplete = complete;
     return [...slugs];
   }
 }

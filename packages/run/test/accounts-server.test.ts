@@ -137,26 +137,30 @@ describe("accounts: email signup → key → deploy", () => {
     expect(body.usage.liveDeployments).toBe(1);
   });
 
-  it("verify-link GET returns an HTML key page that is copyable + wraps (mobile-safe)", async () => {
-    // The key is shown exactly once. When a human clicks the emailed link (GET),
-    // the page must render the key so it can be copied on a phone: a wrapping key
-    // box (no horizontal truncation) + a Copy button. Regression guard for the
-    // real bug where the key ran off-screen in a mail in-app browser.
+  it("verify-link GET is inert; explicit POST returns the copyable, wrapping key page", async () => {
     const mailer = new CapturingMailer();
-    const { base } = await start({}, { mailer });
-    const created = await postJson(base, "/api/accounts", { email: "wrap@example.com" });
-    expect(created.status).toBe(201);
+    const { base, run } = await start({}, { mailer });
+    await postJson(base, "/api/accounts", { email: "wrap@example.com" });
     const u = new URL(mailer.sent.at(-1)!.verifyUrl);
-    const res = await fetch(
-      `${base}/api/accounts/verify?account=${u.searchParams.get("account")}&token=${u.searchParams.get("token")}`,
-    );
+    const link = `${base}${u.pathname}${u.search}`;
+    const landing = await fetch(link);
+    expect(landing.status).toBe(200);
+    expect(await landing.text()).not.toContain("op_live_");
+    expect(run.accounts.getAccount(u.searchParams.get("account")!)?.status).toBe("pending");
+    const res = await fetch(`${base}/api/accounts/verify`, {
+      method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ account: u.searchParams.get("account")!, token: u.searchParams.get("token")!, responseFormat: "html" }),
+    });
     expect(res.status).toBe(200);
-    expect(res.headers.get("content-type")).toContain("text/html");
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(res.headers.get("referrer-policy")).toBe("no-referrer");
     const html = await res.text();
-    expect(html).toContain('op_live_'); // the key is actually rendered
-    expect(html).toContain('class="key"'); // wrapping key box
-    expect(html).toContain('id="opkey"'); // copy target
-    expect(html).toContain('Copy key'); // copy button
+    expect(html).toContain('op_live_');
+    expect(html).toContain('class="key"');
+    expect(html).toContain('id="opkey"');
+    expect(html).toContain('Copy key');
+    await fetch(link); // even after activation, previews cannot issue another key
+    expect(run.accounts.listKeys(u.searchParams.get("account")!)).toHaveLength(1);
   });
 
   it("rejects whoami without a valid key (401, with a fix, no CAPTCHA)", async () => {
@@ -376,6 +380,15 @@ describe("accounts: admin tier + suspend", () => {
     expect(setTier.status).toBe(200);
     expect(run.accounts.getAccount(acctId)?.tier).toBe("pro");
 
+    for (const tier of ["constructor", "toString", "__proto__"]) {
+      const rejected = await fetch(`${base}/api/admin/accounts/${acctId}/tier`, {
+        method: "POST", headers: { "content-type": "application/json", "x-admin-token": "s3cret" },
+        body: JSON.stringify({ tier }),
+      });
+      expect(rejected.status).toBe(400);
+    }
+    expect(run.accounts.getAccount(acctId)?.tier).toBe("pro");
+
     // suspend → the key stops working
     const suspend = await fetch(`${base}/api/admin/accounts/${acctId}/status`, {
       method: "POST",
@@ -435,10 +448,14 @@ describe("L10 volumes + always-on deploy gates (staged 0.3.0)", () => {
         body: tarball as unknown as BodyInit,
       });
 
-    // Anonymous caller asking for a volume → 403 with the signup+upgrade path.
+    // Keep the paid requirement explicit without requesting a purchase.
     const anon = await deployWith({ "x-openpouch-volume": "1" });
     expect(anon.status).toBe(403);
-    expect(((await anon.json()) as { fix: string }).fix).toContain("upgrade");
+    const denial = await anon.json() as { error: string; fix: string };
+    expect(denial.error).toContain("account with a paid plan");
+    expect(denial.fix).toContain("openpouch whoami");
+    expect(denial.fix).toMatch(/stop if/i);
+    expect(denial.fix).not.toMatch(/upgrade|signup|delete|drop/i);
 
     // Free account asking for always-on on a STATIC upload → the dynamic-only
     // denial wins deliberately (an upgrade wouldn't make a static site a server;
@@ -462,5 +479,44 @@ describe("L10 volumes + always-on deploy gates (staged 0.3.0)", () => {
     });
     expect(staticVol.status).toBe(403);
     expect(((await staticVol.json()) as { error: string }).error).toContain("dynamic");
+  });
+});
+
+describe("account and capability regression boundaries", () => {
+  it("anonymous HTTP delete requires the private claim capability", async () => {
+    const { base, run } = await start();
+    const dep = await (await deployWithKey(base, await makeTarball())).json() as { slug: string; claimToken: string };
+    const path = `${base}/api/deployments/${dep.slug}`;
+    expect((await fetch(path, { method: "DELETE" })).status).toBe(403);
+    expect(run.store.get(dep.slug)).toBeDefined();
+    expect((await fetch(path, { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify({ claimToken: "wrong" }) })).status).toBe(403);
+    expect((await fetch(path, { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify({ claimToken: dep.claimToken }) })).status).toBe(200);
+    expect(run.store.get(dep.slug)).toBeUndefined();
+  });
+
+  it("recovery is generic and inert until POST, then replaces only that account's keys", async () => {
+    const mailer = new CapturingMailer();
+    const { base, run } = await start({}, { mailer });
+    const old = await signupEmail(base, mailer, "recover@example.com");
+    const other = await signupEmail(base, mailer, "other@example.com");
+    const acct = run.accounts.resolveKey(old, Date.now())!.account.id;
+    const missing = await postJson(base, "/api/accounts/recovery", { email: "missing@example.com" });
+    const existing = await postJson(base, "/api/accounts/recovery", { email: "recover@example.com" });
+    expect(existing.status).toBe(202);
+    expect(missing.status).toBe(202);
+    expect(await existing.json()).toEqual(await missing.json());
+    const mail = mailer.sent.at(-1)!;
+    expect(mail.purpose).toBe("recovery");
+    const u = new URL(mail.verifyUrl);
+    const landing = await fetch(`${base}${u.pathname}${u.search}`);
+    expect(await landing.text()).not.toContain("op_live_");
+    expect(run.accounts.resolveKey(old, Date.now())?.account.id).toBe(acct);
+    const result = await postJson(base, "/api/accounts/verify", { account: acct, token: u.searchParams.get("token") });
+    expect(result.status).toBe(200);
+    const fresh = await result.json() as { key: string };
+    expect(run.accounts.resolveKey(old, Date.now())).toBeNull();
+    expect(run.accounts.resolveKey(fresh.key, Date.now())?.account.id).toBe(acct);
+    expect(run.accounts.resolveKey(other, Date.now())).not.toBeNull();
+    expect((await postJson(base, "/api/accounts/verify", { account: acct, token: u.searchParams.get("token") })).status).toBe(409);
   });
 });

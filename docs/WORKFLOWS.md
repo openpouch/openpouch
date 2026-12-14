@@ -1,6 +1,6 @@
 # WORKFLOWS — the agent-legible recipes (PRD R9)
 
-**As of:** 2026-07-10 · derived from the actual CLI/MCP code in this repo. On any conflict, the code + tests win and this doc must be fixed.
+**As of:** 2026-12-13 (0.5.0 source) · derived from the actual CLI/MCP code in this repo. On any conflict, the code + tests win and this doc must be fixed.
 
 openpouch's surfaces (CLI, MCP, `AGENTS.md`, `llms.txt`) list *verbs*. This doc lists the **workflows** — the ordered sequences those verbs combine into — so an agent runs a recipe, not a guess. R9 ("agent-legibility") treats this as a standing requirement: every multi-step thing an agent should do has a named recipe here, written so any harness can follow it.
 
@@ -23,20 +23,22 @@ Every workflow here is written in one shape, so it's mechanically followable:
 Two cross-cutting signals every recipe relies on:
 
 - **`summary`** (top-level, every result): plain-language text for the human — relay it verbatim.
-- **`url`** (top-level, on a live deploy): the primary shareable result. On the instant lane, **`claimUrl`** is also top-level.
+- **`url`** (top-level, on a live deploy): the primary shareable result. Private claim capabilities are omitted from CLI/MCP results.
 
 Exit codes (CLI; documented in [CLI.md](CLI.md)): `0` ok · `1` unexpected · `2` usage · `3` manifest/policy missing or invalid · `4` auth · `5` provider · `6` policy gate (approval required/denied/human-required) · `7` deploy failed · `8` verify failed.
 
 ---
 
-## 1. Ship a preview (the happy path)
+## 1. Ship a new public preview
+
+Check permission and the intended provider. If the user needs a specific existing URL, jump to [Keep the link](#keep-the-link-after-a-client-review) before uploading. Otherwise run `openpouch availability --json` or `openpouch_availability` first. Only the requested lane reporting open indicates possible room. Check anonymous access and whether a key is already configured. On unknown or blocked status, stop before uploading. Inspect the intended public directory for private material. Check the [file selection rules](INSTANT-LANE.md#preview-file-selection).
 
 - **Goal:** a live, shareable URL for the current project.
 - **When:** you have a project to put online and just want a preview link.
 
 **Steps — instant lane (zero-config, no account):**
 
-1. `openpouch deploy` — packages the folder and ships it to openpouch's own infra.
+1. `openpouch deploy --redact-secrets --json` — packages the folder and ships it to openpouch's own infra.
    - Read: exit `0`, top-level `url`, `pending`, and **`healthStatus`**. The deploy probes `GET /` for you, so a `0` exit alone isn't "ready to share":
      - `healthStatus: "healthy"` → reachable, safe to relay.
      - `healthStatus: "pending"` (`pending: true`) → a dynamic container is still starting → workflow 2 before sharing.
@@ -50,7 +52,7 @@ Exit codes (CLI; documented in [CLI.md](CLI.md)): `0` ok · `1` unexpected · `2
 3. `openpouch preview` — deploys the preview environment (autonomous under the default policy: policy → deploy → poll → smoke → evidence).
    - Read: exit `0` and top-level `url`.
 
-- **Done when:** exit `0` and a top-level `url` (and, on the instant lane, `healthStatus: "healthy"` — not `"pending"`/`"degraded"`).
+- **Done when:** exit `0` and a top-level `url` (and, on the instant lane, `healthStatus: "healthy"` — not `"pending"`/`"degraded"`/`"unverified"`).
 - **If it fails:** unbuilt-frontend refusal (exit `2`, message "unbuilt frontend") → workflow 3. Deploy/verify failure (exit `7`/`8`), a `degraded`/`pending` instant deploy, or an unhealthy app → workflow 2.
 
 ---
@@ -66,7 +68,7 @@ Exit codes (CLI; documented in [CLI.md](CLI.md)): `0` ok · `1` unexpected · `2
    - Read: the log lines for the actual cause (crash, missing env var, wrong start command, bad path). For an instant-lane dynamic app the logs include the captured install and app startup output (lines tagged `[install]`/`[app]`), so the real error is visible — e.g. an `[install]` failure, or an `[app]` crash / a server serving an unbuilt frontend. Widen with `--limit` if the tail is truncated.
 2. Decide where the fault is: the app code/config, or the openpouch manifest/policy. (`openpouch inspect` confirms what's mapped and which required env vars are missing — names only.)
 3. Fix it in the source/repo.
-4. Re-deploy: `openpouch deploy` (instant lane — redeploys without refusing; note the URL changes each time — unless it's a named app: `deploy --app <name>` keeps ONE stable URL and updates the app behind it, with a failed update never breaking the live version) or `openpouch preview` (configured lane).
+4. Confirm the original target and the user's intent. For the same link, use the exact account workflow below. If the user requested a new URL, repeat workflow 1. A mapped provider uses `openpouch preview` under policy. Do not retry uploads on an unknown result.
 5. `openpouch verify` — runs the healthcheck/smoke against the live URL and appends the result to evidence. **Full-stack app?** Add `--health-path /api/health` (or deploy with it, which records it in the manifest): `verify` then proves BOTH `/` and the API path — a live shell can hide a dead backend.
    - Read: exit `0` ("healthy") vs exit `8` ("has a problem", with the failing check's detail).
 6. If still failing, go back to step 1.
@@ -91,7 +93,7 @@ Exit codes (CLI; documented in [CLI.md](CLI.md)): `0` ok · `1` unexpected · `2
 3. Continue as workflow 1 (read `url`, relay `summary`).
 
 - **Done when:** exit `0` and a top-level `url`.
-- **Escape hatch:** `openpouch deploy .` ships the current folder as-is (bypasses the guard) — only if you really mean to serve it unbuilt.
+- **Explicit source build:** `openpouch deploy .` uploads source for server-side classification/build. It does not authorize serving source files as finished output.
 - **Note:** server-side **build-on-deploy is done (PRD L9)** for both **dynamic** apps (Express/Node with a `start` + `build` script → built then run) **and unbuilt static SPAs** (a Vite/CRA frontend with *no* server → built, then the output served as files). So you can deploy a *source* folder directly: pass it explicitly with `openpouch deploy .` and the server builds it. The client-side guard still refuses a *no-dir* `openpouch deploy` of unbuilt source (a safety net for older servers), so either `openpouch deploy .` (server builds) or build locally and `openpouch deploy dist` — both work.
 
 ---
@@ -99,16 +101,17 @@ Exit codes (CLI; documented in [CLI.md](CLI.md)): `0` ok · `1` unexpected · `2
 ## 4. Keep a preview (claim-to-keep)
 
 - **Goal:** keep an instant preview alive. The claim page offers the human two ways: a one-click token claim extends it from ~72h to **7 days**, or saving it with a **free account keeps it live as long as it's used** — it then expires only after ~90 days without a single request (warning mail first; any visit resets the clock).
-- **When:** you deployed via the instant lane and the human wants to keep the result around. Anonymous previews are ephemeral — they vanish after ~72h unless claimed — and **every `openpouch deploy` produces a NEW URL** (there is no in-place update), so claim the specific preview you want to keep.
+- **When** you need to reuse a preview someone has already seen, choose the account option while the private link is valid. The one-time seven-day extension does not attach an account and consumes that save opportunity. Contact support if you already used the extension and must preserve the address.
 
 **Steps:**
 
-1. After `openpouch deploy`, take the top-level **`claimUrl`** from the result (also saved locally to `.openpouch/claim.json`).
-2. Give that link to your human **privately** and tell them to open it. The claim link carries a single-use token (flagged `claimUrlIsPrivate: true`) — treat it like a password: **do not post it in a public report, issue, or chat** (the relayable `summary` deliberately omits it for this reason). The shareable address is `url`; the `claimUrl` is not. Claiming is theirs to do — there is no agent claim path.
-3. Deploys made with an API key (`openpouch signup` → key) are account-owned from the start — no claim step needed; they stay live while they're used.
+1. Anonymous deploys save a protected capability file outside the project. `.openpouch/claim.json` contains only its location and public deployment metadata. Do not read the private file through an agent or put the link in chat, reports or evidence.
+2. The human can open that private local file outside the harness and follow its claim link. An agent may relay the safe file location and expiry, never the token or URL. Browser GET only presents confirmation; the human completes the claim.
+3. For an account save, confirm the expected preview in the email and submit the confirmation form. A new account receives its private key once. A successful account activation can still leave the preview unsaved, for example when there are no available slots. Keep any key private. Retry a capacity refusal from the original private save link only if still valid and the account now has room.
+4. Check the exact address with the owning account. For an address already shared, follow [Keep the link](#keep-the-link-after-a-client-review). An ordinary deploy with a new app name can create another URL.
 
-- **Done when:** you've relayed the `claimUrl` privately. Nothing else is needed from you.
-- **Note:** the `expiresAt` timestamp (in the deployment record and the `summary`) is honest and ROLLING for account-owned apps (last activity + 90-day window). For a stable, *updatable* URL instead of a fresh preview on each deploy, use the governed lane (workflow 5 — bring-your-own Render/Vercel).
+- **Done when:** the human has the safe local-file instructions and understands the expiry, or an account-owned deploy is confirmed. Do not claim that a preview was saved before the server confirms ownership.
+- **Note:** account-owned expiry rolls with observed activity (90-day default). Missing measurement extends grace rather than deleting wanted apps on fabricated inactivity; outbox mail is not proof that a warning was delivered.
 
 ---
 
@@ -140,7 +143,7 @@ Exit codes (CLI; documented in [CLI.md](CLI.md)): `0` ok · `1` unexpected · `2
 1. `openpouch rollback` — redeploys the recorded rollback anchor commit (the deploy that was live before the latest). Approval-gated like any write: may return `approvalRequest{id}` (exit `6`) → workflow 5's approval step, then re-run.
 
 - **Done when:** exit `0`, top-level `url`, and the evidence's newest record notes the rollback.
-- **Does NOT apply to the instant lane:** instant previews ship a fresh ephemeral preview each time, not versioned releases — there is no earlier version to restore. `rollback` on an instant project returns exit `3` "instant-lane previews can't be rolled back"; the fix is to deploy again (workflow 2/3), not to roll back.
+- Instant previews do not offer a provider rollback command. A failed transactional update can restore the old version or stop for operator recovery. Keep an independent backup and confirm the served version.
 
 ---
 
@@ -156,7 +159,7 @@ Exit codes (CLI; documented in [CLI.md](CLI.md)): `0` ok · `1` unexpected · `2
 3. `deploy.manifest.json` (what/where) + `deploy.policy.json` (what you may do autonomously vs. what needs approval).
 4. `openpouch inspect` — reconcile the files against the provider's current truth (drift, missing env vars).
 
-- **Done when:** you can state what's deployed and what you're allowed to do next. These files are designed so re-reading them is always sufficient to resume — no hidden state.
+- **Done when** you have verified the current target, live state, ownership and permitted next action. Files alone can be stale.
 
 ---
 
@@ -171,7 +174,7 @@ Exit codes (CLI; documented in [CLI.md](CLI.md)): `0` ok · `1` unexpected · `2
 2. Add `server.js`: serve the built frontend from `dist/` and expose your API — at minimum `GET /api/health` returning `{ "ok": true }`.
 3. In `package.json` set `"start": "node server.js"` and keep Vite's `"build"`. openpouch detects a dynamic app, builds on deploy (`vite build`), then runs `start`.
 4. Local check: `npm run build && npm start` → `/` and `/api/health` both return 200. (In permission-restricted sandboxes the local `npm start` may fail with `listen EPERM` on bind — skip the local run check then, it doesn't predict the deploy; step 5 + `verify` prove it live.)
-5. `openpouch deploy . --json --health-path /api/health --redact-secrets` (redaction keeps the private claim link out of your report JSON — field agents paste raw results into docs and chats; add `--var NAME=value` for deploy-time env vars — names are recorded in evidence, values never).
+5. `openpouch deploy . --json --health-path /api/health --redact-secrets` (redaction keeps the private claim link out of your report JSON — field agents paste raw results into docs and chats; use a protected `--env-file` outside the project for secrets; use `--var NAME=value` only for nonsecret configuration — names are recorded in evidence, values never).
 6. Continue as workflow 1 (read `url`, relay `summary`); `openpouch verify --json` re-checks `/` AND the recorded health path.
 
 - **Done when:** exit `0`, top-level `url`, `healthStatus: "healthy"`, `healthPathCheck.passed: true`.
@@ -208,7 +211,7 @@ Exit codes (CLI; documented in [CLI.md](CLI.md)): `0` ok · `1` unexpected · `2
 **Steps:**
 
 1. **Check the honest fit first** (tell your human about any mismatch BEFORE moving): runtime must be static or **Node.js** (other runtimes aren't hosted yet — hand off honestly); openpouch has **no managed database** (an external DB keeps working — pass its URL via `--var`; an on-disk DB needs `--volume`, a paid feature); **no custom domains yet** (the app gets a `<name>.openpouch.sh` URL — if the old URL must survive, keep a redirect on the old host or wait for custom domains).
-2. **Deploy the app itself as a NAMED app:** `npx openpouch deploy . --app <name> --json` (account key; build-on-deploy) — with its real env vars: `--env-file .env` / `--var KEY=value` (values are injected at runtime, never echoed). Add `--volume` when the app stores data on disk (paid tiers); app data then lives under `/data`. The first deploy mints the app's ONE stable URL — every future `deploy --app <name>` updates the app behind that same URL (health-gated; a failed update never breaks the live version), so the link you hand over in step 4 keeps working across all later updates.
+2. **Deploy the app itself as a NAMED app:** `npx openpouch deploy . --app <name> --json` (account key; build-on-deploy) — with its real env vars: a protected `--env-file` outside the project (`--var KEY=value` is for nonsecret configuration) (values are injected at runtime, never echoed). Add `--volume` when the app stores data on disk (paid tiers); app data then lives under `/data`. The first deploy mints the app's ONE stable URL — every future `deploy --app <name>` updates the app behind that same URL (health-gated; cold rollback on failure, with quarantine if safe recovery cannot be proved), so the link you hand over in step 4 keeps working across all later updates.
 3. **Bring the stored data (if any):** export it from the old host with your own means — its shell, a dashboard download, or a temporary export route you add to the app (you own the code) — then `openpouch data push <name> <dir>`: it REPLACES the app's `/data` deterministically (container stopped for the write, restarted health-gated — a SQLite file is never swapped under a running process). Verify with `openpouch data ls <name>`; `openpouch data pull <name>` is your tar backup at any time.
 4. **Verify on openpouch before touching the old host:** `openpouch verify --json` (add `--health-path /api/…` for a full-stack app), `openpouch logs --json` on anything unhealthy — the self-repair loop (recipe 2). If the app holds data, prove a data-bearing route returns the migrated records.
 5. **Cut over:** point whatever references the old URL (links, DNS redirect on the old host, webhook receivers, uptime checks) at the new `https://<name>.openpouch.sh` URL — it stays stable across future updates. Relay `tellYourUser` to your human: the new URL, the keep/expiry story, and that the OLD host keeps running untouched as the rollback anchor.
@@ -226,3 +229,21 @@ Workflows 1–10 are the recipes openpouch's own surfaces should teach. The agen
 - `AGENTS.md` (written into every project by `openpouch init`) carries the short form of workflows 1, 2, 4, 5, 9.
 - The MCP `openpouch_logs` tool description names the self-repair loop (workflow 2) as its purpose.
 - [HARNESSES.md](HARNESSES.md) §Discovery and the repo-root `llms.txt` point at this doc for the full set.
+
+## Account access recovery (source, 0.5.0)
+
+Use `openpouch whoami` to test a configured key. If it is lost, request `openpouch signup --email <your-email> --recover`; the inbox owner confirms the email or supplies its proof to `openpouch activate --account <id> --token <token>`. Opening a link alone does nothing. Confirmation revokes all previous account keys and retains apps/data. Activation saves the replacement privately, reports only its path/prefix and tells you when `OPENPOUCH_KEY_FILE` needs configuration. Do not paste the raw key into chat or repo files. Verify completion with `whoami` using the saved file.
+
+## Interrupted or rejected update/data operation (source, 0.5.0)
+
+For a 409 explicitly reporting a concurrent operation, retry once it completes. Fix other conflicts first. For a 422 with successful rollback, inspect logs and verify the previous app/data before fixing and redeploying. For `recoveryRequired: true` (503), stop mutation attempts and involve the instance operator; a protected journal and backups must be restored before service resumes. An operator never pastes journal/environment contents into chat. Updating OpenPouch's production instance and executing its recovery commands require explicit owner approval. Use a database-native export when application consistency requires more than a cold filesystem snapshot; external database writes and outgoing side effects are outside the rollback boundary.
+
+## Keep the link after a client review
+
+**Built in 0.5.0 source.** Example for a public sample project. Confirm permission, an independent backup and acceptable downtime before a real change. Do not send customer records, keys or source to support.
+
+1. For a first demo on a signed-in account, choose an app name once. When a client already has a URL, start with `openpouch list --json` or `openpouch_list` on its owning account. If absent, stop. A temporary extension without an account is insufficient. Verify the account through its normal channel.
+2. Cross-check the selected code, local manifest and latest preview record with the owner list. The listed `revision` must match the latest local preview revision. With no recorded revision, review the current source with its owner first and provide `--if-revision <reviewed-id>` or MCP `ifRevision`. On a mismatch stop and reconcile the code. Never change only the ID to retry. Pin the revision before reviewing changes. A revision identifies a code version, not a backup or source checkout. Preserve any conflicting history and stop. Compare the full link and current app name. Require `supportsExactUpdate: true` and a compatible client. With an unnamed link, choose an unused name. Inspect the existing persistence model first. A stable origin may preserve access to origin-scoped browser data, but cannot preserve incompatible formats, server files, open connections or active sessions on its own.
+3. On a compatible CLI and server, upload the complete reviewed project once with `openpouch deploy . --app studio --update-only atelier-abc123 --json`, substituting the chosen name, actual slug and project folder. Use `openpouch_update` on MCP. Keep the same kind and mount. For a backend, include its entry point. Confirm any environment replacement explicitly.
+4. Require the original URL, `updated: true`, matching name and slug and a healthy result. Verify the page and actual application route from the user's side. Do not share links on degraded, pending or unknown outcomes. Later revisions should repeat the exact-target operation.
+5. On rejection check why. A busy response can be retried after the current operation finishes. Name, ownership, runtime or version mismatches need correction. If uncertain, inspect the account and check the existing application before another action. Never remove the target flag to bypass failure.

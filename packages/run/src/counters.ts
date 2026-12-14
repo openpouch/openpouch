@@ -1,4 +1,5 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
+import { isObject, readState, StateWriter } from "./persistence.js";
 import { dirname, join } from "node:path";
 
 /**
@@ -26,6 +27,8 @@ const DEFAULT_RETENTION_DAYS = 400;
 export class Counters {
   private readonly file: string;
   private readonly retentionDays: number;
+  private readonly writer: StateWriter;
+  private available = true;
   private data: Record<string, DayBucket> = {};
   /** Serialises writes so concurrent bumps never race the temp file. */
   private writeChain: Promise<void> = Promise.resolve();
@@ -33,23 +36,32 @@ export class Counters {
 
   constructor(opts: CountersOptions & { onError?: (message: string) => void }) {
     this.file = join(opts.dataDir, "counters.json");
+    this.writer = new StateWriter(this.file);
     this.retentionDays = opts.retentionDays ?? DEFAULT_RETENTION_DAYS;
+    if (!Number.isSafeInteger(this.retentionDays) || this.retentionDays < 1 || this.retentionDays > 36500) throw new Error("invalid counter retention days");
     this.onError = opts.onError;
   }
 
   async init(): Promise<void> {
+    this.available = true;
     try {
-      const raw = await readFile(this.file, "utf8");
-      const parsed = JSON.parse(raw) as unknown;
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        this.data = parsed as Record<string, DayBucket>;
-      }
+      const parsed = await readState(this.file);
+      const validCount = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+      const validName = (key: string) => /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(key) && !["constructor", "prototype", "__proto__"].includes(key);
+      if (parsed !== undefined && (!isObject(parsed) || Object.entries(parsed).some(([day, bucket]) =>
+        !/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(Date.parse(day)) || !isObject(bucket) || Object.entries(bucket).some(([key, value]) =>
+          !validName(key) || !(validCount(value) || isObject(value) && Object.entries(value).every(([sub, n]) => validName(sub) && validCount(n))))))) throw new Error("invalid counters");
+      this.data = (parsed ?? {}) as Record<string, DayBucket>;
+      this.prune(Date.now());
     } catch {
-      // missing or corrupt file → start fresh (counters are best-effort telemetry)
+      this.available = false;
       this.data = {};
+      this.reportError("counters unavailable; existing file preserved; repair it and restart to resume measurement");
     }
-    this.prune(Date.now());
   }
+
+  isAvailable(): boolean { return this.available; }
+  private reportError(message: string): void { try { this.onError?.(message); } catch { /* telemetry cannot fail requests */ } }
 
   /**
    * Increment `key` (optionally nested under `sub`) in today's UTC bucket.
@@ -57,7 +69,10 @@ export class Counters {
    * telemetry must never break the request path.
    */
   bump(key: string, sub?: string, now: number = Date.now()): void {
-    const day = new Date(now).toISOString().slice(0, 10);
+    if (!this.available) return;
+    if (!Number.isFinite(now) || !/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(key) || ["constructor", "prototype", "__proto__"].includes(key) || sub !== undefined && (!/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(sub) || ["constructor", "prototype", "__proto__"].includes(sub))) { this.reportError("invalid counter increment ignored"); return; }
+    const stamp = new Date(now); if (!Number.isFinite(stamp.getTime())) { this.reportError("invalid counter timestamp ignored"); return; }
+    const day = stamp.toISOString().slice(0, 10);
     if (!this.data[day]) {
       this.data[day] = {};
       this.prune(now);
@@ -74,7 +89,7 @@ export class Counters {
     }
     this.writeChain = this.writeChain
       .then(() => this.save())
-      .catch((err) => this.onError?.(`counters persist failed: ${(err as Error).message}`));
+      .catch(() => this.reportError("counters persistence failed; measurement may be incomplete"));
   }
 
   /** Await all queued writes (tests / graceful shutdown). */
@@ -84,6 +99,7 @@ export class Counters {
 
   /** Read-only view (tests + the usage monitor read the file directly in prod). */
   snapshot(): Record<string, DayBucket> {
+    if (!this.available) throw new Error("counter measurement unavailable");
     return JSON.parse(JSON.stringify(this.data)) as Record<string, DayBucket>;
   }
 
@@ -94,8 +110,6 @@ export class Counters {
 
   private async save(): Promise<void> {
     await mkdir(dirname(this.file), { recursive: true });
-    const tmp = `${this.file}.tmp`;
-    await writeFile(tmp, `${JSON.stringify(this.data, null, 1)}\n`, "utf8");
-    await rename(tmp, this.file);
+    await this.writer.save(() => this.data);
   }
 }

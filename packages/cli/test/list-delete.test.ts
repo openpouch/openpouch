@@ -25,8 +25,8 @@ function fakeRun(extra: Record<string, unknown> = {}) {
   return {
     ...base,
     listDeployments: async () => [
-      { id: "joey-aaa111", slug: "joey-aaa111", status: "live", url: "https://joey-aaa111.openpouch.sh", kind: "static", createdAt: "2026-06-30T10:00:00.000Z", expiresAt: "2026-07-03T10:00:00.000Z", claimed: true },
-      { id: "api-bbb222", slug: "api-bbb222", status: "live", url: "https://api-bbb222.openpouch.sh", kind: "dynamic", runtimeStatus: "running", createdAt: "2026-06-30T11:00:00.000Z", expiresAt: "2026-07-03T11:00:00.000Z", claimed: true },
+      { id: "joey-aaa111", slug: "joey-aaa111", supportsExactUpdate: true, revision: "a".repeat(32), status: "live", url: "https://joey-aaa111.openpouch.sh", kind: "static", createdAt: "2026-06-30T10:00:00.000Z", expiresAt: "2026-07-03T10:00:00.000Z", claimed: true },
+      { id: "api-bbb222", slug: "api-bbb222", supportsExactUpdate: true, revision: "a".repeat(32), app: "my-backend", status: "live", url: "https://api-bbb222.openpouch.sh", kind: "dynamic", runtimeStatus: "running", createdAt: "2026-06-30T11:00:00.000Z", expiresAt: "2026-07-03T11:00:00.000Z", claimed: true },
     ],
     deleteDeployment: async (slug: string) => ({ slug, kind: "static" as const }),
     ...extra,
@@ -53,6 +53,16 @@ describe("openpouch list", () => {
     expect((result.json.summary as string).toLowerCase()).toContain("account");
   });
 
+  it("does not recommend an unsupported update on older servers", async () => {
+    const adapter = fakeRun({ listDeployments: async () => [
+      { id: "demo", slug: "demo", url: "https://demo.test", status: "live", expiresAt: "2027-01-03T10:00:00.000Z" },
+    ] });
+    const result = await listCommand({ cwd: ".", env: { OPENPOUCH_API_KEY: "fixture" }, createAdapter: () => adapter });
+    expect(result.human.join(" ")).toContain("Contact support");
+    expect(result.json.summary).toContain("Contact support");
+    expect(result.human.join(" ")).not.toContain("--update-only");
+  });
+
   it("threads the key, renders the owned apps, and never leaks a token (D7)", async () => {
     let seenKey: string | undefined;
     const ctx: CliContext = {
@@ -72,8 +82,25 @@ describe("openpouch list", () => {
     const human = result.human.join("\n");
     expect(human).toContain("joey-aaa111");
     expect(human).toContain("dynamic/running");
+    expect(human).toContain("app=my-backend");
+    expect(human).toContain("app=(unnamed)");
+    expect(result.json.summary).toContain("1 has no app name");
+    expect(result.json.summary).toContain("exact update");
+    expect(human).toContain("--update-only <slug>");
     const raw = JSON.stringify(result.json) + human;
     for (const leak of ["claimToken", "mgmtToken", "accountId"]) expect(raw).not.toContain(leak);
+  });
+
+  it.each([undefined, "not-a-revision", "a".repeat(31), "A".repeat(32)])("withholds update advice for unconfirmed revisions %#", async (revision) => {
+    const live = (await fakeRun().listDeployments())[0]!;
+    const adapter = fakeRun({ listDeployments: async () => [{ ...live, revision }] }) as unknown as ProviderAdapter;
+    const result = await listCommand(keyedCtx(adapter));
+    expect(result.exitCode).toBe(0);
+    expect(result.human.join("\n")).not.toContain("--update-only");
+    expect(result.human.join("\n")).toContain("unconfirmed");
+    expect(result.human.join("\n")).not.toContain("revision=");
+    expect((result.json.deployments as Array<{ supportsExactUpdate: boolean; revision?: string }>)[0]!.supportsExactUpdate).toBe(false);
+    expect((result.json.deployments as Array<{ supportsExactUpdate: boolean; revision?: string }>)[0]!.revision).toBeUndefined();
   });
 
   it("maps an auth error to exit 4", async () => {

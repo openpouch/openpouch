@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, stat, writeFile, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ProviderAdapter } from "@openpouch/core";
@@ -119,6 +119,24 @@ describe("openpouch signup", () => {
 });
 
 describe("openpouch activate", () => {
+  it.each(["saved", "capacity", "unavailable"] as const)("separates key capture from preview status (%s)", async (outcome) => {
+    const home = await emptyHome();
+    const response = outcome === "saved" ? { boundDeployment: "studio-123" } : { previewNotSaved: outcome };
+    const adapter = fakeRun({ verifyEmail: async (account: string) => ({
+      ...response, key: ISSUED_KEY, account: { id: account, status: "active", tier: "free", identities: [], createdAt: "t" },
+    }) });
+    const result = await activateCommand({ cwd: ".", env: { OPENPOUCH_HOME: home }, createAdapter: () => adapter },
+      { account: "acct_new", token: "local" });
+    expect(result.exitCode).toBe(0);
+    expect(result.json.saved).toBe(true);
+    expect(result.json.boundDeployment).toBe(outcome === "saved" ? "studio-123" : undefined);
+    expect(result.json.previewNotSaved).toBe(outcome === "saved" ? undefined : outcome);
+    for (const text of [String(result.json.summary), result.human.join(" ")]) {
+      expect(text.includes(ISSUED_KEY)).toBe(false);
+      expect(text).toContain(outcome === "saved" ? "openpouch list" : outcome === "capacity" ? "available app slots" : "original link");
+    }
+  });
+
   it("activates, saves the key to a 0600 file, and keeps the secret out of the JSON", async () => {
     const home = await emptyHome();
     const ctx: CliContext = { cwd: ".", env: { OPENPOUCH_HOME: home }, createAdapter: () => fakeRun() };
@@ -158,11 +176,10 @@ describe("openpouch activate", () => {
     const result = await activateCommand(ctx, { account: "acct_new", token: "tok" });
 
     expect(await readFile(keyPath, "utf8")).toBe(PEM); // foreign file untouched
-    expect(result.json.saved).toBe(false);
-    expect(String(result.json.reason)).toContain("private key");
-    // single-use token: the key must be surfaced so it is not silently lost
-    expect(result.json.key).toBe(ISSUED_KEY);
-    expect(result.exitCode).toBe(0);
+    expect(result.exitCode).toBe(3);
+    expect(String((result.json.error as { message: string }).message)).toContain("private key");
+    expect(JSON.stringify(result.json)).not.toContain(ISSUED_KEY);
+    expect(result.human.join("\n")).not.toContain(ISSUED_KEY);
   });
 
   it("refuses to overwrite any non-openpouch file at the key path", async () => {
@@ -176,8 +193,8 @@ describe("openpouch activate", () => {
     const result = await activateCommand(ctx, { account: "acct_new", token: "tok" });
 
     expect(await readFile(keyPath, "utf8")).toBe(FOREIGN); // untouched
-    expect(result.json.saved).toBe(false);
-    expect(result.json.key).toBe(ISSUED_KEY);
+    expect(result.exitCode).toBe(3);
+    expect(JSON.stringify(result.json)).not.toContain(ISSUED_KEY);
   });
 
   it("replaces an existing openpouch key and backs the old one up to .bak (0600)", async () => {
@@ -220,5 +237,74 @@ describe("openpouch activate", () => {
     expect(result.json.saved).toBe(true);
     expect(result.json.keyPath).toBe(custom);
     expect((await readFile(custom, "utf8")).trim()).toBe(ISSUED_KEY);
+  });
+});
+
+describe("activation file boundaries", () => {
+  it.each(["foreign", "symlink"])("rejects a %s target before calling the verification API", async (kind) => {
+    const home = await emptyHome();
+    const path = join(home, "key");
+    if (kind === "foreign") await writeFile(path, "preserve this document");
+    else await symlink(join(home, "missing"), path);
+    let calls = 0;
+    const adapter = fakeRun();
+    const original = adapter.verifyEmail;
+    adapter.verifyEmail = async (...args) => { calls++; return original(...args); };
+    const result = await activateCommand({ cwd: home, env: {}, createAdapter: () => adapter }, { account: "acct_new", token: "unused", keyFile: path });
+    expect(result.exitCode).toBe(3);
+    expect(calls).toBe(0);
+    expect(JSON.stringify(result)).not.toContain(ISSUED_KEY);
+  });
+
+  it("replaces an empty 0644 file with a 0600 file", async () => {
+    const home = await emptyHome();
+    const path = join(home, "key");
+    await writeFile(path, "", { mode: 0o644 });
+    const result = await activateCommand({ cwd: home, env: {}, createAdapter: () => fakeRun() }, { account: "acct_new", token: "t", keyFile: path });
+    expect(result.json.saved).toBe(true);
+    expect((await stat(path)).mode & 0o777).toBe(0o600);
+    expect(result.json.configured).toBe(false); // --key-file is not a persistent config change
+    expect(result.json.nextStep).toBeDefined();
+  });
+
+  it("retains a late-conflict key privately without replacing the changed target or echoing it", async () => {
+    const home = await emptyHome();
+    const path = join(home, "key");
+    const adapter = fakeRun();
+    const original = adapter.verifyEmail;
+    adapter.verifyEmail = async (...args) => { await writeFile(path, "another process owns this file"); return original(...args); };
+    const result = await activateCommand({ cwd: home, env: {}, createAdapter: () => adapter }, { account: "acct_new", token: "t", keyFile: path });
+    expect(result.json.saved).toBe(true);
+    expect(result.json.targetUpdated).toBe(false);
+    expect(await readFile(path, "utf8")).toBe("another process owns this file");
+    const fallback = result.json.keyPath as string;
+    expect(fallback).not.toBe(path);
+    expect((await readFile(fallback, "utf8")).trim()).toBe(ISSUED_KEY);
+    expect((await stat(fallback)).mode & 0o777).toBe(0o600);
+    expect((await stat(dirname(fallback))).mode & 0o777).toBe(0o700);
+    expect(JSON.stringify(result)).not.toContain(ISSUED_KEY);
+  });
+
+  it("never overwrites a foreign backup file", async () => {
+    const home = await emptyHome();
+    const path = join(home, "key");
+    const old = "op_live_0123456789abcdef_oldSyntheticValue";
+    await writeFile(path, old);
+    await writeFile(`${path}.bak`, "foreign backup");
+    const result = await activateCommand({ cwd: home, env: {}, createAdapter: () => fakeRun() }, { account: "acct_new", token: "t", keyFile: path });
+    expect(await readFile(`${path}.bak`, "utf8")).toBe("foreign backup");
+    const backup = result.json.backupPath as string;
+    expect(backup).not.toBe(`${path}.bak`);
+    expect(await readFile(backup, "utf8")).toBe(old);
+    expect((await stat(backup)).mode & 0o777).toBe(0o600);
+  });
+
+  it("requests recovery without issuing or exposing a key", async () => {
+    let sent = "";
+    const result = await signupCommand({ cwd: ".", env: {}, createAdapter: () => fakeRun({ recoverEmail: async (email: string) => { sent = email; return { message: "Check your inbox" }; } }) }, { email: "recover@example.invalid", recover: true });
+    expect(result.exitCode).toBe(0);
+    expect(sent).toBe("recover@example.invalid");
+    expect(result.json.method).toBe("email-recovery");
+    expect(JSON.stringify(result)).not.toContain(ISSUED_KEY);
   });
 });

@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import { isObject } from "./persistence.js";
 import { constantTimeEqual } from "./auth.js";
 
 /**
@@ -18,6 +19,8 @@ export type PriceTable = Record<string, string>;
 export interface BillingConfig {
   /** "" disables billing routes entirely (default until rollout). */
   provider: "" | "paddle";
+  /** Stop new checkout links without disabling signed subscription events. */
+  checkoutPaused: boolean;
   /** API origin — live: https://api.paddle.com · sandbox: https://sandbox-api.paddle.com */
   apiBase: string;
   /** Server-side API key (env; never a repo file). */
@@ -39,17 +42,24 @@ export function billingConfigFromEnv(env: Record<string, string | undefined>): B
     if (!raw?.trim()) return {};
     try {
       const parsed = JSON.parse(raw) as unknown;
-      if (typeof parsed !== "object" || parsed === null) return {};
-      const out: PriceTable = {};
-      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) if (typeof v === "string") out[k] = v;
+      if (!isObject(parsed)) throw new Error("invalid billing price table");
+      const out: PriceTable = Object.create(null);
+      for (const [k, v] of Object.entries(parsed)) {
+        if (!/^[a-z][a-z0-9_-]*$/.test(k) || typeof v !== "string" || !v.trim()) throw new Error("invalid billing price table");
+        out[k] = v;
+      }
       return out;
     } catch {
-      return {};
+      throw new Error("invalid billing price table configuration");
     }
   };
+  if (env.OPENPOUCH_RUN_BILLING_PROVIDER && env.OPENPOUCH_RUN_BILLING_PROVIDER !== "paddle") throw new Error("invalid billing provider configuration");
+  const pause = env.OPENPOUCH_RUN_BILLING_CHECKOUT_PAUSED ?? "0";
+  if (pause !== "0" && pause !== "1") throw new Error("invalid billing checkout pause configuration");
   const provider = env.OPENPOUCH_RUN_BILLING_PROVIDER === "paddle" ? "paddle" : "";
   return {
     provider,
+    checkoutPaused: pause === "1",
     apiBase: env.OPENPOUCH_RUN_BILLING_API_BASE ?? "https://api.paddle.com",
     apiKey: env.OPENPOUCH_RUN_BILLING_API_KEY ?? "",
     webhookSecret: env.OPENPOUCH_RUN_BILLING_WEBHOOK_SECRET ?? "",
@@ -66,9 +76,9 @@ export interface BillingEvent {
   /** Raw provider event type (e.g. "subscription.activated"). */
   type: string;
   occurredAt: string;
-  /** openpouch account this event belongs to (from custom_data, set at checkout). */
+  /** Account reference only when our server-issued binding proof verifies. */
   accountId?: string;
-  /** Paid tier the subscription maps to (custom_data first, price-id reverse lookup as fallback). */
+  /** Paid tier the subscription maps to (the unique configured price ID in the actual subscription items; custom_data is never authority). */
   tier?: string;
   subscriptionId?: string;
   customerId?: string;
@@ -110,13 +120,18 @@ export function parseSignatureHeader(header: string | undefined): { ts: number; 
     if (key === "ts") ts = Number(value);
     if (key === "h1") h1 = value;
   }
-  if (ts === undefined || !Number.isFinite(ts) || !h1) return null;
+  if (ts === undefined || !Number.isSafeInteger(ts) || ts <= 0 || !h1) return null;
   return { ts, h1 };
 }
 
 /** HMAC-SHA256 over `${ts}:${rawBody}` — Paddle's signed-payload scheme. */
 export function signWebhookPayload(secret: string, ts: number, rawBody: string): string {
   return createHmac("sha256", secret).update(`${ts}:${rawBody}`).digest("hex");
+}
+
+/** Domain-separated binding; webhook signatures alone do not authenticate browser-editable custom_data. */
+export function signBillingAccount(secret: string, accountId: string): string {
+  return createHmac("sha256", secret).update(JSON.stringify(["openpouch-billing-account-v1", accountId])).digest("hex");
 }
 
 export class PaddleBilling implements BillingProvider {
@@ -128,15 +143,15 @@ export class PaddleBilling implements BillingProvider {
   async createCheckout(input: CheckoutInput): Promise<{ checkoutUrl: string; transactionId: string }> {
     const res = await this.fetchImpl(`${this.cfg.apiBase}/transactions`, {
       method: "POST",
+      signal: AbortSignal.timeout(30_000),
       headers: { authorization: `Bearer ${this.cfg.apiKey}`, "content-type": "application/json" },
       body: JSON.stringify({
         items: [{ price_id: input.priceId, quantity: 1 }],
-        custom_data: { op_account_id: input.accountId, op_tier: input.tier, op_founder: input.founderPricing },
+        custom_data: { op_account_id: input.accountId, op_tier: input.tier, op_founder: input.founderPricing, op_account_proof: signBillingAccount(this.cfg.webhookSecret, input.accountId) },
       }),
     });
     if (!res.ok) {
-      const detail = await res.text().catch(() => res.statusText);
-      throw new Error(`billing: create transaction → ${res.status}: ${detail.slice(0, 300)}`);
+      throw new Error(`billing: create transaction failed (${res.status})`);
     }
     const body = (await res.json()) as { data?: { id?: string; checkout?: { url?: string | null } } };
     const transactionId = body.data?.id ?? "";
@@ -150,7 +165,7 @@ export class PaddleBilling implements BillingProvider {
   }
 
   verifyWebhook(rawBody: string, signatureHeader: string | undefined, now: number): BillingEvent | null {
-    if (!this.cfg.webhookSecret) return null;
+    if (!this.cfg.webhookSecret || !Number.isFinite(now) || !Number.isSafeInteger(this.cfg.signatureToleranceMs) || this.cfg.signatureToleranceMs <= 0) return null;
     const sig = parseSignatureHeader(signatureHeader);
     if (!sig) return null;
     if (Math.abs(now - sig.ts * 1000) > this.cfg.signatureToleranceMs) return null; // replay guard
@@ -163,6 +178,9 @@ export class PaddleBilling implements BillingProvider {
     } catch {
       return null;
     }
+    if (!isObject(parsed) || typeof parsed.event_id !== "string" || !parsed.event_id ||
+      typeof parsed.event_type !== "string" || !parsed.event_type || typeof parsed.occurred_at !== "string" || !Number.isFinite(Date.parse(parsed.occurred_at)) || !isObject(parsed.data) ||
+      (parsed.data.items !== undefined && (!Array.isArray(parsed.data.items) || parsed.data.items.some((item) => !isObject(item) || (item.price !== undefined && !isObject(item.price)))))) return null;
     const evt = parsed as {
       event_id?: string;
       event_type?: string;
@@ -171,7 +189,7 @@ export class PaddleBilling implements BillingProvider {
         id?: string;
         status?: string;
         customer_id?: string;
-        custom_data?: { op_account_id?: unknown; op_tier?: unknown; op_founder?: unknown } | null;
+        custom_data?: { op_account_id?: unknown; op_tier?: unknown; op_founder?: unknown; op_account_proof?: unknown } | null;
         items?: { price?: { id?: string } }[];
         current_billing_period?: { ends_at?: string } | null;
       };
@@ -179,18 +197,20 @@ export class PaddleBilling implements BillingProvider {
     if (!evt.event_id || !evt.event_type) return null;
 
     const custom = evt.data?.custom_data ?? undefined;
-    const accountId = typeof custom?.op_account_id === "string" ? custom.op_account_id : undefined;
-    let tier = typeof custom?.op_tier === "string" ? custom.op_tier : undefined;
-    if (!tier) {
-      // Fallback: reverse-map the price id (covers events without inherited custom_data).
-      const priceIds = (evt.data?.items ?? []).map((i) => i.price?.id).filter((p): p is string => typeof p === "string");
-      for (const [name, id] of [...Object.entries(this.cfg.prices), ...Object.entries(this.cfg.founderPrices)]) {
-        if (priceIds.includes(id)) {
-          tier = name;
-          break;
-        }
-      }
-    }
+    const candidate = typeof custom?.op_account_id === "string" ? custom.op_account_id : undefined;
+    const proof = typeof custom?.op_account_proof === "string" ? custom.op_account_proof : undefined;
+    const accountId = candidate && proof && constantTimeEqual(proof, signBillingAccount(this.cfg.webhookSecret, candidate)) ? candidate : undefined;
+    const priceIds = (evt.data?.items ?? []).map(i => i.price?.id);
+    const mappings = [...Object.entries(this.cfg.prices).map(([tier, id]) => ({ tier, id, founder: false })), ...Object.entries(this.cfg.founderPrices).map(([tier, id]) => ({ tier, id, founder: true }))];
+    // Exactly one known subscription item; multiple/unknown prices need operator reconciliation.
+    const matching = priceIds.length === 1 ? mappings.filter(m => m.id === priceIds[0]) : [];
+    const unique = new Set(matching.map(m => m.tier));
+    const tier = unique.size === 1 ? matching[0]!.tier : undefined;
+    const founderPricing = tier !== undefined && matching.every(m => m.founder);
+    if (evt.data?.id !== undefined && typeof evt.data.id !== "string" || evt.data?.customer_id !== undefined && typeof evt.data.customer_id !== "string" || evt.data?.status !== undefined && typeof evt.data.status !== "string") return null;
+    const renewsAt = evt.data?.current_billing_period?.ends_at;
+    if (renewsAt !== undefined && (typeof renewsAt !== "string" || !Number.isFinite(Date.parse(renewsAt)))) return null;
+
     return {
       eventId: evt.event_id,
       type: evt.event_type,
@@ -201,7 +221,7 @@ export class PaddleBilling implements BillingProvider {
       customerId: evt.data?.customer_id,
       status: evt.data?.status,
       renewsAt: evt.data?.current_billing_period?.ends_at ?? undefined,
-      founderPricing: custom?.op_founder === true,
+      founderPricing,
     };
   }
 }

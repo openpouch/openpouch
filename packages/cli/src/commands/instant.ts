@@ -1,10 +1,17 @@
 import { spawn } from "node:child_process";
-import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
-import { basename, join, relative, resolve } from "node:path";
+import { lstat, readdir, readFile, stat } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
 import type { RunAdapter } from "@openpouch/adapter-run";
 import {
   appendDeployment,
   defaultPolicy,
+  readEvidence,
+  inspectProjectFile,
+  readProjectFile,
+  EVIDENCE_FILENAME,
+  DEPLOYMENT_MD_FILENAME,
+  evaluateAction,
+  healthcheckSchema,
   MANIFEST_FILENAME,
   POLICY_FILENAME,
   type Manifest,
@@ -14,7 +21,9 @@ import {
   VERSION,
   errorResult,
   isProviderApiError,
+  validRevision,
   loadManifest,
+  loadPolicy,
   makeAdapter,
   resolveProviderApiKey,
   summarized,
@@ -24,8 +33,8 @@ import {
   type HealthProbeResult,
 } from "../shared.js";
 import { detectProject } from "../detect.js";
-import { dataDurabilityNote, humanList, instantDeploySummary, tellYourUser } from "../summary.js";
-import { ensureGitignored } from "../approvals.js";
+import { dataDurabilityNote, humanList, instantDeploySummary, sanitizeLogMessage, tellYourUser } from "../summary.js";
+import { hasProjectClaim, prepareClaimStorage } from "../claims.js";
 
 const DEFAULT_INSTANT_SMOKE_BUDGET_MS = 15_000;
 const INSTANT_SMOKE_POLL_MS = 1_500;
@@ -36,7 +45,7 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
  *  gate passes the base url; the --health-path check passes url+path). */
 async function defaultProbe(url: string): Promise<HealthProbeResult> {
   try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(10_000), redirect: "follow" });
+    const response = await fetch(url, { signal: AbortSignal.timeout(10_000), redirect: "manual" });
     return { healthy: response.status === 200, status: response.status, detail: `received ${response.status}` };
   } catch (e) {
     return { healthy: false, detail: `request failed: ${(e as Error).message}` };
@@ -74,111 +83,90 @@ async function probeInstantHealth(
   return { checked: true, ...last };
 }
 
-const TAR_EXCLUDES = [
-  "./node_modules",
-  "./.git",
-  "./dist",
-  "./build",
-  "./.next",
-  "./coverage",
-  "./.vercel",
-  "./.turbo",
-  "./.openpouch",
-  // openpouch's own deploy artifacts: they belong in the repo, but must not be
-  // packed into the upload bundle. A follow-up deploy would otherwise re-ship
-  // them (Codex 2026-07-01: file count grew 17 -> 20 on the second deploy).
-  "./deploy.manifest.json",
-  "./deploy.policy.json",
-  "./deploy.evidence.json",
-  "./DEPLOYMENT.md",
-  // Dotenv files: local SECRETS, never for the wire. A static deploy would
-  // otherwise serve them publicly at https://<slug>.openpouch.sh/.env (Caddy
-  // doesn't hide dotfiles by default). The sanctioned secret channel is
-  // `--var`/`--env-file` (D7: injected as runtime env, values never surfaced),
-  // which makes shipping the file itself both redundant and dangerous. The `*`
-  // form also covers .env.local / .env.production etc. at the project root.
-  "./.env",
-  "./.env.*",
-];
-
-/**
- * Directories dropped wholesale (build/vcs caches) or holding third-party
- * fixtures — never walked when hunting for dotenv secrets. Mirrors the heavy
- * entries in TAR_EXCLUDES so the walk stays cheap and skips dependency trees.
- */
-const DOTENV_WALK_SKIP = new Set([
-  "node_modules",
-  ".git",
-  "dist",
-  "build",
-  ".next",
-  "coverage",
-  ".vercel",
-  ".turbo",
-  ".openpouch",
+// Build an explicit list of regular files. Patterns passed to tar differ
+// between platforms and can misinterpret brackets in real framework paths.
+const LOCAL_ONLY = new Set([
+  "node_modules", ".git", ".svn", ".hg", ".git-credentials", ".gitconfig", ".gitignore",
+  ".npmrc", ".yarnrc", ".yarnrc.yml", ".netrc", "_netrc", ".pypirc", ".ssh", ".aws", ".gnupg",
+  ".kube", ".docker", ".openpouch", ".vercel", ".turbo", ".ds_store",
+  "agents.md", "claude.md", "gemini.md", "soul.md", ".agents", ".agent", ".claude", ".codex",
+  ".cursor", ".cursorrules", ".mcp.json", "mcp.json", ".vscode", ".idea", ".github", ".windsurf",
+  ".clawhub", ".gemini", ".hermes", ".openclaw", ".opencode", ".pi", ".skill-lock.json", "skills-lock.json",
+  "deploy.manifest.json", "deploy.policy.json", "deploy.evidence.json", "deployment.md",
 ]);
+const ROOT_OUTPUT = new Set(["dist", "build", ".next", "coverage"]);
 
-/** A dotenv secret file: `.env` itself, or `.env.<anything>` (.env.local, .env.production, …). */
 function isDotenvName(name: string): boolean {
   return name === ".env" || name.startsWith(".env.");
 }
 
-/**
- * Find every dotenv secret file (`.env`, `.env.*`) at ANY depth under `root`,
- * returned as `./`-relative EXACT tar excludes.
- *
- * Why this exists on top of the `./.env` / `./.env.*` globs in TAR_EXCLUDES:
- * tar's exclude-glob anchoring is implementation-dependent and outside our
- * control (the tarball is built by whatever `tar` sits on the user's machine).
- * Verified 2026-07-02: GNU tar 1.35 does NOT exclude a nested `packages/api/.env`
- * with the `./.env` pattern (bsdtar does) — so on a Linux client a nested dotenv
- * would be packed and then served publicly for a static deploy
- * (`https://<slug>.openpouch.sh/packages/api/.env`), the same class of leak as
- * the root `.env`. An EXACT member path is matched identically by every tar, so
- * emitting one per file makes the secret exclusion implementation-independent.
- * Bounded: never descends into the heavy dirs we already drop.
- */
-export async function collectDotenvExcludes(root: string): Promise<string[]> {
-  const out: string[] = [];
-  const walk = async (relDir: string): Promise<void> => {
-    let entries: import("node:fs").Dirent[];
-    try {
-      entries = await readdir(join(root, relDir), { withFileTypes: true });
-    } catch {
-      return; // unreadable dir — nothing to exclude from here
-    }
-    for (const e of entries) {
-      const rel = relDir ? `${relDir}/${e.name}` : e.name;
-      if (e.isDirectory()) {
-        if (!DOTENV_WALK_SKIP.has(e.name)) await walk(rel);
-      } else if ((e.isFile() || e.isSymbolicLink()) && isDotenvName(e.name)) {
-        out.push(`./${rel}`);
-      }
-    }
-  };
-  await walk("");
-  return out;
+// Treat the documented public skill endpoint separately from installed instructions.
+function localContext(entries: string[], path: string): "workspace" | "skill" | undefined {
+  const names = new Set(entries.map(n => n.toLowerCase()));
+  if (names.has("soul.md") || names.has("memory.md") ||
+      ((names.has("user.md") || names.has("identity.md")) &&
+       (names.has("memory") || names.has("agents.md") || names.has(".openclaw") ||
+        (names.has("user.md") && names.has("identity.md"))))) return "workspace";
+  if (names.has("skill.md") && !/^\.well-known\/skills\/[a-z0-9][a-z0-9-]*$/.test(path)) return "skill";
 }
 
-/**
- * Gzip the project directory into a buffer (excludes build/vcs/secret files).
- * `extraExcludes` are additional `./`-relative paths to drop — used to exclude
- * the file passed to `--env-file` even when it isn't a standard `.env*` name.
- */
-export function buildTarball(cwd: string, extraExcludes: string[] = []): Promise<Buffer> {
+async function selectUpload(root: string, envFile?: string) {
+  const members: string[] = [];
+  const dotenv: string[] = [];
+  const exclude = envFile ? await lstat(envFile) : undefined;
+  if (exclude && (!exclude.isFile() || exclude.nlink !== 1)) throw new Error("unsafe env file");
+  if (!(await lstat(root)).isDirectory() || LOCAL_ONLY.has(basename(root).toLowerCase())) {
+    throw new Error("unsafe upload directory");
+  }
+  async function walk(relative: string): Promise<void> {
+    const entries = await readdir(join(root, relative), { withFileTypes: true });
+    const kind = localContext(entries.map(e => e.name), relative);
+    if (kind === "workspace") throw new Error("private agent workspace");
+    if (kind === "skill") {
+      // Ignore the entire installed bundle, including references and executable scripts.
+      if (/(^|\/)skills\/[^/]+$/i.test(relative)) return;
+      throw new Error("unreviewed agent instructions");
+    }
+    for (const entry of entries) {
+      const file = relative ? `${relative}/${entry.name}` : entry.name;
+      const name = entry.name.toLowerCase();
+      if (isDotenvName(name)) { dotenv.push(`./${file}`); continue; }
+      if (LOCAL_ONLY.has(name) || (!relative && ROOT_OUTPUT.has(name)) || /^\.write-[a-f0-9]{32}$/.test(name)) continue;
+      if (/[\u0000-\u001f\\\ufffd]/u.test(entry.name)) throw new Error("ambiguous path");
+      const st = await lstat(join(root, file));
+      if (st.isDirectory()) { await walk(file); continue; }
+      if (!st.isFile() || st.nlink !== 1) throw new Error("expected an unlinked regular file");
+      if (exclude && st.dev === exclude.dev && st.ino === exclude.ino) continue;
+      members.push(`./${file}`);
+    }
+  }
+  await walk("");
+  return { members, dotenv };
+}
+
+/** Retain the independent nested-dotenv regression check for both tar implementations. */
+export async function collectDotenvExcludes(root: string): Promise<string[]> {
+  return (await selectUpload(root)).dotenv;
+}
+
+/** Pass the list on stdin, not the command line. Never recurse, even if a
+ * selected path changes type. Keep platform metadata out of the bundle. */
+function buildTarball(cwd: string, members: readonly string[]): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    const excludes = [...TAR_EXCLUDES, ...extraExcludes];
-    const args = ["-czf", "-", ...excludes.flatMap((e) => ["--exclude", e]), "-C", cwd, "."];
-    const tar = spawn("tar", args, { stdio: ["ignore", "pipe", "pipe"] });
-    const chunks: Buffer[] = [];
-    let stderr = "";
-    tar.stdout.on("data", (c: Buffer) => chunks.push(c));
-    tar.stderr.on("data", (c) => (stderr += String(c)));
-    tar.on("error", reject);
-    tar.on("close", (code) => {
-      if (code === 0) resolve(Buffer.concat(chunks));
-      else reject(new Error(`tar exited ${code}: ${stderr.trim().slice(0, 300)}`));
+    const tar = spawn("tar", ["-czf", "-", "--no-recursion", "--null", "-T", "-"], {
+      cwd, stdio: ["pipe", "pipe", "pipe"],
+      env: { ...process.env, TAR_OPTIONS: "", COPYFILE_DISABLE: "1", COPY_EXTENDED_ATTRIBUTES_DISABLE: "1" },
     });
+    const chunks: Buffer[] = [];
+    tar.stdout.on("data", (c: Buffer) => chunks.push(c));
+    tar.stderr.resume();
+    tar.on("error", reject);
+    tar.stdin.on("error", reject);
+    tar.on("close", code => {
+      if (code === 0) resolve(Buffer.concat(chunks));
+      else reject(new Error("tar did not finish"));
+    });
+    tar.stdin.end(members.join("\0") + "\0");
   });
 }
 
@@ -313,7 +301,7 @@ function parseDotenvLine(line: string): [string, string] | null {
   const t = line.trim();
   if (t === "" || t.startsWith("#")) return null;
   const eq = t.indexOf("=");
-  if (eq <= 0) return null;
+  if (eq <= 0) throw new Error("invalid dotenv assignment");
   let val = t.slice(eq + 1).trim();
   if (val.length >= 2 && ((val[0] === '"' && val.at(-1) === '"') || (val[0] === "'" && val.at(-1) === "'"))) {
     val = val.slice(1, -1);
@@ -332,37 +320,40 @@ async function collectEnv(
   cwd: string,
   opts: { envFile?: string; vars?: string[] },
 ): Promise<{ env: Record<string, string> } | { error: CommandResult }> {
-  const env: Record<string, string> = {};
+  const env: Record<string, string> = Object.create(null);
   if (opts.envFile !== undefined) {
     let text: string;
     try {
-      text = await readFile(resolve(cwd, opts.envFile), "utf8");
+      const raw = await readProjectFile(resolve(cwd, opts.envFile), 1024 * 1024);
+      if (raw === undefined) throw new Error();
+      text = raw;
     } catch {
       return { error: errorResult(EXIT.USAGE, "usage", `env file not found: ${opts.envFile}`, "Pass an existing dotenv file, e.g. `--env-file .env`.") };
     }
-    for (const line of text.split("\n")) {
+    try { for (const line of text.split("\n")) {
       const kv = parseDotenvLine(line);
       if (kv) env[kv[0]] = kv[1];
-    }
+    } } catch { return { error: errorResult(EXIT.USAGE, "usage", "invalid dotenv assignment", "Use one KEY=value assignment per line; blank lines and full-line comments are allowed.") }; }
   }
   for (const v of opts.vars ?? []) {
     const eq = v.indexOf("=");
     if (eq <= 0) {
       // Show only the key part (before `=`) — never the value (it may be a secret).
-      return { error: errorResult(EXIT.USAGE, "usage", `invalid --var (expected KEY=value): ${eq < 0 ? v : v.slice(0, eq)}`, "Use `--var KEY=value` (the value may be empty).", "openpouch deploy --var KEY=value") };
+      return { error: errorResult(EXIT.USAGE, "usage", "invalid --var (expected KEY=value)", "Use `--var KEY=value` (the value may be empty).", "openpouch deploy --var KEY=value") };
     }
     env[v.slice(0, eq)] = v.slice(eq + 1);
   }
   const keys = Object.keys(env);
   for (const k of keys) {
+    if ((env[k] ?? "").includes("\0")) return { error: errorResult(EXIT.USAGE, "usage", "env var contains a NUL character", "Use text configuration without NUL bytes.") };
     if (!ENV_KEY_RE.test(k)) {
-      return { error: errorResult(EXIT.USAGE, "usage", `invalid env var name: ${k}`, "Env var names must be letters/digits/underscore and not start with a digit ([A-Za-z_][A-Za-z0-9_]*).") };
+      return { error: errorResult(EXIT.USAGE, "usage", "invalid env var name", "Env var names must be letters/digits/underscore and not start with a digit ([A-Za-z_][A-Za-z0-9_]*).") };
     }
     // PORT/HOME are set by the platform and the runtime DROPS any user value for
     // them (packages/run engine). Accepting them silently would report them as
     // "set" while the app never sees them — reject up front so the agent isn't
     // misled (R9). The app must listen on the injected PORT.
-    if (k === "PORT" || k === "HOME") {
+    if (k === "PORT" || k === "HOME" || k === "__proto__") {
       return {
         error: errorResult(
           EXIT.USAGE,
@@ -376,43 +367,31 @@ async function collectEnv(
   if (keys.length > MAX_ENV_VARS) {
     return { error: errorResult(EXIT.USAGE, "usage", `too many env vars (${keys.length}); the limit is ${MAX_ENV_VARS}`, "Reduce the number of variables.") };
   }
-  const bytes = keys.reduce((n, k) => n + k.length + (env[k]?.length ?? 0) + 2, 0);
+  const bytes = keys.reduce((n, k) => n + Buffer.byteLength(k) + Buffer.byteLength(env[k] ?? "") + 2, 0);
   if (bytes > MAX_ENV_BYTES) {
     return { error: errorResult(EXIT.USAGE, "usage", `env vars too large (${bytes} bytes; the limit is ${MAX_ENV_BYTES})`, "Env vars are for config/secrets, not data — keep them small.") };
   }
   return { env };
 }
 
-/**
- * The claim link carries a save TOKEN — a secret (like a password). It must not
- * land in committed truth (deploy.evidence.json) or relayable text (the summary),
- * where a naive agent could paste it into a public report (Balerion/Claude
- * 2026-07-01). So the token lives only here: .openpouch/claim.json — 0600,
- * gitignored, local runtime state. The evidence just notes it's stored privately.
- */
-async function writePrivateClaim(
-  cwd: string,
-  claim: { slug: string; url: string; claimUrl: string; claimToken: string; expiresAt: string },
-): Promise<void> {
-  const dir = join(cwd, ".openpouch");
-  await mkdir(dir, { recursive: true });
-  await ensureGitignored(cwd);
-  const body = {
-    ...claim,
-    note: "Private save link — works like a password. Do not commit it or post it publicly.",
-  };
-  await writeFile(join(dir, "claim.json"), `${JSON.stringify(body, null, 2)}\n`, { mode: 0o600 });
-}
-
 export async function instantCommand(
   ctx: CliContext,
   dir?: string,
-  envOpts?: { envFile?: string; vars?: string[]; redactSecrets?: boolean; healthPath?: string; volume?: boolean; alwaysOn?: boolean; app?: string },
+  envOpts?: { envFile?: string; vars?: string[]; redactSecrets?: boolean; healthPath?: string; volume?: boolean; alwaysOn?: boolean; app?: string; updateOnly?: string; ifRevision?: string },
 ): Promise<CommandResult> {
   // L12 `--app <name>`: a named app keeps ONE stable URL across redeploys —
   // the first deploy mints it, every later one updates behind it. Validate the
   // name up front (DNS-label-like, mirrors the server rule).
   const appName = envOpts?.app;
+  const target = envOpts?.updateOnly;
+  const reviewed = envOpts?.ifRevision;
+  if (reviewed !== undefined && (target === undefined || !validRevision(reviewed))) {
+    return errorResult(EXIT.USAGE, "usage", "invalid revision guard", "Use a reviewed revision only with --update-only.");
+  }
+  if (target !== undefined && (!appName || typeof target !== "string" || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(target))) {
+    return errorResult(EXIT.USAGE, "usage", "an exact update needs --app and a valid --update-only slug",
+      "Check openpouch list --json. Use the slug alone, without a URL, domain or path.");
+  }
   if (appName !== undefined && !/^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/.test(appName)) {
     return errorResult(
       EXIT.USAGE,
@@ -424,21 +403,112 @@ export async function instantCommand(
   // --health-path (OpenClaw 2026-07-04): a full-stack app can serve `/` while
   // its API is dead. The path is checked after the `/` gate, recorded in the
   // manifest healthcheck (so `openpouch verify` re-checks it) and in evidence.
-  const healthPath = envOpts?.healthPath;
-  // `--redact-secrets`: leave the claim token OUT of the machine result entirely
-  // so an agent can embed the whole JSON in a public report/chat safely (Codex +
-  // OpenClaw 2026-07-02). The link is still saved privately to .openpouch/claim.json,
-  // so nothing is lost — the human/agent re-reads it there. Default off (the token
-  // is already flagged `claimUrlIsPrivate`, but redaction is belt-and-suspenders).
-  const redactSecrets = envOpts?.redactSecrets === true;
-  // Env vars / secrets for the deployed app (`--var K=V`, `--env-file`). Collected
-  // and validated up front; the VALUES are secrets (D7) — from here on only their
-  // NAMES ever surface in output/evidence, never the values.
-  const collected = await collectEnv(ctx.cwd, envOpts ?? {});
-  if ("error" in collected) return collected.error;
-  const appEnv = collected.env;
-  const envNames = Object.keys(appEnv);
+  let healthPath = envOpts?.healthPath;
+  if (healthPath !== undefined && !healthcheckSchema.safeParse({ path: healthPath }).success) return errorResult(EXIT.USAGE, "usage", "invalid health path", "Use one leading slash and no whitespace, backslash, or fragment.");
+  // Optional: an account key (env/file) lifts the deploy into your tier (B3); no
+  // key stays anonymous (PRD R5 — deploying needs no setup). Whether a key
+  // resolved is surfaced as `authenticated` in the result (Codex 2026-07-01) so
+  // the agent knows it deployed under an account vs. anonymously.
+  const resolvedKey = await resolveProviderApiKey(ctx.env, "openpouch-run");
+  const authenticated = resolvedKey !== undefined && resolvedKey !== "anonymous";
+  const runKey = resolvedKey ?? "anonymous";
+  // L12 preflight: without a key there is no ownership to update — stop locally
+  // (usage-grade) before spending an upload the server would 403 anyway.
+  if (target !== undefined && !authenticated) {
+    return errorResult(EXIT.AUTH, "auth", "an exact update requires the owning account",
+      "Use the key for the account holding the original link. Check openpouch list --json before retrying.");
+  }
+  if (appName !== undefined && !authenticated) {
+    return errorResult(
+      EXIT.USAGE,
+      "usage",
+      "named apps (a stable URL across redeploys) need an account",
+      "Use the owning account and check openpouch list --json first. A new account or plain deploy can produce another address.",
+    );
+  }
+  const adapter = makeAdapter(ctx, "openpouch-run", runKey) as Partial<RunAdapter>;
+  if (typeof adapter.instantDeploy !== "function") {
+    return errorResult(EXIT.UNEXPECTED, "provider", "instant lane adapter unavailable", "This is an internal wiring error.");
+  }
 
+  // Resolve the public URL on the owning account before reading any project
+  // secrets or sending code. The server repeats all checks under its lease.
+  const checkLink = "Check openpouch list --json and the original link. Keep --update-only. Never retry as a create.";
+  let expectedUrl: string | undefined;
+  let baseRevision: string | undefined;
+  const conflictHint = "Keep --update-only and all history. Review the latest source with the owner and reconcile changes. Never retry by changing only the revision.";
+  if (target !== undefined) {
+    if (!adapter.listDeployments) return errorResult(EXIT.PROVIDER, "provider", "cannot check the requested link", checkLink);
+    try {
+      const owned = await adapter.listDeployments();
+      const matches = owned.filter((d) => d.id === target && d.slug === target && d.status === "live");
+      const item = matches[0];
+      if (!item || matches.length !== 1 || typeof item.url !== "string" ||
+          !item.url.startsWith(`https://${target}.`) || new URL(item.url).origin !== item.url ||
+          (item.app !== undefined && item.app !== appName) || owned.some((d) => d.app === appName && d.id !== target)) {
+        return errorResult(EXIT.USAGE, "usage", "no unique matching owned link and app name", checkLink);
+      }
+      if (item.supportsExactUpdate !== true) {
+        return errorResult(EXIT.PROVIDER, "provider", "this server does not confirm exact-link updates",
+          "No files were uploaded. Keep --update-only and contact support about the original URL.");
+      }
+      if (!validRevision(item.revision)) {
+        return errorResult(EXIT.PROVIDER, "provider", "server did not confirm a code revision",
+          "No files were uploaded. Keep --update-only. Use a compatible server and check the owning account.");
+      }
+      expectedUrl = item.url;
+      baseRevision = item.revision;
+    } catch (e) {
+      if (isProviderApiError(e) && e.category === "auth") return errorResult(EXIT.AUTH, "auth", e.message, checkLink);
+      return errorResult(EXIT.PROVIDER, "provider", isProviderApiError(e) ? e.message : "cannot check the requested link", checkLink);
+    }
+  }
+  // Protect evidence and policy before any upload, including a retry from
+  // a different agent. A malformed history is not a blank project.
+  const localFailure = () => errorResult(EXIT.MANIFEST, "manifest", "cannot safely record this deployment",
+    "Check the local manifest, policy, evidence and DEPLOYMENT.md. Preserve and repair the original files first.");
+  const loaded = await loadManifest(ctx.cwd);
+  const policy = await loadPolicy(ctx.cwd);
+  if (loaded.status === "invalid" || policy.status === "invalid") return localFailure();
+  // An owner can operate several deployments. An exact slug is not evidence
+  // that this checkout belongs to it. Never overwrite another handoff.
+  const projectConflict = () => errorResult(EXIT.USAGE, "usage", "The local project does not match this exact update",
+    "Use the intended project and match its preview and latest evidence to the owning account. Keep --update-only. Do not remove history to force a retry.");
+  if (target !== undefined && loaded.status === "ok") {
+    const { environments } = loaded.manifest;
+    const saved = environments.preview;
+    if (Object.keys(environments).length !== 1 || saved?.provider !== "openpouch-run" ||
+        saved.serviceId !== target || saved.url !== expectedUrl) return projectConflict();
+  }
+  if (evaluateAction(policy.policy, "preview", "deploy-preview") !== "allowed" ||
+      ((envOpts?.envFile !== undefined || envOpts?.vars !== undefined) &&
+        evaluateAction(policy.policy, "preview", "env-write") !== "allowed")) {
+    return errorResult(EXIT.POLICY, "policy", "project policy does not allow this instant preview",
+      "Check the project’s preview and environment permissions. Instant uploads cannot fulfill a governed approval.");
+  }
+  try {
+    for (const name of [MANIFEST_FILENAME, POLICY_FILENAME, EVIDENCE_FILENAME, DEPLOYMENT_MD_FILENAME]) {
+      const file = await inspectProjectFile(join(ctx.cwd, name));
+      if (file && name !== POLICY_FILENAME && !(file.mode & 0o222)) return localFailure();
+    }
+    const history = await readEvidence(ctx.cwd);
+    if (target !== undefined) {
+      const previous = history.deployments.find((d) => d.environment === "preview");
+      if (previous && (previous.provider !== "openpouch-run" || previous.id !== target || previous.url !== expectedUrl)) {
+        return projectConflict();
+      }
+      // Never use a fresh list result to silently bless a stale checkout.
+      // An explicit choice can supply a missing base but cannot overrule one.
+      if ((previous?.revision !== undefined && previous.revision !== baseRevision) ||
+          (reviewed !== undefined && reviewed !== baseRevision)) {
+        return errorResult(EXIT.USAGE, "usage", "the reviewed and live code revisions differ", conflictHint);
+      }
+      if (!previous?.revision && !reviewed) {
+        return errorResult(EXIT.USAGE, "usage", "this folder has no reviewed code revision",
+          "Before an upload, compare the live source with the owner. Keep --update-only. Supply the reviewed revision from openpouch list --json with --if-revision (MCP ifRevision).");
+      }
+    }
+  } catch { return localFailure(); }
   // Optional target folder: `openpouch deploy dist` ships the built output, so an
   // agent can do `npm run build && npx openpouch deploy dist` in one flow (no cd).
   // An explicit path means the user chose deliberately — it skips the unbuilt
@@ -455,12 +525,27 @@ export async function instantCommand(
     }
   }
 
-  // Guard: only the *governed* lanes (Render/Vercel) own a configured manifest.
-  // A manifest that openpouch itself wrote for the instant lane (every env has
-  // provider "openpouch-run") must NOT block: agents iterate deploy -> fix ->
-  // deploy, and the instant lane has no separate redeploy primitive. So an
-  // instant-lane manifest just falls through and redeploys.
-  const loaded = await loadManifest(ctx.cwd);
+  if (target !== undefined && targetDir !== resolve(ctx.cwd)) {
+    // A build directory is fine. A separate project with its own truth must
+    // be checked from that project's directory, including its own policy.
+    try {
+      for (const name of [MANIFEST_FILENAME, POLICY_FILENAME, EVIDENCE_FILENAME, DEPLOYMENT_MD_FILENAME]) {
+        if (await inspectProjectFile(join(targetDir, name))) return projectConflict();
+      }
+    } catch { return projectConflict(); }
+  }
+
+  // Compatibility flag only. Secret capabilities never enter CLI/MCP output.
+  // Env vars / secrets for the deployed app (`--var K=V`, `--env-file`). Collected
+  // and validated up front; the VALUES are secrets (D7) — from here on only their
+  // NAMES ever surface in output/evidence, never the values.
+  const collected = await collectEnv(ctx.cwd, envOpts ?? {});
+  if ("error" in collected) return collected.error;
+  const appEnv = collected.env;
+  let envNames = Object.keys(appEnv);
+
+  // Ordinary deploys retain the existing create-or-update and migration behavior.
+  // Exact updates have already refused conflicting project state above.
   let migratingFrom: string[] = [];
   if (loaded.status === "ok") {
     const envs = Object.values(loaded.manifest.environments ?? {});
@@ -482,7 +567,7 @@ export async function instantCommand(
       }
       migratingFrom = governedProviders;
     }
-    // else: instant-lane manifest — fall through and redeploy.
+    // An ordinary instant deploy may still create a fresh preview.
   }
 
   // Detect-and-surface: deploying the current folder (no explicit path) should not
@@ -491,6 +576,8 @@ export async function instantCommand(
   if (!explicitDir) {
     const { buildDirs, isUnbuilt } = await unbuiltFrontendHint(targetDir);
     if (isUnbuilt) {
+      if (target !== undefined) return errorResult(EXIT.USAGE, "usage", "verify the intended build folder for this link",
+        "Choose the original full project for a server, or the built output for a static site. Specify that folder and keep --app and --update-only.");
       const hasBuild = buildDirs.length > 0;
       const fix = hasBuild
         ? `This looks like an unbuilt frontend. Deploy the build output instead: \`openpouch deploy ${buildDirs[0]}\` — or \`openpouch deploy .\` to ship this folder as-is.`
@@ -502,19 +589,13 @@ export async function instantCommand(
     }
   }
 
-  // Never ship the file the user pointed `--env-file` at (its VALUES are the
-  // secret channel; the file itself must not land in the served tree), even when
-  // it has a non-standard name the dotenv excludes wouldn't catch.
-  const extraExcludes: string[] = [];
-  if (envOpts?.envFile) {
-    const rel = relative(targetDir, resolve(ctx.cwd, envOpts.envFile));
-    if (rel && !rel.startsWith("..")) extraExcludes.push(`./${rel}`);
+  let members: string[];
+  try {
+    members = (await selectUpload(targetDir, envOpts?.envFile ? resolve(ctx.cwd, envOpts.envFile) : undefined)).members;
+  } catch {
+    return errorResult(EXIT.USAGE, "usage", "cannot safely select files for this upload",
+      "Check access and keep agent workspaces, private skills, secrets and links outside the upload. Use a separate public directory with regular files and unambiguous paths.");
   }
-  // Exclude dotenv secrets at ANY depth with exact-path excludes — the `./.env*`
-  // globs above only anchor at the root on some tar builds (GNU tar leaks a
-  // nested `packages/api/.env`), which would be served publicly for a static
-  // deploy. See collectDotenvExcludes.
-  extraExcludes.push(...(await collectDotenvExcludes(targetDir)));
 
   // Preflight (OpenClaw suite run 2026-07-05): stop LOCALLY, as a usage error,
   // before spending an upload + a quota slot on input that can never deploy.
@@ -533,27 +614,24 @@ export async function instantCommand(
       return errorResult(
         EXIT.USAGE,
         "usage",
-        `package.json is not valid JSON: ${(e as Error).message}`,
+        "package.json is not valid JSON",
         "Fix the JSON syntax in package.json (or remove the file if this is a plain static site), then rerun the deploy.",
       );
     }
   }
-  // (2) An empty folder would otherwise travel to the server just to bounce
-  //     with a 400 that used to read like a provider outage. Coarse mirror of
-  //     the exclude set — the server 400 (now with a usage-grade fix) stays
-  //     the precise backstop.
-  if (!(await hasDeployableFile(targetDir))) {
+  // Use the very same list as tar so a local-only tree never consumes a deployment.
+  if (!members.length) {
     return errorResult(
       EXIT.USAGE,
       "usage",
       "the directory contains no files to deploy",
-      "Point the deploy at a folder with content — an index.html (static site) or a package.json project — e.g. `openpouch deploy dist` or `openpouch deploy .`.",
+      target !== undefined ? "Check the folder, keep --app and --update-only, and retry with the right project." : "Point the deploy at a folder with content — an index.html (static site) or a package.json project — e.g. `openpouch deploy dist` or `openpouch deploy .`.",
     );
   }
 
   let tarball: Buffer;
   try {
-    tarball = await buildTarball(targetDir, extraExcludes);
+    tarball = await buildTarball(targetDir, members);
   } catch (e) {
     return errorResult(EXIT.UNEXPECTED, "provider", `could not package the project: ${(e as Error).message}`, "Ensure `tar` is available and the directory is readable.");
   }
@@ -567,36 +645,35 @@ export async function instantCommand(
   // Next/Express app (Hermes P1). Reuses the same detector as `init`; runs on the
   // project root (ctx.cwd) where package.json lives, even when deploying a subdir.
   const detected = await detectProject(ctx.cwd);
-  // Optional: an account key (env/file) lifts the deploy into your tier (B3); no
-  // key stays anonymous (PRD R5 — deploying needs no setup). Whether a key
-  // resolved is surfaced as `authenticated` in the result (Codex 2026-07-01) so
-  // the agent knows it deployed under an account vs. anonymously.
-  const resolvedKey = await resolveProviderApiKey(ctx.env, "openpouch-run");
-  const authenticated = resolvedKey !== undefined && resolvedKey !== "anonymous";
-  const runKey = resolvedKey ?? "anonymous";
-  // L12 preflight: without a key there is no ownership to update — stop locally
-  // (usage-grade) before spending an upload the server would 403 anyway.
-  if (appName !== undefined && !authenticated) {
-    return errorResult(
-      EXIT.USAGE,
-      "usage",
-      "named apps (a stable URL across redeploys) need an account",
-      "Sign up first (`openpouch signup --email you@example.com`), save your API key, then rerun the same deploy — or drop --app for an anonymous one-off preview.",
-    );
+  let saveClaim: Awaited<ReturnType<typeof prepareClaimStorage>> | undefined;
+  try {
+    if (!authenticated || await hasProjectClaim(ctx.cwd)) saveClaim = await prepareClaimStorage(ctx.cwd, ctx.env);
   }
-  const adapter = makeAdapter(ctx, "openpouch-run", runKey) as Partial<RunAdapter>;
-  if (typeof adapter.instantDeploy !== "function") {
-    return errorResult(EXIT.UNEXPECTED, "provider", "instant lane adapter unavailable", "This is an internal wiring error.");
-  }
-
+  catch { return errorResult(EXIT.MANIFEST, "env", "private claim storage is unavailable or unsafe", "Use a writable OPENPOUCH_HOME outside this project; preserve and recover existing private state before deploying."); }
   try {
     const result = await adapter.instantDeploy(tarball, {
       projectHint: hint,
-      ...(envNames.length > 0 ? { env: appEnv } : {}),
+      ...(healthPath !== undefined ? { healthPath } : {}),
+      ...(envNames.length > 0 || envOpts?.envFile !== undefined || envOpts?.vars !== undefined ? { env: appEnv } : {}),
       ...(envOpts?.volume ? { volume: true } : {}),
       ...(envOpts?.alwaysOn ? { alwaysOn: true } : {}),
       ...(appName !== undefined ? { app: appName } : {}),
+      ...(target !== undefined ? { updateOnly: target, baseRevision } : {}),
     });
+    if (result?.revision !== undefined && !validRevision(result.revision)) {
+      return errorResult(EXIT.PROVIDER, "provider", "deployment returned an invalid code revision", checkLink);
+    }
+    if (target !== undefined && (!validRevision(result?.revision) || result.revision === baseRevision ||
+        result.id !== target || result.slug !== target || result.app !== appName ||
+        result.url !== expectedUrl || result.status !== "live" || result.ownership !== "account" || result.updated !== true ||
+        result.claimUrl !== undefined || result.claimToken !== undefined)) {
+      return errorResult(EXIT.PROVIDER, "provider", "update outcome unconfirmed. No local evidence changed.", checkLink);
+    }
+    if (result.claimUrl !== undefined && result.claimToken !== undefined) {
+      saveClaim ??= await prepareClaimStorage(ctx.cwd, ctx.env);
+      await saveClaim({ slug: result.slug, url: result.url, claimUrl: result.claimUrl, claimToken: result.claimToken, expiresAt: result.expiresAt });
+    }
+    if (result.envVarNames !== undefined) envNames = result.envVarNames;
     // Version skew (L12): an older box ignores the app header and mints a fresh
     // URL — surface that honestly instead of implying stability.
     const appNotSupportedByServer = appName !== undefined && result.app === undefined;
@@ -604,6 +681,22 @@ export async function instantCommand(
     const wasUpdated = result.updated === true;
 
     const hasBuild = detected.buildCommand !== undefined || detected.startCommand !== undefined;
+    // The daemon may have kept a previous readiness route on a replacement.
+    // Probe and retain the same route even from a fresh checkout. Never turn a
+    // foreign or malformed reply into a probe or a command.
+    if (wasUpdated && result.healthPath !== undefined) {
+      if (!healthcheckSchema.safeParse({ path: result.healthPath }).success ||
+          (healthPath !== undefined && result.healthPath !== healthPath)) {
+        return errorResult(EXIT.PROVIDER, "provider", "server returned inconsistent readiness metadata", checkLink);
+      }
+      healthPath = result.healthPath;
+    }
+    if (wasUpdated && healthPath === undefined && loaded.status === "ok") {
+      const previous = loaded.manifest.environments.preview;
+      if (previous?.provider === "openpouch-run" && previous.serviceId === result.slug && previous.url === result.url) {
+        healthPath = loaded.manifest.healthcheck?.path;
+      }
+    }
     // Write the deployment truth back into the repo (manifest + policy + evidence).
     const manifest: Manifest = {
       version: 0,
@@ -626,7 +719,7 @@ export async function instantCommand(
       },
     };
     await writeJsonFile(join(ctx.cwd, MANIFEST_FILENAME), manifest);
-    await writeJsonFile(join(ctx.cwd, POLICY_FILENAME), defaultPolicy());
+    if (policy.status === "default") await writeJsonFile(join(ctx.cwd, POLICY_FILENAME), defaultPolicy());
     // Record the source commit ONLY when the deploy dir is genuinely tracked in
     // git — captured for a real repo even without a remote (Hermes P2), but NOT
     // for an untracked subfolder of an ancestor repo, where HEAD would be a
@@ -642,18 +735,10 @@ export async function instantCommand(
     // exists — npm marks that invocation style with npm_command=exec — so keep
     // the npx form the caller used; a real binary on PATH keeps the bare form.
     const bin = ctx.env["npm_command"] === "exec" ? "npx -y openpouch" : "openpouch";
-    // Persist the claim token where it won't be committed or relayed (Fix B).
-    // Account-owned deploys carry no claim link — nothing to persist (F-01).
-    if (result.claimUrl !== undefined && result.claimToken !== undefined) {
-      await writePrivateClaim(ctx.cwd, {
-        slug: result.slug,
-        url: result.url,
-        claimUrl: result.claimUrl,
-        claimToken: result.claimToken,
-        expiresAt: result.expiresAt,
-      });
-    }
 
+    const retry = isNamedApp
+      ? "repeat the original deploy with the same project, --app and --update-only for this slug"
+      : `use an exact update for the same URL or, only if a fresh URL is wanted, redeploy with \`${bin} deploy\``;
     const kind = result.kind ?? "static";
     // Deploy-health gate (P0: "deploy ok ≠ app healthy"). Two distinct failure
     // shapes the agent must not confuse with success:
@@ -666,7 +751,7 @@ export async function instantCommand(
     //      telling the human it's shareable — otherwise an agent relays a dead
     //      link. (Continues the A2/A6 "be honest about health" line.)
     const live = result.status === "live";
-    let healthStatus: "pending" | "healthy" | "degraded";
+    let healthStatus: "pending" | "healthy" | "degraded" | "unverified";
     let nextStep: string | undefined;
     let httpStatus: number | undefined;
     // Result of the extra --health-path probe (only when the flag was given,
@@ -678,9 +763,10 @@ export async function instantCommand(
     } else {
       const probe = ctx.probeUrl ?? defaultProbe;
       const health = await probeInstantHealth(probe, result.url, instantSmokeBudgetMs(ctx.env));
-      if (!health.checked || health.healthy) {
-        // Healthy, or the check was explicitly disabled (budget 0) — don't
-        // fabricate a problem we didn't observe.
+      if (!health.checked) {
+        healthStatus = "unverified";
+        nextStep = `Health was not checked (smoke budget 0). Run \`${bin} verify\` before sharing the URL.`;
+      } else if (health.healthy) {
         healthStatus = "healthy";
         // The shell answers — now hold the app to its own API bar (--health-path).
         // Same probe seam as the `/` gate (tests inject it; no network). Skipped
@@ -697,14 +783,14 @@ export async function instantCommand(
             healthStatus = "degraded";
             httpStatus = pathProbe.httpStatus;
             const what = pathProbe.httpStatus !== undefined ? `returned ${pathProbe.httpStatus}` : "did not respond";
-            nextStep = `\`/\` answers, but the health path \`${healthPath}\` ${what} — the app shell is up while its API isn't. Inspect \`${bin} logs\`, fix the backend, redeploy with \`${bin} deploy\`, then \`${bin} verify --health-path ${healthPath}\`. Don't share the URL until it's healthy.`;
+            nextStep = `\`/\` answers, but the health path \`${healthPath}\` ${what} — the app shell is up while its API isn't. Inspect \`${bin} logs\`, fix the backend, ${retry}, then \`${bin} verify --health-path ${healthPath}\`. Don't share the URL until it's healthy.`;
           }
         }
       } else {
         healthStatus = "degraded";
         httpStatus = health.status;
         const what = health.status !== undefined ? `returned ${health.status}` : "did not respond";
-        nextStep = `The container is live but \`/\` ${what}. Inspect \`${bin} logs\`, fix the app (e.g. build the frontend before \`start\`), redeploy with \`${bin} deploy\`, then \`${bin} verify\`. Don't share the URL until it's healthy.`;
+        nextStep = `The container is live but \`/\` ${what}. Inspect \`${bin} logs\`, fix the app (e.g. build the frontend before \`start\`), ${retry}, then \`${bin} verify\`. Don't share the URL until it's healthy.`;
       }
     }
 
@@ -714,9 +800,10 @@ export async function instantCommand(
     // var NAMES; values are secrets and never land here).
     await appendDeployment(ctx.cwd, {
       id: result.slug,
+      ...(result.revision !== undefined ? { revision: result.revision } : {}),
       environment: "preview",
       provider: "openpouch-run",
-      status: "live",
+      status: live ? "live" : "pending",
       url: result.url,
       deployedAt: new Date().toISOString(),
       ...(commit !== undefined ? { commit } : {}),
@@ -729,14 +816,12 @@ export async function instantCommand(
       expiresAt: result.expiresAt,
       ...(envNames.length > 0 ? { envVarNames: envNames } : {}),
       ...(healthPath !== undefined ? { healthPath } : {}),
-      // The claim link is a secret — kept out of committed evidence (Fix B). It's
-      // stored privately in .openpouch/claim.json instead (anonymous deploys only;
-      // an account-owned deploy is already saved and has no claim link, F-01).
+      // Anonymous save links live outside the project. Only a pointer is kept locally.
       notes: isNamedApp
-        ? `named app "${result.app}" — every \`deploy --app ${result.app}\` updates it behind this SAME URL (health-checked before the swap); stays live while used`
+        ? `named app "${result.app}" — use \`--app ${result.app} --update-only ${result.slug}\` with the original project to keep this link. Back up files first. Sessions may disconnect.`
         : owned
           ? `account-owned instant deploy — stays live while used; expiresAt rolls forward on each request`
-          : `instant preview — expires ${result.expiresAt}; private save link stored in .openpouch/claim.json`,
+          : `instant preview — expires ${result.expiresAt}; private save link stored outside the project; local pointer .openpouch/claim.json`,
     });
 
     // Which path failed the gate — the extra --health-path when it was the culprit, else `/`.
@@ -751,21 +836,22 @@ export async function instantCommand(
       healthStatus === "pending"
         ? [`  note:    still starting — the URL may error for a few seconds; re-check with \`openpouch verify\` before sharing it.`]
         : healthStatus === "degraded"
-          ? [`  note:    started but \`${failedPath}\` isn't healthy — check \`openpouch logs\`, fix, redeploy, then \`openpouch verify\`. Don't share the URL yet.`]
-          : pathProbe !== undefined
+          ? [`  note:    started but \`${failedPath}\` isn't healthy — check \`openpouch logs\`, fix, ${retry}, then \`openpouch verify\`. Don't share the URL yet.`]
+          : healthStatus === "unverified" ? ["  health:  not checked — run openpouch verify before sharing"] : pathProbe !== undefined
             ? [`  health:  GET ${pathProbe.path} → ${pathProbe.httpStatus ?? "?"} ✓ (extra --health-path check)`]
             : [];
 
     // Detect-and-surface (L10): an app that writes data locally loses it on this
     // ephemeral preview — say so plainly so nobody is surprised (Render lesson).
     const storesData = detected.dataPersistence.storesData;
+    const persistentData = result.storage?.volumeMounted === true && result.storage.persistentPath === "/data";
     const baseSummary = instantDeploySummary({
       name: hint,
       url: result.url,
       expiresAt: result.expiresAt,
       health: healthStatus,
       ...(httpStatus !== undefined ? { statusCode: httpStatus } : {}),
-      ...(redactSecrets ? { claimRedacted: true } : {}),
+      claimRedacted: true,
       ...(owned ? { ownership: "account" as const } : {}),
       ...(isNamedApp ? { app: { name: result.app!, updated: wasUpdated } } : {}),
     });
@@ -784,11 +870,14 @@ export async function instantCommand(
         // read these instead of inferring the retention story (Codex F-01).
         ...(result.ownership !== undefined ? { ownership: result.ownership } : {}),
         ...(result.expiryPolicy !== undefined ? { expiryPolicy: result.expiryPolicy } : {}),
+        ...(result.storage !== undefined ? { storage: result.storage } : {}),
         // L12: explicit machine truth about the URL's lifetime across redeploys —
         // "stable" only for a named app (same slug on every update); everything
         // else mints a fresh URL per deploy (the documented instant-lane default).
         urlStability: isNamedApp ? "stable" : "fresh-per-deploy",
         ...(isNamedApp ? { app: result.app, updated: wasUpdated } : {}),
+        ...(target !== undefined ? { updateOnly: target } : {}),
+        ...(result.revision !== undefined ? { revision: result.revision } : {}),
         ...(appNotSupportedByServer ? { appNotSupportedByServer: true } : {}),
         // L13/G3: this deploy is a MIGRATION move — the app now runs on openpouch
         // hosting; the listed old-host services keep running untouched (rollback
@@ -812,18 +901,19 @@ export async function instantCommand(
         // The claim link carries a save TOKEN — it's a secret (like a password).
         // Flagged machine-readably so agents don't paste it into public reports/chats
         // (OpenClaw 2026-06-29). The shareable address is `url`, never `claimUrl`.
-        // With --redact-secrets it's omitted entirely (still saved to .openpouch/claim.json).
+        // Omitted regardless of --redact-secrets. Local project state holds only a pointer.
         // Account-owned deploys have NO claim fields at all — there is nothing to
         // claim on an app that's already saved to the account (Codex F-01).
         ...(owned
           ? {}
           : {
-              ...(redactSecrets ? { claimUrlRedacted: true } : { claimUrl: result.claimUrl }),
+              claimUrlRedacted: true,
               claimUrlIsPrivate: true,
             }),
         // Env vars set on the app — NAMES ONLY. The values are secrets (D7): they
-        // live only in the running container, never in this output/logs/evidence.
-        ...(envNames.length > 0 ? { envVars: envNames } : {}),
+        // stay in private server runtime state, never in this output/evidence.
+        envVars: envNames,
+        envVarsVerified: result.envVarNames !== undefined,
         // Agent signals: `pending` = not up yet; `healthStatus` = up-but-checked.
         pending: healthStatus === "pending",
         healthStatus,
@@ -833,17 +923,16 @@ export async function instantCommand(
         // Copy-paste follow-up commands, health-path aware — agent loops stay
         // mechanical instead of reconstructing flags (OpenClaw 2026-07-05 #4).
         nextCommands: {
-          verify: `${bin} verify --json${healthPath !== undefined && healthPath !== "/" ? ` --health-path ${healthPath}` : ""}`,
+          verify: `${bin} verify --json${healthPath !== undefined && /^\/[A-Za-z0-9._/-]+$/.test(healthPath) ? ` --health-path ${healthPath}` : ""}`,
           logs: `${bin} logs --json --limit 120`,
           inspect: `${bin} inspect --json`,
         },
         ...(storesData
-          ? { dataDurability: { storesData: true, ephemeral: true, signals: detected.dataPersistence.signals } }
+          ? { dataDurability: { storesData: true, ephemeral: !persistentData, mode: persistentData ? "mixed" : result.storage ? "ephemeral" : "unverified", persistentPaths: persistentData ? ["/data"] : [], applicationWritesVerified: false, signals: detected.dataPersistence.signals } }
           : {}),
         deployment: {
           id: result.slug,
           url: result.url,
-          ...(redactSecrets || owned ? {} : { claimUrl: result.claimUrl }),
           expiresAt: result.expiresAt,
           status: result.status,
           kind,
@@ -856,7 +945,7 @@ export async function instantCommand(
         },
         evidence: ["deploy.manifest.json", "deploy.policy.json", "deploy.evidence.json", "DEPLOYMENT.md"],
       },
-      storesData ? `${baseSummary} ${dataDurabilityNote()}` : baseSummary,
+      storesData ? `${baseSummary} ${dataDurabilityNote(persistentData)}` : baseSummary,
       [
         `openpouch deploy ✓ ${hint} → ${
           isNamedApp
@@ -866,6 +955,8 @@ export async function instantCommand(
               : "instant preview"
         }${kind === "dynamic" ? " (dynamic app — running in a container)" : ""}`,
         statusLine,
+        ...(result.revision !== undefined ? [`  code revision: ${result.revision}`] : []),
+        ...(isNamedApp ? [`  revise:  use the original folder with --app ${result.app} --update-only ${result.slug}. Back up files first. Sessions may disconnect.`] : []),
         ...noteLines,
         ...(appNotSupportedByServer
           ? [`  note:    the server ignored --app (older openpouch-run) — this deploy got a FRESH URL and will not update in place.`]
@@ -873,19 +964,17 @@ export async function instantCommand(
         ...(migratingFrom.length > 0
           ? [`  migrate: the app now runs ON openpouch hosting; your ${migratingFrom.join("/")} service keeps running untouched (rollback anchor) until you retire it — data moves with \`openpouch data push\` (docs/WORKFLOWS.md §10).`]
           : []),
-        ...(storesData ? [`  data:    saves data locally (${humanList(detected.dataPersistence.signals)}) — NOT kept on a temporary preview`] : []),
-        ...(envNames.length > 0 ? [`  env:     ${envNames.length} variable(s) set — ${humanList(envNames)} (values hidden)`] : []),
+        ...(storesData ? [`  data:    ${dataDurabilityNote(persistentData)}`] : []),
+        ...(envNames.length > 0 ? [`  env:     ${envNames.length} variable(s) ${result.envVarNames !== undefined ? "acknowledged by server" : "requested; effective runtime names unverified"} — ${humanList(envNames)} (values hidden)`] : []),
         owned
           ? `  expires: ${result.expiresAt} (account-owned — rolls forward while the app is used)`
           : `  expires: ${result.expiresAt} (unclaimed previews vanish after 72h)`,
         ...(owned
           ? []
           : [
-              redactSecrets
-                ? `  claim:   [redacted] — saved privately to .openpouch/claim.json (a save token; treat like a password)`
-                : `  claim:   ${result.claimUrl}`,
+              `  claim:   [redacted] — saved outside the project; pointer .openpouch/claim.json (never copy the token into chat)`,
             ]),
-        `  wrote:   deploy.manifest.json, deploy.policy.json, deploy.evidence.json, DEPLOYMENT.md`,
+        `  state:   deploy.manifest.json, deploy.policy.json (${policy.status === "default" ? "created" : "preserved"}), deploy.evidence.json, DEPLOYMENT.md`,
       ],
     );
   } catch (e) {
@@ -893,14 +982,29 @@ export async function instantCommand(
       // A bounced empty upload is the caller's input, not a platform outage —
       // usage-grade backstop behind the local preflight above.
       const isNoFiles = (e as { status?: number }).status === 400 && /no files/i.test(e.message);
-      const base = errorResult(isNoFiles ? EXIT.USAGE : EXIT.PROVIDER, isNoFiles ? "usage" : e.category, e.message, e.fix);
+      // Older hosts can echo runtime values or terminal control sequences.
+      // Scrub before the failure text reaches either a human or an MCP client.
+      const privateValues = [...Object.values(appEnv), ...(authenticated ? [runKey] : [])]
+        .filter(Boolean).sort((a, b) => b.length - a.length);
+      const clean = (line: string) => {
+        let safe = sanitizeLogMessage(line);
+        for (const value of privateValues) {
+          const literal = sanitizeLogMessage(value);
+          if (literal) safe = safe.split(literal).join("[REDACTED]");
+        }
+        return safe;
+      };
+      const base = errorResult(isNoFiles ? EXIT.USAGE : EXIT.PROVIDER, isNoFiles ? "usage" : e.category,
+        clean(e.message), target !== undefined
+          ? ((e as { status?: number }).status === 409 && /revision/i.test(e.message) ? conflictHint : checkLink)
+          : clean(e.fix));
       // Self-repair needs the CAUSE in hand: a failed dynamic/static-build
       // deploy is removed server-side, so `logs` cannot fetch it afterwards —
       // surface the captured build/startup output right on the error
       // (OpenClaw suite run 2026-07-05, P1).
       const serverLogs = (e as { serverLogs?: string }).serverLogs;
       if (serverLogs === undefined) return base;
-      const failureLogs = serverLogs.split("\n").filter((l) => l.trim() !== "").slice(-40);
+      const failureLogs = clean(serverLogs).split("\n").filter((l) => l.trim() !== "").slice(-40);
       const baseJson = base.json as { error: Record<string, unknown> } & Record<string, unknown>;
       return {
         ...base,
@@ -910,33 +1014,4 @@ export async function instantCommand(
     }
     throw e;
   }
-}
-
-/** Preflight: does the tree contain at least one file that would actually
- *  travel in the tarball? Coarsely mirrors the exclude set (own artifacts,
- *  dotenv, VCS/tool dirs); depth-capped and stops at the first hit. */
-async function hasDeployableFile(root: string): Promise<boolean> {
-  const SKIP_DIRS = new Set([".git", ".openpouch", "node_modules"]);
-  const SKIP_FILES = new Set([MANIFEST_FILENAME, POLICY_FILENAME, "deploy.evidence.json", "DEPLOYMENT.md", ".DS_Store"]);
-  const walk = async (dir: string, depth: number): Promise<boolean> => {
-    if (depth > 8) return false;
-    let entries;
-    try {
-      entries = await readdir(dir, { withFileTypes: true });
-    } catch {
-      return false;
-    }
-    for (const entry of entries) {
-      if (entry.isDirectory()) {
-        if (SKIP_DIRS.has(entry.name)) continue;
-        if (await walk(join(dir, entry.name), depth + 1)) return true;
-      } else if (entry.isFile()) {
-        if (SKIP_FILES.has(entry.name)) continue;
-        if (entry.name === ".env" || entry.name.startsWith(".env.")) continue;
-        return true;
-      }
-    }
-    return false;
-  };
-  return walk(root, 0);
 }

@@ -1,13 +1,14 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, rename, rm, stat } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { lstat, mkdir, rename, rm } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { DynamicPlan, StaticBuildPlan } from "./detect.js";
 import type { ContainerEngine } from "./engine.js";
 import type { PortPool } from "./ports.js";
 import type { CaddyRouter } from "./router.js";
 import type { DeploymentRecord, Store } from "./store.js";
-import { makeWorldReadable } from "./tar.js";
+import { RuntimeEnv } from "./runtime-env.js";
+import { assertProjectTree, makeWorldReadable } from "./tar.js";
 
 /** Thrown when a dynamic deploy cannot be built/started; carries app logs. */
 export class DeployFailedError extends Error {
@@ -18,6 +19,13 @@ export class DeployFailedError extends Error {
     super(message);
     this.name = "DeployFailedError";
   }
+}
+
+/** Cleanup could not prove that an unaccepted process stopped. Callers must
+ * preserve rollback data and quarantine the operation, never restore under it. */
+export class UnsafeRuntimeError extends Error {
+  readonly recoveryRequired = true;
+  constructor() { super("runtime cleanup failed; operator recovery required"); }
 }
 
 /** Per-phase cap on captured stdout/stderr lines persisted to the event log. */
@@ -41,7 +49,8 @@ export interface OrchestratorDeps {
   router: CaddyRouter;
   ports: PortPool;
   /** Returns true when 127.0.0.1:<port> answers HTTP. Injected for tests. */
-  probe: (port: number) => Promise<boolean>;
+  probe: (port: number, path?: string) => Promise<boolean>;
+  legacyProbe?: (port: number) => Promise<boolean>;
   config: OrchestratorConfig;
   log?: (msg: string) => void;
   /**
@@ -67,24 +76,74 @@ export class Orchestrator {
   private readonly engine: ContainerEngine;
   private readonly router: CaddyRouter;
   private readonly ports: PortPool;
-  private readonly probe: (port: number) => Promise<boolean>;
+  private readonly probe: (port: number, path?: string) => Promise<boolean>;
+  private readonly legacyProbe: (port: number) => Promise<boolean>;
   private readonly cfg: OrchestratorConfig;
   private readonly log: (msg: string) => void;
   private readonly clock: () => number;
   private readonly onWake: () => void;
   /** In-memory last-request timestamps (idle tracking); reset on boot. */
   private readonly lastSeen = new Map<string, number>();
+  readonly runtimeEnv: RuntimeEnv;
+  private runtimeChain: Promise<unknown> = Promise.resolve();
+  private readonly running = new Map<string, DeploymentRecord>();
+  private readonly maintenance = new Set<string>();
+  private readonly generations = new Map<string, symbol>();
+
+  private markRunning(slug: string, record: DeploymentRecord): void {
+    this.running.set(slug, record);
+    this.generations.set(slug, Symbol());
+  }
+
+  private forgetRunning(slug: string): void {
+    this.running.delete(slug);
+    this.generations.delete(slug);
+  }
+  private readonly environments = new Map<string, Record<string, string>>();
+
+  private redact(slug: string, text: string): string {
+    const values = Object.values(this.environments.get(slug) ?? {}).filter(Boolean).sort((a, b) => b.length - a.length);
+    for (const value of values) text = text.split(value).join("[REDACTED]");
+    return text;
+  }
+
+  private withRuntimeLock<T>(action: () => Promise<T>): Promise<T> {
+    const next = this.runtimeChain.then(action);
+    this.runtimeChain = next.catch(() => {});
+    return next;
+  }
+
+  /** The caller holds its app/volume mutation lease before entering maintenance. */
+  setMaintenance(slugs: string[], enabled: boolean): void {
+    for (const slug of slugs) enabled ? this.maintenance.add(slug) : this.maintenance.delete(slug);
+  }
+  isMaintenance(slug: string): boolean { return this.maintenance.has(slug); }
 
   constructor(deps: OrchestratorDeps) {
     this.store = deps.store;
+    this.runtimeEnv = new RuntimeEnv(deps.store.dataDir);
     this.engine = deps.engine;
     this.router = deps.router;
     this.ports = deps.ports;
     this.probe = deps.probe;
+    this.legacyProbe = deps.legacyProbe ?? deps.probe;
     this.cfg = deps.config;
     this.log = deps.log ?? (() => {});
     this.clock = deps.clock ?? Date.now;
     this.onWake = deps.onWake ?? (() => {});
+  }
+
+  async getRuntimeEnv(record: DeploymentRecord): Promise<Record<string, string>> {
+    if (await this.runtimeEnv.exists(record.slug)) {
+      const env = await this.runtimeEnv.load(record.slug); this.environments.set(record.slug, env); return env;
+    }
+    // First upgrade of a legacy container: recover privately from Docker while
+    // it still exists. A missing container without a snapshot fails closed.
+    if (!record.containerId || !this.engine.environment) return this.runtimeEnv.load(record.slug);
+    const env = await this.engine.environment(record.containerId);
+    await this.runtimeEnv.save(record.slug, env);
+    this.environments.set(record.slug, env);
+    return env;
   }
 
   hostname(slug: string): string {
@@ -94,9 +153,13 @@ export class Orchestrator {
   /** Resolve an inbound Host header to a dynamic record, or undefined. */
   dynamicRecordForHost(host: string | undefined): DeploymentRecord | undefined {
     if (!host) return undefined;
-    const label = host.split(":")[0]!.split(".")[0]!;
+    const hostname = host.toLowerCase().replace(/:\d+$/, "");
+    const suffix = `.${this.cfg.baseDomain.toLowerCase()}`;
+    if (!hostname.endsWith(suffix)) return undefined;
+    const label = hostname.slice(0, -suffix.length);
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(label)) return undefined;
     const rec = this.store.get(label);
-    return rec?.kind === "dynamic" ? rec : undefined;
+    return rec?.kind === "dynamic" && rec.status === "live" && rec.shadowFor === undefined ? rec : undefined;
   }
 
   /**
@@ -109,12 +172,15 @@ export class Orchestrator {
    * timestamp: that is when the block became observable (the engine returns
    * install/build output in one piece), which is the honest per-line time we have.
    */
-  async deployDynamic(record: DeploymentRecord, plan: DynamicPlan, siteDir: string, env?: Record<string, string>): Promise<void> {
+  async deployDynamic(record: DeploymentRecord, plan: DynamicPlan, siteDir: string, env?: Record<string, string>, buildOnly = false): Promise<void> {
     const slug = record.slug;
-    const port = this.ports.allocate();
-    await this.store.update(slug, { hostPort: port, runtimeStatus: "building", startCmd: plan.startCmd });
+    this.environments.set(slug, env ?? {});
+    // A shadow build never starts an HTTP server. The final replacement can
+    // reuse the old port after quiescing its owner, even at full occupancy.
+    const port = buildOnly ? undefined : this.ports.allocate();
     let containerId: string | undefined;
     try {
+      await this.store.update(slug, { hostPort: port, runtimeStatus: "building", startCmd: plan.startCmd });
       const installCmd = plan.hasLockfile ? "npm ci --ignore-scripts" : "npm install --ignore-scripts --no-audit --no-fund";
       await this.store.appendEvent(slug, `building (${plan.reason}; ${installCmd})`, this.clock());
       const installStart = this.clock();
@@ -140,6 +206,9 @@ export class Orchestrator {
         await this.store.appendEvent(slug, `app build ok (took ${buildEnd - buildStart} ms)`, buildEnd);
       }
 
+      if (port === undefined) return;
+      await this.runtimeEnv.save(slug, env ?? {});
+      await this.withRuntimeLock(async () => {
       await this.enforceRunningCap(this.clock());
       const startAt = this.clock();
       const volumeDir = await this.ensureVolumeDir(record);
@@ -153,8 +222,9 @@ export class Orchestrator {
       });
       await this.store.update(slug, { containerId });
       await this.engine.start(containerId);
+      this.markRunning(slug, record);
 
-      if (!(await this.waitHealthy(port))) {
+      if (!(await this.waitHealthy(port, record.healthPath))) {
         const appLogs = await this.engine.logs(containerId).catch(() => "");
         await this.recordOutput(slug, "app", appLogs, this.clock()); // surface the crash via `openpouch logs`
         throw new DeployFailedError("app did not answer HTTP in time", appLogs);
@@ -169,13 +239,18 @@ export class Orchestrator {
       await this.recordOutput(slug, "app", await this.engine.logs(containerId).catch(() => ""), this.clock());
       await this.syncRoutes();
       this.log(`deployed dynamic ${slug} on port ${port}`);
+      });
     } catch (err) {
-      if (containerId) await this.engine.remove(containerId).catch(() => {});
-      this.ports.release(port);
+      if (containerId) {
+        try { await this.engine.remove(containerId); }
+        catch { this.markRunning(slug, { ...record, containerId, hostPort: port }); throw new UnsafeRuntimeError(); }
+      }
+      this.forgetRunning(slug);
+      if (port !== undefined) this.ports.release(port);
       await this.store.update(slug, { runtimeStatus: "failed" });
       const failed = err instanceof DeployFailedError ? err : new DeployFailedError((err as Error).message, "");
       await this.store.appendEvent(slug, `failed: ${failed.message}`, this.clock());
-      throw failed;
+      throw new DeployFailedError(this.redact(slug, failed.message), this.redact(slug, failed.logs));
     }
   }
 
@@ -188,6 +263,7 @@ export class Orchestrator {
    */
   async buildStatic(record: DeploymentRecord, plan: StaticBuildPlan, siteDir: string): Promise<void> {
     const slug = record.slug;
+    await this.store.update(slug, { runtimeStatus: "building" });
     try {
       const installCmd = plan.hasLockfile ? "npm ci --ignore-scripts" : "npm install --ignore-scripts --no-audit --no-fund";
       await this.store.appendEvent(slug, `building (${installCmd})`, this.clock());
@@ -211,24 +287,38 @@ export class Orchestrator {
       if (outDir === undefined) {
         throw new DeployFailedError(`build produced no servable output (no index.html in ${plan.outputDirs.join("/")})`, "");
       }
+      await assertProjectTree(join(siteDir, outDir));
       await this.promoteOutput(siteDir, outDir);
       await makeWorldReadable(siteDir);
       await this.store.appendEvent(slug, `app build ok — serving ${outDir}/ (build took ${buildEnd - buildStart} ms)`, this.clock());
+      await this.store.update(slug, { runtimeStatus: undefined });
       this.log(`built static ${slug} (served ${outDir}/)`);
     } catch (err) {
+      await this.store.update(slug, { runtimeStatus: "failed" });
       const failed = err instanceof DeployFailedError ? err : new DeployFailedError((err as Error).message, "");
       await this.store.appendEvent(slug, `failed: ${failed.message}`, this.clock());
-      throw failed;
+      throw new DeployFailedError(this.redact(slug, failed.message), this.redact(slug, failed.logs));
     }
   }
 
   /** First of `candidates` (under siteDir) that holds an index.html, else undefined. */
   private async findOutputDir(siteDir: string, candidates: string[]): Promise<string | undefined> {
     for (const d of candidates) {
+      const rel = relative(resolve(siteDir), resolve(siteDir, d));
+      if (!rel || isAbsolute(rel) || rel.split(/[\\/]/).includes("..")) {
+        throw new Error("build output must be a child directory of the site");
+      }
       try {
-        if ((await stat(join(siteDir, d, "index.html"))).isFile()) return d;
-      } catch {
-        // not present
+        // Checking every ancestor prevents a nested output path crossing a link.
+        let ancestor = siteDir;
+        for (const part of rel.split(/[\\/]/)) {
+          ancestor = join(ancestor, part);
+          const info = await lstat(ancestor);
+          if (info.isSymbolicLink() || !info.isDirectory()) throw new Error("unsafe build output directory");
+        }
+        if ((await lstat(join(siteDir, d, "index.html"))).isFile()) return d;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
       }
     }
     return undefined;
@@ -243,23 +333,35 @@ export class Orchestrator {
   }
 
   /** Ensure a dynamic deployment's container is running; wakes it if idle-stopped. Returns its host port. */
-  async ensureRunning(record: DeploymentRecord, now: number): Promise<number> {
-    const slug = record.slug;
-    if (record.hostPort === undefined) throw new Error("dynamic deployment has no port");
-    this.lastSeen.set(slug, now);
-    if (record.runtimeStatus === "running") return record.hostPort;
-    if (record.runtimeStatus !== "stopped" || !record.containerId) {
-      throw new Error(`deployment not runnable (status ${record.runtimeStatus ?? "none"})`);
-    }
-    // Scale-to-zero wake.
-    await this.enforceRunningCap(now, slug);
-    await this.engine.start(record.containerId);
-    if (!(await this.waitHealthy(record.hostPort))) throw new Error("app failed to wake");
-    await this.store.update(slug, { runtimeStatus: "running" });
-    await this.store.appendEvent(slug, "woken from idle", now);
-    this.onWake();
-    this.log(`woke dynamic ${slug}`);
-    return record.hostPort;
+  async ensureRunning(record: DeploymentRecord, now: number, reason: "traffic" | "resume" | "validate-data" = "traffic"): Promise<number> {
+    const internal = reason !== "traffic";
+    if (this.maintenance.has(record.slug) && !internal) throw new Error("app is in maintenance; retry shortly");
+    this.lastSeen.set(record.slug, now);
+    if (record.runtimeStatus === "running" && record.hostPort !== undefined) return record.hostPort;
+    return this.withRuntimeLock(async () => {
+      if (this.maintenance.has(record.slug) && !internal) throw new Error("app is in maintenance; retry shortly");
+      // A concurrent request may already have completed the wake.
+      const current = this.store.get(record.slug);
+      if (!current || current.status !== "live") throw new Error("deployment is unavailable");
+      if (current.runtimeStatus === "running" && current.hostPort !== undefined) return current.hostPort;
+      if (current.runtimeStatus !== "stopped" || !current.containerId || current.hostPort === undefined) throw new Error("deployment is not runnable");
+      await this.enforceRunningCap(now, current.slug);
+      try {
+        await this.engine.start(current.containerId);
+        this.markRunning(current.slug, current);
+        if (!(await this.waitHealthy(current.hostPort, current.healthPath,
+          reason !== "validate-data" && current.readiness === "legacy-http"))) throw new Error("app failed to wake");
+        await this.store.update(current.slug, { runtimeStatus: "running" });
+      } catch (error) {
+        await this.engine.stop(current.containerId);
+        this.forgetRunning(current.slug);
+        throw error;
+      }
+      await this.store.appendEvent(current.slug, "woken from idle", now);
+      this.onWake();
+      this.log(`woke dynamic ${current.slug}`);
+      return current.hostPort;
+    });
   }
 
   /**
@@ -270,53 +372,96 @@ export class Orchestrator {
    */
   async startFreshContainer(
     slug: string,
-    opts: { startCmd: string; env?: Record<string, string>; volumeRecord: DeploymentRecord },
+    opts: { startCmd: string; env?: Record<string, string>; volumeRecord: DeploymentRecord; restoringPrevious?: boolean },
   ): Promise<{ containerId: string; hostPort: number; readyMs: number }> {
+    return this.withRuntimeLock(async () => {
+    await this.enforceRunningCap(this.clock(), slug);
     const port = this.ports.allocate();
     let containerId: string | undefined;
     const startAt = this.clock();
     try {
+      const env = opts.env ?? await this.runtimeEnv.load(slug);
+      await this.runtimeEnv.save(slug, env);
+      this.environments.set(slug, env);
       const volumeDir = await this.ensureVolumeDir(opts.volumeRecord);
       containerId = await this.engine.create({
         slug,
         siteDir: this.store.siteDir(slug),
         startCmd: opts.startCmd,
         hostPort: port,
-        ...(opts.env ? { env: opts.env } : {}),
+        env,
         ...(volumeDir
           ? { volumeDir, volumeKey: `${opts.volumeRecord.accountId}/${opts.volumeRecord.volumeProject}` }
           : {}),
       });
       await this.engine.start(containerId);
-      if (!(await this.waitHealthy(port))) {
+      this.markRunning(slug, { ...opts.volumeRecord, containerId, hostPort: port });
+      if (!(await this.waitHealthy(port, opts.volumeRecord.healthPath,
+          opts.restoringPrevious === true && opts.volumeRecord.readiness === "legacy-http"))) {
         const logs = await this.engine.logs(containerId).catch(() => "");
         throw new DeployFailedError("app did not answer HTTP in time", logs);
       }
       this.lastSeen.set(slug, this.clock());
       return { containerId, hostPort: port, readyMs: this.clock() - startAt };
     } catch (err) {
-      if (containerId) await this.engine.remove(containerId).catch(() => {});
+      if (containerId) {
+        try { await this.engine.remove(containerId); }
+        catch { this.markRunning(slug, { ...opts.volumeRecord, containerId, hostPort: port }); throw new UnsafeRuntimeError(); }
+      }
+      this.forgetRunning(slug);
       this.ports.release(port);
-      throw err instanceof DeployFailedError ? err : new DeployFailedError((err as Error).message, "");
+      const failed = err instanceof DeployFailedError ? err : new DeployFailedError((err as Error).message, "");
+      throw new DeployFailedError(this.redact(slug, failed.message), this.redact(slug, failed.logs));
     }
+    });
   }
 
   /** L12: tear down one record's container/port (no route sync — callers batch it). */
   async releaseContainer(record: DeploymentRecord): Promise<void> {
-    if (record.containerId) await this.engine.remove(record.containerId).catch(() => {});
-    if (record.hostPort !== undefined) this.ports.release(record.hostPort);
-    this.lastSeen.delete(record.slug);
+    await this.withRuntimeLock(async () => {
+      await this.engine.cancelBuild?.(record.slug);
+      if (record.containerId) await this.engine.remove(record.containerId);
+      if (this.running.get(record.slug)?.containerId === record.containerId) this.forgetRunning(record.slug);
+      if (record.hostPort !== undefined && ![...this.running.values()].some((entry) => entry.hostPort === record.hostPort)) this.ports.release(record.hostPort);
+      this.lastSeen.delete(record.slug);
+    });
   }
 
-  /** Stop containers with no request within idleMs. Returns the stopped slugs. */
+  /** The wrapper can reuse both the slug-based ID and the same port after a
+   * restart. Tie a connection to one in-memory generation of that runtime. */
+  trackUpgrade(slug: string, containerId: string, port: number): (now: number) => void {
+    const generation = this.generations.get(slug);
+    return (now) => {
+      if (generation !== undefined && generation === this.generations.get(slug)) {
+        this.noteUpgradeActivity(slug, containerId, port, now);
+      }
+    };
+  }
+
+  /** Refresh idle/LRU state on inbound bytes. Registry writes are coalesced. */
+  noteUpgradeActivity(slug: string, containerId: string, port: number, now: number): void {
+    const current = this.store.get(slug);
+    if (!current || current.status !== "live" || current.kind !== "dynamic" || this.maintenance.has(slug)
+      || current.runtimeStatus !== "running" || current.containerId !== containerId || current.hostPort !== port) return;
+    if (now <= (this.lastSeen.get(slug) ?? -Infinity)) return;
+    this.lastSeen.set(slug, now);
+    const previous = Date.parse(current.lastRequestAt ?? "");
+    if (!Number.isFinite(previous) || now - previous >= 60_000) {
+      void this.store.touchActivity(slug, now).catch(() => this.log("upgraded connection activity could not be saved"));
+    }
+  }
+
+  /** Stop containers without HTTP requests or inbound upgraded bytes within idleMs. */
   async idleSweep(now: number): Promise<string[]> {
+    return this.withRuntimeLock(async () => {
     const stopped: string[] = [];
     for (const rec of this.store.list()) {
       if (rec.kind !== "dynamic" || rec.runtimeStatus !== "running" || !rec.containerId) continue;
       const last = this.lastSeen.get(rec.slug) ?? Date.parse(rec.createdAt);
-      if (rec.alwaysOn === true) continue; // paid always-on: never idle-stopped (staged 0.3.0)
+      if (rec.alwaysOn === true || this.maintenance.has(rec.slug)) continue; // paid always-on: never idle-stopped (staged 0.3.0)
       if (now - last > this.cfg.idleMs) {
         await this.engine.stop(rec.containerId);
+        this.forgetRunning(rec.slug);
         await this.store.update(rec.slug, { runtimeStatus: "stopped" });
         await this.store.appendEvent(rec.slug, "stopped (idle)", now);
         stopped.push(rec.slug);
@@ -324,6 +469,7 @@ export class Orchestrator {
     }
     if (stopped.length > 0) this.log(`idle-stopped ${stopped.length} container(s)`);
     return stopped;
+    });
   }
 
   /** Tear down containers/ports/routes for removed (expired/deleted/taken-down) records. */
@@ -331,9 +477,9 @@ export class Orchestrator {
     let changed = false;
     for (const rec of records) {
       if (rec.kind !== "dynamic") continue;
-      if (rec.containerId) await this.engine.remove(rec.containerId).catch(() => {});
-      if (rec.hostPort !== undefined) this.ports.release(rec.hostPort);
-      this.lastSeen.delete(rec.slug);
+      await this.releaseContainer(rec);
+      await this.discardRuntime(rec.slug);
+      this.maintenance.delete(rec.slug);
       changed = true;
     }
     if (changed) {
@@ -351,21 +497,45 @@ export class Orchestrator {
   /** L13: stop a running dynamic container so its /data volume can be written
    *  consistently (SQLite etc.) — the caller restarts via ensureRunning. */
   async stopContainer(record: DeploymentRecord, now: number): Promise<void> {
-    if (record.kind !== "dynamic" || !record.containerId || record.runtimeStatus !== "running") return;
-    await this.engine.stop(record.containerId);
-    await this.store.update(record.slug, { runtimeStatus: "stopped" });
-    await this.store.appendEvent(record.slug, "stopped (data write)", now);
+    await this.withRuntimeLock(async () => {
+      if (record.kind !== "dynamic" || !record.containerId || record.runtimeStatus !== "running") return;
+      await this.engine.stop(record.containerId);
+      this.forgetRunning(record.slug);
+      await this.store.update(record.slug, { runtimeStatus: "stopped" });
+      await this.store.appendEvent(record.slug, "stopped (maintenance)", now);
+    });
   }
 
   async ensureVolumeDir(record: DeploymentRecord): Promise<string | undefined> {
     if (!record.volumeProject || !record.accountId) return undefined;
-    const dir = join(this.store.dataDir, "volumes", record.accountId, record.volumeProject);
-    await mkdir(dir, { recursive: true });
+    if (!/^[a-z0-9_]{1,64}$/.test(record.accountId) || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(record.volumeProject)) throw new Error("invalid volume identity");
+    let dir = this.store.dataDir;
+    for (const part of ["volumes", record.accountId, record.volumeProject]) {
+      dir = join(dir, part);
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      const info = await lstat(dir);
+      if (!info.isDirectory() || info.isSymbolicLink()) throw new Error("unsafe volume directory");
+    }
     return dir;
+  }
+
+  async discardRuntime(slug: string): Promise<void> {
+    await this.runtimeEnv.remove(slug);
+    this.environments.delete(slug);
+    this.maintenance.delete(slug);
   }
 
   /** Boot reconciliation: rebuild port reservations, container existence, and routes. */
   async reconcile(now: number): Promise<void> {
+    this.running.clear();
+    this.generations.clear();
+    // Uncommitted filesystem transactions already block server construction.
+    // Remaining shadows are safe orphans from completed/abandoned builds.
+    for (const shadow of this.store.list().filter((record) => record.shadowFor !== undefined)) {
+      await this.releaseContainer(shadow);
+      await this.store.remove(shadow.id, { force: true });
+      await this.discardRuntime(shadow.slug);
+    }
     for (const rec of this.store.list()) {
       if (rec.kind !== "dynamic") continue;
       if (rec.hostPort !== undefined) this.ports.reserve(rec.hostPort);
@@ -374,7 +544,9 @@ export class Orchestrator {
         continue;
       }
       const state = await this.engine.state(rec.containerId);
+      if (state !== "missing" && this.engine.environment) await this.getRuntimeEnv(rec);
       if (state === "running") {
+        this.markRunning(rec.slug, rec);
         await this.store.update(rec.slug, { runtimeStatus: "running" });
         this.lastSeen.set(rec.slug, now);
       } else if (state === "stopped") {
@@ -384,7 +556,9 @@ export class Orchestrator {
         if (rec.startCmd && rec.hostPort !== undefined) {
           try {
             const volumeDir = await this.ensureVolumeDir(rec);
-            const id = await this.engine.create({ slug: rec.slug, siteDir: this.store.siteDir(rec.slug), startCmd: rec.startCmd, hostPort: rec.hostPort, ...(volumeDir ? { volumeDir } : {}) });
+            const env = await this.runtimeEnv.load(rec.slug);
+            const id = await this.engine.create({ slug: rec.slug, siteDir: this.store.siteDir(rec.slug), startCmd: rec.startCmd, hostPort: rec.hostPort, env,
+              ...(volumeDir ? { volumeDir, volumeKey: `${rec.accountId}/${rec.volumeProject}` } : {}) });
             await this.store.update(rec.slug, { containerId: id, runtimeStatus: "stopped" });
             await this.store.appendEvent(rec.slug, "container recreated after restart (idle)", now);
           } catch (e) {
@@ -420,7 +594,7 @@ export class Orchestrator {
     // Split on lone \r too: build tools (vite, npm) redraw progress lines with
     // bare carriage returns; leaving them inside a line puts C0 control chars
     // into `logs --json` messages (Codex OP-005, 2026-07-13).
-    const lines = raw.split(/\r\n|[\r\n]/).map((l) => l.replace(/\s+$/, "")).filter((l) => l.length > 0);
+    const lines = this.redact(slug, raw).split(/\r\n|[\r\n]/).map((l) => l.replace(/\s+$/, "")).filter((l) => l.length > 0);
     if (lines.length === 0) return;
     const tail = lines.slice(-MAX_CAPTURED_LINES);
     const messages: string[] = [];
@@ -434,10 +608,12 @@ export class Orchestrator {
     await this.store.appendEvents(slug, messages, now);
   }
 
-  private async waitHealthy(port: number): Promise<boolean> {
+  private async waitHealthy(port: number, healthPath?: string, unchangedLegacy = false): Promise<boolean> {
     const end = Date.now() + this.cfg.healthTimeoutMs;
     for (;;) {
-      if (await this.probe(port)) return true;
+      if (unchangedLegacy && healthPath === undefined) {
+        if (await this.legacyProbe(port)) return true;
+      } else if (await this.probe(port, "/") && (!healthPath || healthPath === "/" || await this.probe(port, healthPath))) return true;
       if (Date.now() >= end) return false;
       await sleep(500);
     }
@@ -454,16 +630,16 @@ export class Orchestrator {
 
   /** Stop least-recently-seen running containers until there is room for one more. */
   private async enforceRunningCap(now: number, exceptSlug?: string): Promise<void> {
-    const running = this.store
-      .list()
-      .filter((r) => r.kind === "dynamic" && r.runtimeStatus === "running" && r.containerId && r.slug !== exceptSlug);
+    const running = [...this.running.values()].filter((r) => r.slug !== exceptSlug);
     if (running.length < this.cfg.maxRunningDynamic) return;
-    running.sort((a, b) => (this.lastSeen.get(a.slug) ?? Date.parse(a.createdAt)) - (this.lastSeen.get(b.slug) ?? Date.parse(b.createdAt)));
+    const candidates = running.filter((r) => !r.alwaysOn && !this.maintenance.has(r.slug) && !r.shadowFor);
+    candidates.sort((a, b) => (this.lastSeen.get(a.slug) ?? Date.parse(a.createdAt)) - (this.lastSeen.get(b.slug) ?? Date.parse(b.createdAt)));
     const toStop = running.length - this.cfg.maxRunningDynamic + 1;
-    for (let i = 0; i < toStop; i++) {
-      const victim = running[i];
-      if (!victim?.containerId) continue;
+    if (candidates.length < toStop) throw new Error("running capacity reserved by always-on or maintained apps; retry later");
+    for (const victim of candidates.slice(0, toStop)) {
+      if (!victim.containerId) throw new Error("running container identity unavailable");
       await this.engine.stop(victim.containerId);
+      this.forgetRunning(victim.slug);
       await this.store.update(victim.slug, { runtimeStatus: "stopped" });
       await this.store.appendEvent(victim.slug, "stopped (capacity — LRU eviction)", now);
     }

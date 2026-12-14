@@ -6,7 +6,16 @@ The **openpouch MCP server** — the same governed deploy capabilities as the `o
 
 ## What it gives an agent
 
-Twelve tools wrapping the same command functions as the CLI (identical behavior, no drift): `openpouch_init`, `openpouch_inspect`, `openpouch_plan`, `openpouch_deploy_preview`, `openpouch_deploy_production`, `openpouch_verify`, `openpouch_logs`, `openpouch_rollback`, `openpouch_list_approvals`, `openpouch_whoami`, `openpouch_list` (list your account's instant-lane apps), `openpouch_delete` (delete one of your own apps to free a quota slot).
+This source has 19 tools. Check `tools/list` on the installed version. The 0.4.0 package predates exact-link updates and availability.
+
+- Before a new preview, call `openpouch_availability` with no arguments. Only open suggests capacity. It makes no reservation. Existing links use their own check.
+- `openpouch_init` leaves project instructions alone unless `agents: true` was requested with permission.
+
+- Review a client demo with `openpouch_list` and match the full URL. On a record with `supportsExactUpdate: true`, use `openpouch_update` with the exact `slug`, `app` and reviewed local project. An unnamed link needs an unused name. Back up app files first. Sessions can disconnect. The listed `revision` must match the latest local preview revision. With no recorded revision, review the current source with its owner first and provide `ifRevision` on `openpouch_update`. On a mismatch stop and reconcile the code. Never change only the ID to retry.
+- Use `openpouch_deploy` for a new preview or a name-based deployment that can create a fresh address. Never fall back to this tool when an exact update fails. Check `openpouch_verify` and the actual content before sharing.
+- The other tools cover setup, inspection, planning, provider deployments, logs, rollback, approval status, account status, checkout links, deletion and data transfer. The CLI handles account creation and verification. Payment stays with the human.
+
+The private save link for an anonymous deployment stays in protected storage outside the project. Keep credentials, client data and private links out of tool arguments.
 
 **There is deliberately no `approve` tool.** Approving a production deploy is human-only (interactive terminal) — an agent can never approve its own deploys, in any harness. If a tool returns `approval-required` with a request id, ask your human to run `openpouch approve <id>` in their own terminal.
 

@@ -1,10 +1,12 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createRenderAdapter } from "@openpouch/adapter-render";
 import { createRunAdapter } from "@openpouch/adapter-run";
 import { createVercelAdapter } from "@openpouch/adapter-vercel";
 import {
+  readProjectFile,
+  writeProjectFile,
   MANIFEST_FILENAME,
   POLICY_FILENAME,
   defaultPolicy,
@@ -39,7 +41,7 @@ export interface CliContext {
   cwd: string;
   env: Record<string, string | undefined>;
   /** Test seam: replaces the real provider adapters. The key never leaves this boundary. */
-  createAdapter?: (provider: ProviderId, apiKey: string) => ProviderAdapter;
+  createAdapter?: (provider: ProviderId, apiKey: string, environment?: EnvironmentName) => ProviderAdapter;
   /**
    * Human-interaction seam. Default: real TTY + readline. Agents running in
    * non-TTY harnesses cannot pass this — that is the point of the local gate.
@@ -100,6 +102,11 @@ export const EXIT = {
   VERIFY_FAILED: 8,
 } as const;
 
+/** Opaque code revision. Older servers provide no stale-write protection. */
+export function validRevision(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{32}$/.test(value);
+}
+
 /** Both adapter error classes (Render/Vercel/run) share this agent-readable shape.
  *  `status` is the HTTP status when the server responded (run adapter sets it) —
  *  optional, so callers can special-case e.g. a 409 conflict. */
@@ -146,17 +153,15 @@ export type ManifestLoad =
   | { status: "ok"; manifest: Manifest };
 
 export async function loadManifest(cwd: string): Promise<ManifestLoad> {
-  let raw: string;
-  try {
-    raw = await readFile(join(cwd, MANIFEST_FILENAME), "utf8");
-  } catch {
-    return { status: "missing" };
-  }
+  let raw: string | undefined;
+  try { raw = await readProjectFile(join(cwd, MANIFEST_FILENAME)); }
+  catch { return { status: "invalid", errors: [`${MANIFEST_FILENAME}: unreadable or unsafe file`] }; }
+  if (raw === undefined) return { status: "missing" };
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch (e) {
-    return { status: "invalid", errors: [`${MANIFEST_FILENAME}: not valid JSON (${(e as Error).message})`] };
+    return { status: "invalid", errors: [`${MANIFEST_FILENAME}: not valid JSON`] };
   }
   const result = parseManifest(parsed);
   return result.ok ? { status: "ok", manifest: result.value } : { status: "invalid", errors: result.errors };
@@ -198,7 +203,7 @@ export async function targetEnvironment(
 }
 
 export async function writeJsonFile(path: string, value: unknown): Promise<void> {
-  await writeFile(path, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+  await writeProjectFile(path, `${JSON.stringify(value, null, 2)}\n`);
 }
 
 export type PolicyLoad =
@@ -208,16 +213,14 @@ export type PolicyLoad =
 
 /** Missing policy file → safe defaults (previews autonomous, production gated). */
 export async function loadPolicy(cwd: string): Promise<PolicyLoad> {
-  let raw: string;
-  try {
-    raw = await readFile(join(cwd, POLICY_FILENAME), "utf8");
-  } catch {
-    return { status: "default", policy: defaultPolicy(), usedDefault: true };
-  }
+  let raw: string | undefined;
+  try { raw = await readProjectFile(join(cwd, POLICY_FILENAME)); }
+  catch { return { status: "invalid", errors: [`${POLICY_FILENAME}: unreadable or unsafe file`] }; }
+  if (raw === undefined) return { status: "default", policy: defaultPolicy(), usedDefault: true };
   try {
     return { status: "ok", policy: policySchema.parse(JSON.parse(raw)), usedDefault: false };
   } catch (e) {
-    return { status: "invalid", errors: [`${POLICY_FILENAME}: ${(e as Error).message}`] };
+    return { status: "invalid", errors: [`${POLICY_FILENAME}: invalid JSON or policy`] };
   }
 }
 
@@ -329,8 +332,8 @@ export function missingKeyError(provider: ProviderId): CommandResult {
  * Adapter selection by the environment's provider (design rule D13/D2):
  * the manifest decides, not the code. ctx.createAdapter is the test seam.
  */
-export function makeAdapter(ctx: CliContext, provider: ProviderId, apiKey: string): ProviderAdapter {
-  if (ctx.createAdapter !== undefined) return ctx.createAdapter(provider, apiKey);
+export function makeAdapter(ctx: CliContext, provider: ProviderId, apiKey: string, environment?: EnvironmentName): ProviderAdapter {
+  if (ctx.createAdapter !== undefined) return ctx.createAdapter(provider, apiKey, environment);
   if (provider === "openpouch-run") {
     // A real key lifts the call into the account tier; the sentinel stays anonymous.
     return createRunAdapter({
@@ -340,7 +343,18 @@ export function makeAdapter(ctx: CliContext, provider: ProviderId, apiKey: strin
   }
   if (provider === "vercel") {
     const teamId = ctx.env["VERCEL_TEAM_ID"]?.trim();
-    return createVercelAdapter({ apiKey, ...(teamId ? { teamId } : {}) });
+    return createVercelAdapter({ apiKey, ...(teamId ? { teamId } : {}), ...(environment ? { environment } : {}) });
   }
   return createRenderAdapter({ apiKey });
+}
+
+/** Service-scoped providers cannot isolate two labels pointing at one service. */
+export function targetIsolationError(manifest: Manifest, environment: EnvironmentName): CommandResult | undefined {
+  const target = manifest.environments[environment], production = manifest.environments.production;
+  if (environment !== "production" && target?.serviceId && target.provider !== "vercel" &&
+    production?.provider === target.provider && production.serviceId === target.serviceId) {
+    return errorResult(EXIT.POLICY, "policy-denied", "non-production target resolves to the production service",
+      "Map a separate service for preview/staging; changing the environment label cannot isolate a service-scoped deployment.");
+  }
+  return undefined;
 }

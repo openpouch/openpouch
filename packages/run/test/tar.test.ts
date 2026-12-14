@@ -16,6 +16,20 @@ function tarballOf(dir: string): Promise<Buffer> {
 }
 
 describe("tar extraction", () => {
+  it("applies the metadata check to app uploads while allowing private data restores", async () => {
+    const src = await mkdtemp(join(tmpdir(), "tar-src-"));
+    await mkdir(join(src, ".openpouch"));
+    await writeFile(join(src, ".openpouch", "note"), "fixture");
+    const buffer = await tarballOf(src);
+    const target = await mkdtemp(join(tmpdir(), "tar-out-"));
+    await expect(extractTarball(buffer, target)).rejects.toThrow("private project metadata");
+    const volume = await mkdtemp(join(tmpdir(), "tar-volume-"));
+    await extractTarball(buffer, volume, { privateFiles: true });
+    const data = join(volume, ".openpouch", "note");
+    expect(await readFile(data, "utf8")).toBe("fixture");
+    expect((await stat(data)).mode & 0o077).toBe(0);
+  });
+
   it("extracts a well-formed tarball and counts files", async () => {
     const src = await mkdtemp(join(tmpdir(), "tar-src-"));
     await writeFile(join(src, "index.html"), "<h1>hi</h1>");

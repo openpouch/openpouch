@@ -1,8 +1,8 @@
 {
   "name": "@openpouch/mcp",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "mcpName": "io.github.openpouch/openpouch",
-  "description": "openpouch \ud83e\udd98 MCP server \u2014 agent-native deploy tools for any MCP-capable harness (Claude Code, Codex, Cursor, Windsurf, \u2026). stdio, open standard. No approve tool \u2014 production approval stays human-only.",
+  "description": "MCP server for public web previews. Check hosting capacity, deploy static sites and Node.js apps, verify health and revise an owned OpenPouch URL.",
   "license": "Apache-2.0",
   "type": "module",
   "bin": {
@@ -18,6 +18,9 @@
     "node": ">=20"
   },
   "keywords": [
+    "preview",
+    "hosting",
+    "nodejs",
     "mcp",
     "model-context-protocol",
     "mcp-server",

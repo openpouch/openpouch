@@ -1,0 +1,226 @@
+// Verify actual dist and standalone release entrypoints from an empty directory.
+import { spawn, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+const home = mkdtempSync(join(tmpdir(), "openpouch-artifact-smoke-"));
+const env = { PATH: process.env.PATH, HOME: home, TMPDIR: tmpdir() };
+const entry = (p) => fileURLToPath(new URL("../" + p, import.meta.url));
+const results = [];
+function verifyMetadataRules() {
+  const read = path => readFileSync(entry(path), "utf8").replace(/\r\n/g, "\n");
+  const cli = read("packages/cli/src/commands/instant.ts");
+  const daemon = read("packages/run/src/tar.ts");
+  const names = (source, set) => {
+    const body = source.split("const " + set + " = new Set([")[1]?.split("]);")[0];
+    if (!body) throw new Error("Missing file selection rules");
+    return JSON.parse("[" + body.trimEnd().replace(/,$/, "") + "]").sort();
+  };
+  const omit = names(cli,"LOCAL_ONLY"), reject = names(daemon,"PRIVATE_PROJECT_NAMES");
+  const clientOnly = new Set([".ds_store",".github",".gitignore",".turbo","node_modules"]);
+  const policy = source => source.match(/function localContext\([\s\S]*?\n\}/)?.[0];
+  const docs = read("docs/INSTANT-LANE.md").split("omit the following exact basenames.")[1]
+    ?.split("```text\n")[1]?.split("\n```")[0]?.split("\n")?.sort();
+  if (!policy(cli) || policy(cli) !== policy(daemon) ||
+      JSON.stringify(omit) !== JSON.stringify(docs) ||
+      JSON.stringify(omit.filter(name => !clientOnly.has(name))) !== JSON.stringify(reject)) {
+    throw new Error("Project metadata rules differ across the CLI, host or reference");
+  }
+}
+function verifyDiscovery() {
+  const read = p => readFileSync(entry(p), "utf8");
+  const metadata = p => JSON.parse(read(p));
+  const server = metadata("server.json");
+  const cli = metadata("release/openpouch/package.json");
+  const mcpPackage = metadata("release/openpouch-mcp/package.json");
+  const channel = server.packages?.[0];
+  const id = "io.github.openpouch/openpouch";
+  if (server.name !== id || mcpPackage.mcpName !== id ||
+      channel?.identifier !== mcpPackage.name || mcpPackage.name !== "@openpouch/mcp" ||
+      channel.registryType !== "npm" || channel.transport?.type !== "stdio" ||
+      ![channel.version, cli.version, mcpPackage.version].every(v => v === server.version) ||
+      server.repository?.url !== "https://github.com/openpouch/openpouch" ||
+      server.websiteUrl !== "https://openpouch.dev" ||
+      !/^OpenPouch\b/.test(server.title) || server.title.length > 100 ||
+      !/public preview/i.test(server.description) || !/Node\.js/.test(server.description) ||
+      server.description.length > 100) {
+    throw new Error("Missing or inconsistent server discovery metadata");
+  }
+  const texts = [server.description, cli.description, mcpPackage.description];
+  for (const dir of ["claude-code", "claude-code-plugin", "kimi-plugin", "openclaw"]) {
+    const guide = read("integrations/" + dir + "/README.md");
+    if (!guide.includes("0.4.0") || !guide.includes("openpouch_availability") ||
+        !guide.includes("openpouch_update") || !guide.includes("--update-only")) {
+      throw new Error("Unversioned installation or revision guidance for " + dir);
+    }
+    texts.push(guide);
+  }
+  for (const [dir, path] of [["claude-code-plugin", ".claude-plugin"], ["kimi-plugin", ".kimi-plugin"]]) {
+    const plugin = metadata("integrations/" + dir + "/" + path + "/plugin.json");
+    const launch = (dir === "kimi-plugin" ? plugin : metadata("integrations/" + dir + "/.mcp.json")).mcpServers.openpouch;
+    const archive = "https://github.com/openpouch/openpouch/releases/download/v" + server.version + "/openpouch-mcp-" + server.version + ".tgz";
+    if (launch.command !== "npx" || launch.args?.join(" ") !== "--yes --package=" + archive + " openpouch-mcp" ||
+        !/public preview/i.test(plugin.description)) throw new Error("Check plugin package and description for " + dir);
+    texts.push(plugin.description, plugin.interface?.shortDescription ?? "");
+  }
+  if (texts.some(t => /deploy any (?:app|folder)|no account needed|every deploy returns|npx openpouch deploy --json|\/plugin install openpouch@/i.test(t))) {
+    throw new Error("Unsafe or unverified deployment and plugin claims");
+  }
+}
+function verifySkillCopies() {
+  const skill = (p) => readFileSync(entry(p), "utf8").replace(/\r\n/g, "\n");
+  const main = skill("skills/openpouch-deploy/SKILL.md");
+  if (!main.startsWith("---\nname: openpouch-deploy\ndescription: ") ||
+      !skill("skills/openpouch-deploy/agents/openai.yaml").includes("$openpouch-deploy")) {
+    throw new Error("Missing portable skill metadata");
+  }
+  for (const [file, name] of [
+    ["integrations/claude-code-plugin/skills/deploy", "deploy"],
+    ["integrations/claude-code/skills/openpouch-deploy", "openpouch-deploy"],
+    ["integrations/kimi-plugin/skills/deploy", "deploy"],
+    ["integrations/openclaw/openpouch-deploy", "openpouch-deploy"],
+  ]) {
+    if (skill(file + "/SKILL.md") !== main.replace("name: openpouch-deploy", "name: " + name)) {
+      throw new Error("Skill differs from canonical source at " + file);
+    }
+  }
+}
+function cli(path) {
+  const r = spawnSync(process.execPath, [entry(path), "inspect", "--json"], {
+    cwd: home,
+    env,
+    encoding: "utf8",
+    timeout: 15000,
+  });
+  let value;
+  try {
+    value = JSON.parse(r.stdout);
+  } catch {}
+  if (r.status !== 3 || value?.error?.category !== "env")
+    throw new Error(`CLI artifact failed: ${path}`);
+  results.push({ artifact: path, passed: true, exit: 3, category: "env" });
+}
+function mcp(path) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [entry(path)], {
+      cwd: home,
+      env,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let buf = "",
+      settled = false;
+    const timer = setTimeout(
+      () => finish(new Error(`MCP artifact timeout: ${path}`)),
+      15000,
+    );
+    function finish(error) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.stdin.end();
+      child.kill();
+      if (error) reject(error);
+      else {
+        results.push({
+          artifact: path,
+          passed: true,
+          tools: 19,
+          approve: false,
+        });
+        resolve();
+      }
+    }
+    child.on("error", finish);
+    child.on("close", () => {
+      if (!settled) finish(new Error(`MCP artifact exited early: ${path}`));
+    });
+    child.stdin.on("error", () => {});
+    child.stdout.on("data", (chunk) => {
+      buf += chunk;
+      let at;
+      while ((at = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, at);
+        buf = buf.slice(at + 1);
+        if (!line.trim()) continue;
+        let msg;
+        try {
+          msg = JSON.parse(line);
+        } catch {
+          finish(new Error(`MCP non-JSON output: ${path}`));
+          return;
+        }
+        if (msg.id === 1) {
+          if (!msg.result?.protocolVersion) {
+            finish(new Error("MCP initialize failed"));
+            return;
+          }
+          child.stdin.write(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              method: "notifications/initialized",
+            }) + "\n",
+          );
+          child.stdin.write(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 2,
+              method: "tools/list",
+              params: {},
+            }) + "\n",
+          );
+        }
+        if (msg.id === 2) {
+          const tools = msg.result?.tools ?? [];
+          const names = tools.map((t) => t.name);
+          const availability = tools.find(t => t.name === "openpouch_availability");
+          const update = tools.find((t) => t.name === "openpouch_update");
+          const deploy = tools.find((t) => t.name === "openpouch_deploy");
+          finish(
+            names.length !== 19 ||
+              new Set(names).size !== 19 ||
+              availability?.annotations?.readOnlyHint !== true ||
+              availability.inputSchema?.additionalProperties !== false ||
+              Object.keys(availability.inputSchema.properties ?? {}).length !== 0 ||
+              !update?.inputSchema?.required?.includes("slug") ||
+              !update.inputSchema.required.includes("app") ||
+              update.inputSchema.additionalProperties !== false ||
+              deploy?.inputSchema?.additionalProperties !== false ||
+              !deploy.inputSchema.properties.app ||
+              "slug" in deploy.inputSchema.properties ||
+              names.some((n) => /approve|^openpouch_pay$/i.test(n))
+              ? new Error("MCP tool contract mismatch")
+              : undefined,
+          );
+        }
+      }
+    });
+    child.stdin.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-03-26",
+          capabilities: {},
+          clientInfo: { name: "isolated-smoke", version: "1" },
+        },
+      }) + "\n",
+    );
+  });
+}
+try {
+  verifyMetadataRules();
+  verifyDiscovery();
+  verifySkillCopies();
+  cli("packages/cli/bin/openpouch.js");
+  cli("release/openpouch/openpouch.js");
+  await mcp("packages/mcp/bin/openpouch-mcp.js");
+  await mcp("release/openpouch-mcp/openpouch-mcp.js");
+  console.log(JSON.stringify({ passed: true, results }, null, 2));
+} catch (e) {
+  console.error(e.message);
+  process.exitCode = 1;
+} finally {
+  rmSync(home, { recursive: true, force: true });
+}

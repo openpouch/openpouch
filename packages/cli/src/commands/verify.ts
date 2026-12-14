@@ -1,4 +1,4 @@
-import { readEvidence, writeEvidence, type EnvironmentName, type Healthcheck } from "@openpouch/core";
+import { healthcheckSchema, readEvidence, writeEvidence, type EnvironmentName, type Healthcheck } from "@openpouch/core";
 import { runSmokeChecks } from "../deploy-engine.js";
 import { EXIT, errorResult, loadManifest, summarized, type CliContext, type CommandResult } from "../shared.js";
 import { verifySummary } from "../summary.js";
@@ -14,6 +14,7 @@ import { verifySummary } from "../summary.js";
  * (OpenClaw 2026-07-04), so proving one never silently skips the other.
  */
 export async function verifyCommand(ctx: CliContext, environment: EnvironmentName, healthPathOverride?: string): Promise<CommandResult> {
+  if (healthPathOverride !== undefined && !healthcheckSchema.safeParse({ path: healthPathOverride }).success) return errorResult(EXIT.USAGE, "usage", "invalid health path", "Use an origin-relative path beginning with one slash, without spaces, fragments, or backslashes.");
   const loaded = await loadManifest(ctx.cwd);
   if (loaded.status === "missing") {
     return errorResult(EXIT.MANIFEST, "env", "no deploy.manifest.json", "Run `openpouch init` first.", "openpouch init");

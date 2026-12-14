@@ -23,7 +23,7 @@ export const deploymentRecordSchema = z
     id: z.string().min(1),
     environment: environmentNameSchema,
     provider: providerIdSchema,
-    status: z.enum(["live", "failed", "rolled-back", "superseded"]),
+    status: z.enum(["live", "failed", "rolled-back", "superseded", "pending"]),
     url: z.string().url().optional(),
     commit: z.string().optional(),
     deployedAt: z.string().datetime(),
@@ -37,11 +37,13 @@ export const deploymentRecordSchema = z
     // them. Env vars as NAMES only; the values are secrets (D7) and never land
     // in evidence.
     cliVersion: z.string().optional(),
+    /** Non-secret identity of the accepted instant code deployment. */
+    revision: z.string().regex(/^[a-f0-9]{32}$/).optional(),
     kind: z.enum(["static", "dynamic"]).optional(),
     framework: z.string().optional(),
     buildCommand: z.string().optional(),
     startCommand: z.string().optional(),
-    healthStatus: z.enum(["pending", "healthy", "degraded"]).optional(),
+    healthStatus: z.enum(["pending", "healthy", "degraded", "unverified"]).optional(),
     expiresAt: z.string().datetime().optional(),
     envVarNames: z.array(z.string()).optional(),
     healthPath: z.string().optional(),

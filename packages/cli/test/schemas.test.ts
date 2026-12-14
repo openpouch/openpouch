@@ -91,6 +91,9 @@ function mockRunAdapter() {
       {
         id: "app-sch111",
         slug: "app-sch111",
+        app: "studio",
+        supportsExactUpdate: true,
+        revision: "a".repeat(32),
         status: "live" as const,
         url: "https://app-sch111.openpouch.sh",
         kind: "static" as const,
@@ -203,6 +206,27 @@ describe("published JSON Schemas validate real command results (docs/schemas/, B
     const up = await upgradeCommand(authed, "starter");
     expect(up.exitCode).toBe(0);
     validate("upgrade", up.json);
+  });
+
+  it("validates the confirmed exact-update contract and rejects a URL in place of its slug", async () => {
+    const cwd = await tmpProject("schema-update");
+    const mock = mockRunAdapter();
+    const [item] = await mock.listDeployments();
+    const adapter = { ...mock, instantDeploy: async () => ({ ...item, revision: "b".repeat(32), ownership: "account", updated: true }) };
+    const ctx: CliContext = { cwd, env: { OPENPOUCH_HOME: await emptyHome(), OPENPOUCH_API_KEY: "fixture" },
+      createAdapter: () => adapter, probeUrl: healthyProbe };
+    const result = await instantCommand(ctx, ".", { app: "studio", updateOnly: "app-sch111", ifRevision: "a".repeat(32) });
+    expect(result.exitCode).toBe(0);
+    expect(result.json.updateOnly).toBe("app-sch111");
+    expect(result.json.revision).toBe("b".repeat(32));
+    expect(schema("deploy")({ ...result.json, revision: "bad" })).toBe(false);
+    validate("deploy", result.json);
+    expect(schema("deploy")({ ...result.json, updateOnly: result.json.url })).toBe(false);
+    const list = (await listCommand(ctx)).json;
+    validate("list", list);
+    expect(schema("list")({ ...list, deployments: [{ ...item, app: "bad.name" }] })).toBe(false);
+    expect(schema("list")({ ...list, deployments: [{ ...item, supportsExactUpdate: "yes" }] })).toBe(false);
+    expect(schema("list")({ ...list, deployments: [{ ...item, revision: 1 }] })).toBe(false);
   });
 
   it("list (anonymous AND authenticated) matches list.schema.json; delete success matches delete.schema.json", async () => {

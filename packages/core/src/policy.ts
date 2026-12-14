@@ -30,7 +30,7 @@ export const policySchema = z
   .object({
     $schema: z.string().optional(),
     version: z.literal(0),
-    environments: z.record(environmentNameSchema, environmentPolicySchema).default({}),
+    environments: z.partialRecord(environmentNameSchema, environmentPolicySchema).default({}),
     approvers: z
       .array(z.object({ name: z.string().min(1), contact: z.string().optional() }).strict())
       .optional(),

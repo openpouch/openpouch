@@ -1,14 +1,25 @@
 # openpouch 🦘
 
-**The agent-native hosting platform — built _for_ coding agents, not walled against them.** Deploy any folder to a live URL in one command — no account, no dashboard, no CAPTCHA:
+Publish a public preview of a static site or supported Node.js app from a reviewed folder. Start with synthetic data in a clean folder. For a new URL check `openpouch availability --json` first. Availability requires a compatible server. An unknown response is not a reservation. Only open indicates possible capacity.
 
 ```bash
-npx openpouch deploy
+npx openpouch deploy --redact-secrets --json
 ```
 
-> **Status: technical preview.** `openpouch deploy` serves **static** sites (HTML/SPAs/build output) **and runs real Node.js apps** in a hardened container — autonomously, from any agent or terminal. Previews are ephemeral (unclaimed ones vanish after 72 h); durable production hosting and self-service billing are on the way. Feedback welcome on GitHub.
+**Technical preview.** Exact updates require a compatible CLI and server. Version 0.4.0 predates availability and the targeted update command. Check `openpouch deploy --help` before using it.
 
-You get a live `https://<slug>.openpouch.sh` URL plus a claim link. The agent deploys autonomously; a human claims it via the link to keep it. openpouch writes the deployment truth (`deploy.manifest.json`, `deploy.evidence.json`, `DEPLOYMENT.md`) back into your repo, so any agent can resume after context loss.
+Check the returned `url` and `healthStatus`. Share the public address only after a healthy check. An anonymous preview normally expires after 72 hours. In this source the private save link is stored in a protected file outside the project. `.openpouch/claim.json` only points to it. Never paste the private link into a conversation. An account-owned deployment is already saved.
+
+### Keep the original client link
+
+Use `openpouch list --json` on the owner's account. Match the entire URL. If `supportsExactUpdate` is missing or false, contact support about the existing address before publishing. On a compatible CLI and server, substitute the actual slug and current app name below. For an unnamed link use an unused name. Back up server files and plan for interrupted sessions first. The listed `revision` must match the latest local preview revision. With no recorded revision, review the current source with its owner first and provide `--if-revision <reviewed-id>` or MCP `ifRevision`. On a mismatch stop and reconcile the code. Never change only the ID to retry.
+
+```sh
+openpouch deploy . --app studio --update-only atelier-abc123 --json
+openpouch verify --json
+```
+
+A plain `--app` can create another URL. Keep `--update-only` when revising an existing link. A failed or uncertain result requires checking the original URL and owner list. A stable link does not preserve unmounted files.
 
 > **Framework frontends (React/Vite/Next/Svelte…): deploy the _built output_, not the source folder.** Build first, then point `deploy` at the build directory:
 > ```bash
@@ -19,23 +30,18 @@ You get a live `https://<slug>.openpouch.sh` URL plus a claim link. The agent de
 
 ## Accounts (optional)
 
-Start anonymous, or create a free account for higher limits — entirely from the agent, no dashboard:
-
-```bash
-npx openpouch signup --email you@example.com    # or: --github
-npx openpouch activate --account <id> --token <token-from-email>
-npx openpouch whoami --json                      # your tier + current usage
-```
-
-Your API key is stored locally; deploys then run under your account and quota. Abuse is controlled with accounts, quotas, rate limits and an egress filter — **never** by asking a machine to prove it's human.
-
+Use `openpouch signup --help` to choose an account flow. Follow the private verification instructions locally and check `openpouch whoami --json` to confirm your tier. Never put credentials or verification links in chat or project files.
 ## Bring your own provider
 
 Already on Render or Vercel? `openpouch init` detects your project and maps the service; then `openpouch preview` / `openpouch prod` run a governed pipeline — previews autonomous, production gated behind a human approval. Agents can never self-approve production.
 
 ## Commands
 
-`deploy` · `list` · `delete` · `signup` · `activate` · `whoami` · `init` · `inspect` · `plan` · `preview` · `prod` · `approve` · `verify` · `logs` · `rollback` · `feedback` — every command supports `--json` and stable exit codes, so any agent harness with a shell can drive it. An MCP server exposes the same tools.
+Run `openpouch --help` for the installed inventory. Use `--json` and the exit code to distinguish deployment, verification, ownership, billing and policy results. The MCP companion provides typed tools. Activation, production approval and payment involve a human.
 
 - Source & docs: https://github.com/openpouch/openpouch
 - License: Apache-2.0
+
+## Agent integration
+
+The [project installation guide](https://github.com/openpouch/openpouch/blob/main/docs/HARNESSES.md) covers the optional skill, MCP and CLI. In this build only `openpouch init --agents` requests an OpenPouch section in the project's `AGENTS.md`. A public preview requires no setup.

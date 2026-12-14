@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
-import { readdir } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, readdir } from "node:fs/promises";
+import { join, relative } from "node:path";
 import { createGunzip } from "node:zlib";
 
 /**
@@ -35,8 +35,12 @@ function runTar(args: string[], input: Buffer, capture: boolean): Promise<string
       if (code === 0) resolve(stdout);
       else reject(new Error(`tar exited ${code}: ${stderr.trim().slice(0, 500)}`));
     });
-    tar.stdin?.write(input);
-    tar.stdin?.end();
+    // BSD tar may finish reading before the entire input is written. EPIPE on
+    // stdin is then expected; the process exit status still decides success.
+    tar.stdin?.on("error", (err: NodeJS.ErrnoException) => {
+      if (err.code !== "EPIPE") reject(err);
+    });
+    tar.stdin?.end(input);
   });
 }
 
@@ -78,7 +82,7 @@ function assertUnpackedSizeWithinLimit(buffer: Buffer, limit: number): Promise<v
   });
 }
 
-export async function extractTarball(buffer: Buffer, targetDir: string, opts?: { maxUnpackedBytes?: number }): Promise<void> {
+export async function extractTarball(buffer: Buffer, targetDir: string, opts?: { maxUnpackedBytes?: number; privateFiles?: boolean }): Promise<void> {
   // Pass 0: reject a decompression bomb before any tar work / disk write.
   await assertUnpackedSizeWithinLimit(buffer, opts?.maxUnpackedBytes ?? 0);
   // Pass 1: list and validate every member path.
@@ -96,8 +100,8 @@ export async function extractTarball(buffer: Buffer, targetDir: string, opts?: {
   // tree is served statically, so the whole deploy is refused. The caller
   // removes the temp dir on throw, so nothing symlinked ever reaches a served
   // path.
-  const link = await firstSymlink(targetDir);
-  if (link) throw new Error(`symlink not allowed in archive: ${link}`);
+  if (opts?.privateFiles) await assertSafeTree(targetDir);
+  else await assertProjectTree(targetDir);
   // Pass 4: normalize permissions to world-readable. The tarball carries the
   // client's local mode bits; a client with a restrictive umask (077 on many
   // Linux/CI hosts) ships 700 directories. run-d unpacks as `oprun`, but the
@@ -105,7 +109,7 @@ export async function extractTarball(buffer: Buffer, targetDir: string, opts?: {
   // traverse a 700 dir -> every request 410s ("preview is gone") even though
   // the deploy reported success. a+rX = read for all, execute (traverse) only
   // on directories; no write bits are granted.
-  await makeWorldReadable(targetDir);
+  await makeWorldReadable(targetDir, opts?.privateFiles === true);
 }
 
 /**
@@ -115,9 +119,9 @@ export async function extractTarball(buffer: Buffer, targetDir: string, opts?: {
  * request 410s. Exported so build-on-deploy output (which the build container
  * writes, bypassing the tar extraction's pass 3) gets the same treatment.
  */
-export function makeWorldReadable(dir: string): Promise<void> {
+export function makeWorldReadable(dir: string, privateFiles = false): Promise<void> {
   return new Promise((resolve, reject) => {
-    const p = spawn("chmod", ["-R", "a+rX", dir], { stdio: ["ignore", "ignore", "pipe"] });
+    const p = spawn("chmod", ["-R", privateFiles ? "u+rwX,go-rwx" : "a+rX", dir], { stdio: ["ignore", "ignore", "pipe"] });
     let stderr = "";
     p.stderr?.on("data", (c) => (stderr += String(c)));
     p.on("error", reject);
@@ -127,28 +131,62 @@ export function makeWorldReadable(dir: string): Promise<void> {
   });
 }
 
-/**
- * Return the path (relative to `root`) of the first symbolic link found under
- * `dir`, or undefined if the tree contains none. Uses `readdir` withFileTypes,
- * whose `isSymbolicLink()` reports the entry itself without following it, so a
- * symlink pointing outside the tree is detected rather than traversed.
- */
-async function firstSymlink(dir: string, root: string = dir): Promise<string | undefined> {
-  let entries: import("node:fs").Dirent[];
-  try {
-    entries = await readdir(dir, { withFileTypes: true });
-  } catch {
-    return undefined;
+// A direct or old client may have missed local files, and a build can
+// generate new ones. Refuse the entire project at a publication boundary.
+// Private data volumes deliberately use the structural check alone.
+const PRIVATE_PROJECT_NAMES = new Set([
+  ".git", ".svn", ".hg", ".git-credentials", ".gitconfig", ".netrc", "_netrc",
+  ".npmrc", ".yarnrc", ".yarnrc.yml", ".pypirc", ".ssh", ".aws", ".gnupg", ".kube",
+  ".docker", ".openpouch", ".vercel", ".agents", ".agent", ".claude", ".codex",
+  ".cursor", ".cursorrules", ".mcp.json", "mcp.json", ".vscode", ".idea", ".windsurf",
+  "agents.md", "claude.md", "gemini.md", "soul.md", "deploy.manifest.json",
+  ".clawhub", ".gemini", ".hermes", ".openclaw", ".opencode", ".pi", ".skill-lock.json", "skills-lock.json",
+  "deploy.policy.json", "deploy.evidence.json", "deployment.md",
+]);
+
+// Treat the documented public skill endpoint separately from installed instructions.
+function localContext(entries: string[], path: string): "workspace" | "skill" | undefined {
+  const names = new Set(entries.map(n => n.toLowerCase()));
+  if (names.has("soul.md") || names.has("memory.md") ||
+      ((names.has("user.md") || names.has("identity.md")) &&
+       (names.has("memory") || names.has("agents.md") || names.has(".openclaw") ||
+        (names.has("user.md") && names.has("identity.md"))))) return "workspace";
+  if (names.has("skill.md") && !/^\.well-known\/skills\/[a-z0-9][a-z0-9-]*$/.test(path)) return "skill";
+}
+
+export function assertProjectTree(dir: string): Promise<void> {
+  return validateTree(dir, dir, true);
+}
+
+/** Validate a closed file tree before serving it. Only directories and single-link
+ * regular files are accepted. The build process must have exited before calling.
+ * Checks include the root and propagate traversal errors instead of failing open. */
+export function assertSafeTree(dir: string): Promise<void> {
+  return validateTree(dir, dir, false);
+}
+
+async function validateTree(dir: string, root: string, project: boolean): Promise<void> {
+  const info = await lstat(dir); // include the root itself; never follow links
+  const label = relative(root, dir) || ".";
+  if (info.isSymbolicLink()) throw new Error(`symlink not allowed in served files: ${label}`);
+  if (info.isFile()) {
+    if (info.nlink > 1) throw new Error(`hard link not allowed in served files: ${label}`);
+    return;
   }
-  for (const e of entries) {
-    const full = join(dir, e.name);
-    if (e.isSymbolicLink()) return full.startsWith(root + "/") ? full.slice(root.length + 1) : e.name;
-    if (e.isDirectory()) {
-      const nested = await firstSymlink(full, root);
-      if (nested) return nested;
+  if (!info.isDirectory()) throw new Error(`special file not allowed in served files: ${label}`);
+  // Read/permission failures are fatal: an unreadable subtree is not proven safe.
+  const entries = await readdir(dir);
+  if (project && localContext(entries, relative(root, dir))) {
+    throw new Error("private project metadata detected. Review the upload and build output, then retry with a clean folder.");
+  }
+  for (const name of entries) {
+    const key = name.toLowerCase();
+    if (project && (PRIVATE_PROJECT_NAMES.has(key) || key === ".env" || key.startsWith(".env.") ||
+        /^\.write-[a-f0-9]{32}$/.test(key))) {
+      throw new Error("private project metadata detected. Review the upload and build output, then retry with a clean folder.");
     }
+    await validateTree(join(dir, name), root, project);
   }
-  return undefined;
 }
 
 /** Count regular files under a directory (recursive). */

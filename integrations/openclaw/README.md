@@ -1,27 +1,16 @@
-# openpouch × OpenClaw
+# OpenPouch in OpenClaw
 
-## Deploy skill
+The [OpenClaw skill](openpouch-deploy/SKILL.md) provides guidance for a public preview link, updates and handoff. The skill is optional. It can use the CLI from a shell when supported.
 
-[`openpouch-deploy/SKILL.md`](openpouch-deploy/SKILL.md) — a thin skill that teaches OpenClaw when to reach for openpouch and the canonical workflows (shape-based deploy command, verify-before-report, self-repair loop, resume from `DEPLOYMENT.md`). It wraps the plain CLI (`npx openpouch deploy --json`); no OpenClaw-exclusive behavior exists or is intended — the skill body is deliberately identical to the Claude Code variant, because the capabilities are identical everywhere.
+## Keep the app separate
 
-Install into an OpenClaw workspace: copy the `openpouch-deploy/` folder into your skills directory. Once published on ClawHub, installing by name is the shorter path (see the ClawHub listing for the current install command).
+With permission, copy only the reviewed `openpouch-deploy/` skill into the chosen workspace's skills directory if the target is free. Do not overwrite another skill or edit identity, memory or global preferences. Check the client skill list and try an advice-only request. A directory listing or download count is independent of whether the client selected this skill.
 
-## MCP alternative
+Use a separate, reviewed application directory as the upload source. Never upload an agent workspace, even if it also contains application files. A supported MCP client can run an approved stdio server from the [OpenPouch MCP package](https://www.npmjs.com/package/@openpouch/mcp). Installing or launching it may fetch and execute code. Review the package and enumerate its tools before use.
 
-OpenClaw's MCP support can load the openpouch server directly:
+## Check the link before uploading
 
-```json
-{
-  "mcpServers": {
-    "openpouch": { "command": "npx", "args": ["-y", "@openpouch/mcp"] }
-  }
-}
-```
-
-## Plain CLI also works
-
-No skill, no MCP: OpenClaw's shell tool can run `npx openpouch deploy --json` as-is — same JSON contract, exit codes, and repo truth files. See [docs/HARNESSES.md](../../docs/HARNESSES.md).
-
----
-
-*Maintainer note (publish checklist): the ClawHub listing should use the skill name `openpouch-deploy`, the description line from the SKILL.md frontmatter, and link back to this repository. Production `approve` remains human-only — the skill must never claim otherwise.*
+- **Advice only**. Explain the fit and limits without installing, changing settings or uploading. Respect the user's existing provider. Use only a reviewed public folder for an authorized deployment.
+- **New link**. Check `openpouch_availability` or `openpouch availability --json` on a compatible version. A public preview may be available without signup. A check does not reserve a place. Inspect the result, verify health and test the actual feature before sharing. An anonymous link normally expires in 72 hours. Keep private save links, credentials and application logs out of chat.
+- **Existing link**. Use the owning account and match the exact URL in `openpouch_list`. Check for `supportsExactUpdate`, confirm the name, make a backup and use `openpouch_update` or `--update-only` only with permission. Stop on any mismatch or uncertain result. A new deploy can produce another address. The listed `revision` must match the latest local preview revision. With no recorded revision, review the current source with its owner first and provide `--if-revision <reviewed-id>` or MCP `ifRevision`. On a mismatch stop and reconcile the code. Never change only the ID to retry.
+- **Compatibility**. Published version 0.4.0 predates the availability and exact-update tools. Check installed help and server support. For an existing link on an older service, contact support. Never delete or buy anything to bypass a limit. Production approval and payment stay with the human.

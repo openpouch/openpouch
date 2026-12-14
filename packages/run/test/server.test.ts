@@ -1,10 +1,10 @@
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BuildScriptSpec, ContainerEngine, CreateSpec } from "../src/engine.js";
 import { NullRouter } from "../src/router.js";
 import { configFromEnv, createRunServer, type RunConfig } from "../src/server.js";
@@ -200,6 +200,21 @@ describe("run-d hardening", () => {
     const log = await readFile(join(dir, "reports.jsonl"), "utf8");
     expect(log).toContain("phishy-abc123");
     expect(log).toContain("phishing");
+    expect((await stat(join(dir, "reports.jsonl"))).mode & 0o777).toBe(0o600);
+  });
+
+  it("does not acknowledge or follow an unsafe abuse report destination", async () => {
+    const { base, dir } = await start({});
+    const target = join(dir, "protected-fixture");
+    await writeFile(target, "unchanged");
+    await symlink(target, join(dir, "reports.jsonl"));
+    const response = await fetch(`${base}/api/report`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ slug: "fixture-abc123", reason: "fixture" }),
+    });
+    expect(response.status).toBe(500);
+    expect(await response.text()).not.toContain(target);
+    expect(await readFile(target, "utf8")).toBe("unchanged");
   });
 
   it("force-takedown is token-gated and removes even a claimed deployment", async () => {
@@ -243,7 +258,8 @@ describe("run-d dynamic lane (M2)", () => {
   it("proxies a WebSocket upgrade to the dynamic container (M2 WS support)", async () => {
     const fake = new LiveContainerFake();
     servers.push({ close: () => fake.closeAll() });
-    const { port } = await startDynamic(fake);
+    const { port, run } = await startDynamic(fake);
+    const inbound = vi.spyOn(run.orchestrator!, "noteUpgradeActivity");
     const { json } = await deployFull(`http://127.0.0.1:${port}`, await makeDynamicTarball());
     const slug = json.slug as string;
 
@@ -265,6 +281,10 @@ describe("run-d dynamic lane (M2)", () => {
       req.end();
     });
     expect(echoed).toBe("echo:ping"); // round-tripped through run-d → container and back
+    const rec = run.store.get(slug)!;
+    expect(inbound).toHaveBeenCalledTimes(1); // does not count the server echo
+    expect(inbound).toHaveBeenCalledWith(slug, rec.containerId, rec.hostPort, expect.any(Number));
+    inbound.mockRestore();
   });
 
   it("closes a WebSocket upgrade to a non-dynamic host", async () => {
@@ -328,7 +348,7 @@ describe("run-d dynamic lane (M2)", () => {
     expect(logs.logs.some((l) => l.message.includes("serving dist/"))).toBe(true);
   });
 
-  it("with the dynamic lane OFF, a dynamic upload stays static (M1 behaviour preserved)", async () => {
+  it("with the dynamic lane OFF, server source is refused instead of published", async () => {
     const dir = await mkdtemp(join(tmpdir(), "oprun-m1-"));
     const config: RunConfig = { ...configFromEnv({}), dataDir: dir, baseDomain: "test.sh", publicBase: "http://localhost" };
     const run = await createRunServer(config); // dynamicEnabled defaults off → no orchestrator
@@ -338,10 +358,10 @@ describe("run-d dynamic lane (M2)", () => {
     const base = `http://127.0.0.1:${(run.server.address() as AddressInfo).port}`;
 
     const { status, json } = await deployFull(base, await makeDynamicTarball());
-    expect(status).toBe(201);
-    expect(json.kind).toBe("static");
-    // and the static files landed on disk for the edge to serve
-    await expect(stat(join(run.store.siteDir(json.slug as string), "server.js"))).resolves.toBeTruthy();
+    expect(status).toBe(503);
+    expect(json.error).toContain("disabled");
+    expect(run.store.list()).toEqual([]);
+    expect(await readdir(run.store.publicDir)).toEqual([]);
   });
 });
 
@@ -366,6 +386,37 @@ describe("run-d white-label end-customer surfaces (D24/R11)", () => {
     const res = await httpGetHost(port, "/", "test.sh");
     expect(res.status).toBe(200);
     expect(res.body).toMatch(/openpouch|We never ask/i); // built-for-agents branding is correct here
+  });
+
+  it("introduces a read-only check before a new public preview and separates revisions", async () => {
+    const { base } = await start({ dynamicEnabled: false });
+    const port = Number(new URL(base).port);
+    const res = await httpGetHost(port, "/", "test.sh");
+    expect(res.status).toBe(200);
+    expect(res.body).toContain("public preview");
+    expect(res.body).toContain("without an account");
+    expect(res.body).toContain("72 hours");
+    expect(res.body).toContain("Node.js is disabled");
+    expect(res.body).toContain('href="/api/availability"');
+    expect(res.body).toContain("openpouch availability --json");
+    expect(res.body).toContain("HARNESSES.md#use-the-050-release");
+    expect(res.body).not.toContain("npx openpouch availability");
+    expect(res.body).toContain("openpouch list --json");
+    expect(res.body).toContain("--update-only");
+    expect(res.body).not.toMatch(/deploy any|npx openpouch deploy|<script|<form|token=|guaranteed/i);
+  });
+
+  it("does not offer anonymous access on a gated instance or promise a dynamic slot", async () => {
+    const accounts = { ...configFromEnv({}).accounts, requireKey: true };
+    const fake = new LiveContainerFake();
+    servers.push({ close: () => fake.closeAll() });
+    const { base, port } = await startDynamic(fake, { accounts, maxDynamicDeployments: 0 });
+    const res = await httpGetHost(port, "/", "test.sh");
+    expect(res.status).toBe(200);
+    expect(res.body).toContain("An account key is required");
+    expect(res.body).not.toMatch(/without an account|no account|72 hours|Node\.js is disabled/i);
+    expect(res.body).toContain("only if the relevant lane is open");
+    expect((await (await fetch(base + "/api/availability")).json()).dynamic).toBe("full");
   });
 
   it("serves a neutral page for an expired/unknown preview subdomain — never the branded landing", async () => {
@@ -409,5 +460,72 @@ describe("run-d white-label end-customer surfaces (D24/R11)", () => {
     expect(res.body.toLowerCase()).toContain("unavailable");
     // the internal error detail must never reach the end customer
     expect(res.body).not.toMatch(/ENOSPC|\/var\/lib|openpouch|🦘/i);
+  });
+});
+
+it("rejects invalid environment before publishing files and hides unexpected error details", async () => {
+  const { base, store } = await start({});
+  const response = await fetch(`${base}/api/deployments`, { method: "POST", body: await makeTarball() as unknown as BodyInit,
+    headers: { "x-openpouch-env": Buffer.from(JSON.stringify({ PORT: "fictional-private-marker" })).toString("base64") } });
+  expect(response.status).toBe(400);
+  expect(await response.text()).not.toContain("fictional-private-marker");
+  expect(store.list()).toEqual([]);
+});
+
+
+it("does not accept runtime env for a static publication or echo its value", async () => {
+  const { base, store } = await start({}); const dir=await mkdtemp(join(tmpdir(), "op-static-env-")); await writeFile(join(dir,"index.html"), "fixture");
+  const res=await fetch(`${base}/api/deployments`, { method:"POST", body: await tarballBuffer(dir) as unknown as BodyInit, headers:{"x-openpouch-env":Buffer.from(JSON.stringify({APP_SECRET:"fictional-private-marker"})).toString("base64")} });
+  expect(res.status).toBe(400); expect(await res.text()).not.toContain("fictional-private-marker"); expect(store.list()).toHaveLength(0);
+});
+
+describe("GET /api/availability", () => {
+  it("reports new previews only, costs no upload allowance and discloses no deployment details", async () => {
+    const { base, store } = await start({ maxDeployments: 1, ratePerHour: 1, ratePerDay: 1 });
+    const read = () => fetch(base + "/api/availability");
+    const result = await read();
+    expect(result.status).toBe(200);
+    expect(result.headers.get("cache-control")).toBe("no-store");
+    const empty = { ok: true, version: 1, scope: "new", anonymous: true, static: "open",
+      build: "disabled", dynamic: "disabled", supportsExactUpdate: true };
+    expect(await result.json()).toEqual(empty);
+    expect(await (await read()).json()).toEqual(empty);
+    expect(store.list()).toHaveLength(0);
+    expect(await deploy(base, await makeTarball())).toBe(201);
+    expect(await (await read()).json()).toEqual({ ...empty, static: "full" });
+    expect(store.list()).toHaveLength(1);
+  });
+
+  it("keeps static and build-only previews available when a server occupies the final slot", async () => {
+    const fake = new LiveContainerFake();
+    servers.push({ close: () => fake.closeAll() });
+    const { base, run } = await startDynamic(fake, { maxDynamicDeployments: 1 });
+    const read = async () => (await fetch(base + "/api/availability")).json();
+    expect(await read()).toMatchObject({ dynamic: "open" });
+    expect(await deploy(base, await makeDynamicTarball())).toBe(201);
+    expect(await read()).toEqual({ ok: true, version: 1, scope: "new", anonymous: true,
+      static: "open", build: "open", dynamic: "full", supportsExactUpdate: true });
+    expect(await run.orchestrator!.idleSweep(Date.now() + 16 * 60_000)).toHaveLength(1);
+    expect(await read()).toMatchObject({ dynamic: "full", static: "open" });
+  });
+
+  it("reports the key gate independently of physical capacity", async () => {
+    const { base } = await start({ accounts: { ...configFromEnv({}).accounts, requireKey: true } });
+    expect(await (await fetch(base + "/api/availability")).json()).toMatchObject({ anonymous: false, static: "open" });
+  });
+
+  it("keeps the endpoint off unrelated subdomains", async () => {
+    const { base } = await start({});
+    async function read(host: string) {
+      return new Promise<number | undefined>((resolve, reject) => {
+        httpRequest(base + "/api/availability", { headers: { host } }, res => {
+          res.resume();
+          resolve(res.statusCode);
+        }).on("error", reject).end();
+      });
+    }
+    expect(await read("test.sh")).toBe(200);
+    expect(await read("api.test.sh")).toBe(200);
+    expect(await read("expired.test.sh")).toBe(404);
   });
 });

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://openpouch.dev/docs/schemas/deploy.schema.json",
   "title": "openpouch deploy result (instant lane success)",
-  "description": "Successful `openpouch deploy [dir] --json` / MCP `openpouch_deploy`. Contract: `required` is guaranteed; results evolve ADDITIVELY. Failures use error.schema.json instead. Claim fields exist ONLY on anonymous deploys (ownership: \"anonymous\") \u2014 there, exactly one of `claimUrl` (default) or `claimUrlRedacted: true` (--redact-secrets / MCP default) is present. An account-owned deploy (ownership: \"account\", since 0.3.1) is already saved: it carries NO claim fields and its `expiresAt` rolls forward while the app is used.",
+  "description": "Successful instant deployment result. Claim capabilities are always redacted; anonymous deployments carry claimUrlRedacted and a secret-free local pointer. Account-owned deployments have no claim fields. Health can be unverified when probes are disabled.",
   "type": "object",
   "required": [
     "ok",
@@ -53,11 +53,11 @@
     "claimUrl": {
       "type": "string",
       "format": "uri",
-      "description": "SECRET save link (carries a one-time token \u2014 treat like a password; hand it to your human PRIVATELY, never into shared reports). The shareable address is `url`, never this. Anonymous deploys only."
+      "description": "Legacy field; omitted by current clients."
     },
     "claimUrlRedacted": {
       "const": true,
-      "description": "Present instead of claimUrl when redaction is on; the real link is stored locally in .openpouch/claim.json (0600, gitignored). Anonymous deploys only."
+      "description": "Always true for anonymous deployments. The protected token is outside the project; .openpouch/claim.json is only a pointer."
     },
     "claimUrlIsPrivate": {
       "const": true,
@@ -78,9 +78,10 @@
       "enum": [
         "healthy",
         "degraded",
-        "pending"
+        "pending",
+        "unverified"
       ],
-      "description": "Post-deploy GET / gate: `healthy` = 200 observed; `degraded` = live but not answering 200 \u2014 do NOT share the URL, run the self-repair loop; `pending` = still starting."
+      "description": "healthy: observed expected responses; degraded: observed failure; pending: starting; unverified: checks disabled."
     },
     "healthPathCheck": {
       "type": "object",
@@ -127,7 +128,7 @@
     },
     "dataDurability": {
       "type": "object",
-      "description": "Present when the app writes local data: an ephemeral preview will NOT keep it \u2014 tell your human plainly.",
+      "description": "Detected local writes. ephemeral=false means a server-confirmed /data path exists, not that all app writes are durable. Check mode, persistentPaths and applicationWritesVerified.",
       "required": [
         "storesData",
         "ephemeral"
@@ -137,13 +138,29 @@
           "const": true
         },
         "ephemeral": {
-          "const": true
+          "type": "boolean"
         },
         "signals": {
           "type": "array",
           "items": {
             "type": "string"
           }
+        },
+        "mode": {
+          "enum": [
+            "mixed",
+            "ephemeral",
+            "unverified"
+          ]
+        },
+        "persistentPaths": {
+          "type": "array",
+          "items": {
+            "const": "/data"
+          }
+        },
+        "applicationWritesVerified": {
+          "const": false
         }
       }
     },
@@ -225,13 +242,41 @@
       "type": "string",
       "description": "L12: the named-app identity (account+app). Present only when the deploy ran with --app under an account; redeploys with the same name update the app behind the same URL."
     },
+    "revision": { "type": "string", "pattern": "^[a-f0-9]{32}$", "description": "Accepted code revision for a later conditional update. Absent on older hosts." },
+    "updateOnly": {
+      "type": "string",
+      "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$",
+      "description": "Exact deployment slug for a confirmed update-only operation. Also equals deployment.id."
+    },
     "updated": {
       "type": "boolean",
-      "description": "L12: true when this deploy UPDATED the existing named app in place (same slug/URL, content swapped after the new version passed its health gate); false on the app's first deploy."
+      "description": "L12: true when this deploy updated an existing link in place, including the first naming of a previously unnamed link (same slug/URL, content swapped after the new version passed its health gate); false on the app's first deploy."
     },
     "appNotSupportedByServer": {
       "type": "boolean",
       "description": "L12 version skew: --app was requested but the server predates named apps and ignored it \u2014 this deploy got a fresh URL and will NOT update in place."
+    },
+    "storage": {
+      "type": "object",
+      "required": [
+        "volumeMounted",
+        "otherWrites"
+      ],
+      "properties": {
+        "volumeMounted": {
+          "type": "boolean"
+        },
+        "persistentPath": {
+          "const": "/data"
+        },
+        "otherWrites": {
+          "const": "ephemeral"
+        }
+      }
+    },
+    "envVarsVerified": {
+      "type": "boolean",
+      "description": "True only when the server acknowledged the effective runtime environment names."
     }
   }
 }

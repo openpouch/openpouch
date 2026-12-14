@@ -1,42 +1,30 @@
-import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { readProjectFile, writeProjectFile } from "@openpouch/core";
 
-/**
- * AGENTS.md writer (design rule D13): `openpouch init` upserts a clearly
- * marked section into the project's AGENTS.md — the cross-harness standard
- * file — so EVERY agent harness discovers the deploy workflow, whether or
- * not it integrates the CLI or MCP. Existing content is never touched;
- * the section is idempotently replaced between its markers.
- */
-
+/** Optional guidance for this project only. Never edit a global agent profile. */
 export const AGENTS_MD_FILENAME = "AGENTS.md";
 const START = "<!-- openpouch:start -->";
 const END = "<!-- openpouch:end -->";
 
 export function renderAgentsSection(projectName: string): string {
+  const label = /^(?:@[a-z0-9._-]+\/)?[a-z0-9][a-z0-9._-]{0,89}$/i.test(projectName) &&
+    projectName.length <= 120 ? projectName : "This project";
   return [
     START,
     "",
-    "## Deploying this project (openpouch 🦘)",
+    "## Deployment with OpenPouch",
     "",
-    `${projectName} deploys via openpouch — an agent-native deployment control plane. This works the same from any agent harness.`,
+    `${label} deploys via openpouch when requested. This section does not authorize a deployment, purchase or configuration change.`,
     "",
-    "- **Framework frontends (React/Vite/Next/Svelte…): deploy the _built output_, not the source folder.** Build first, then point deploy at the build directory: `npm run build`, then `openpouch deploy dist` (Vite→`dist/`, CRA→`build/`, Next static export→`out/`). Running `openpouch deploy` in an unbuilt frontend root is refused with the right folder to use; or run `openpouch deploy .` to ship the source and let openpouch build it on deploy (server-side build-on-deploy is live for full-stack + unbuilt SPAs).",
-    "- **Deployment truth** (what is live, where, which commit, rollback anchor): read `DEPLOYMENT.md` or `deploy.evidence.json`. Config lives in `deploy.manifest.json`, agent permissions in `deploy.policy.json`.",
-    "- **CLI:** `openpouch inspect` · `plan` · `preview` (autonomous if policy allows) · `prod` · `verify` · `logs` · `rollback`. Add `--json` for a single machine-readable JSON object; errors come as `{category, message, fix}` — act on the fix. Exit codes are documented API.",
-    "- **Relay the `summary` to your human:** every result (CLI `--json` and MCP) carries a top-level `summary` — plain-language, jargon-free text written for a non-technical operator. Pass it on verbatim: it says what happened, whether the app is live and healthy, the live link, and what (if anything) the human needs to do. The **live URL is the primary result** — on a successful deploy it's the top-level `url` field, ready to share.",
-    "- **MCP alternative:** the `openpouch-mcp` stdio server exposes the same capabilities as typed tools (the `summary` is also surfaced as a leading text block to relay).",
-    "- **Production rule:** `prod` and `rollback` may return `approvalRequest{id}`. **You cannot approve it — no agent can.** Ask your human to run `openpouch approve <id>` in their own terminal, then re-run the command.",
-    "- Never write secret values into any of these files; env vars are tracked by name only.",
+    "### Workflows",
     "",
-    "### Workflows (run these as sequences, not one-off commands)",
-    "",
-    "- **Ship a preview (happy path):** for a quick shareable preview, `openpouch deploy` — zero-config, no account or setup, returns a live URL at top-level `url`. For a configured project: `openpouch init` → `openpouch inspect` / `openpouch plan` (see what's deployed and what's ready) → `openpouch preview` → relay the returned `url`.",
-    "- **Self-repair loop (the signature move):** after deploying, check the top-level `healthStatus` — `openpouch deploy` probes `GET /` for you, so exit `0` alone isn't \"ready to share\". If it's not `healthy` — `degraded` (container live but the page didn't load, e.g. an unbuilt frontend), `pending` (still starting), or a deploy/`verify` failure — run `openpouch logs` to see why, fix the code or config, then deploy again and `openpouch verify`. For a full-stack app, deploy/verify with `--health-path /api/health` (or your API's health route) so a live shell can't hide a dead backend. Repeat until `healthy`/`verify` passes. Never hand a `degraded`, still-`pending`, or otherwise broken URL to your human.",
-    "- **Keep a preview (claim-to-keep):** anonymous previews vanish after ~72h. Claiming extends one to 7 days — and saving it with a free account keeps it live as long as it's used (it only expires after ~90 days without a single request, with a warning mail first; any visit resets the clock). Hand your human the `claimUrl` **privately** — it carries a save token that works like a password, so pass it directly (never paste it into a shared report, PR, or chat). It's kept locally in `.openpouch/claim.json` (gitignored), never in `deploy.evidence.json` or the `summary`. The shareable public address is `url`.",
-    "- **More capacity / persistence (paid, human pays):** `openpouch upgrade --plan <name>` mints a checkout URL — hand it to your human; payment happens in the browser at the Merchant of Record, never through an agent. The tier updates automatically after payment (`openpouch whoami` to verify). Paid tiers add capacity, always-on apps (`deploy --always-on`) and a persistent `/data` volume (`deploy --volume`).",
-    "- **Migrate an app FROM another host (Render/Vercel/…) ONTO openpouch — fully agent-runnable:** (1) `openpouch deploy . --app <name>` puts the app on openpouch's own hosting with ONE stable URL across all future updates (add `--volume` if it stores data on disk, `--var K=V` for its env). (2) Move stored data: export it from the old host with your own means (its shell/dashboard, or a temporary export route you add to the app — you own the code), then `openpouch data push <name> <dir>` — this REPLACES the app's /data and restarts it health-gated. (3) `openpouch verify`, then tell your human: the NEW URL, and that the OLD host keeps running untouched as the rollback anchor until THEY confirm the cutover and retire it. NEVER call a governance mapping (init auto-match) a migration — a migration means the app RUNS on openpouch.",
-    "- **Deploy to production (human-approved):** `openpouch prod` → if it returns `approvalRequest{id}`, ask your human to run `openpouch approve <id>` in their terminal → re-run `openpouch prod`. Agents cannot approve; there is intentionally no approve path for you.",
+    "- **Check first.** Read `DEPLOYMENT.md` and `deploy.evidence.json` for prior results. Use `openpouch inspect --json` and `openpouch plan --json` for a configured project. Respect the project's deployment policy, provider and intended URL. The latest preview can differ from production.",
+    "- **New public preview.** Check `openpouch availability --json` or `openpouch_availability` without uploading. Only an open lane has potential room. For a new URL use `openpouch deploy dist --redact-secrets --json` for a static build or `openpouch deploy . --health-path /api/health --redact-secrets --json` for a complete Node.js app. Replace the example path with a real route. Check the directory for private material first. An existing account key changes ownership. Keep secrets in a protected file outside the upload.",
+    "- **Self-repair loop.** Wait for readiness and run `openpouch verify --json`. Check the actual API or interactive feature too. A successful home page alone is insufficient. If unhealthy, check `openpouch logs` privately, fix locally, and confirm the same target before retrying. Never loop on a failed upload or create another URL without permission. Report the verified URL, scope, expiry and any limitations.",
+    "- **Keep a preview.** On this version the private claimUrl is omitted. Older versions can store it directly in `.openpouch/claim.json`. Never read the capability into chat. Before expiry the owner can use the private link and complete account confirmation. A seven-day extension alone does not attach an account or enable an update.",
+    "- **Revise the same URL.** Use `openpouch list --json` or `openpouch_list` to match the complete public URL and live slug on the owning account. Require `supportsExactUpdate: true` on that record. Keep the existing app name or choose an unused name for an unnamed link. Confirm the project and latest preview history match. Keep conflicting records and stop. The listed `revision` must match the latest local preview revision. With no recorded revision, review the current source with its owner first and provide `--if-revision <reviewed-id>` or MCP `ifRevision`. On a mismatch stop and reconcile the code. Never change only the ID to retry. Back up files first. Sessions can disconnect. From the same project run `openpouch deploy <dir> --app <name> --update-only <slug> --redact-secrets --json` or `openpouch_update`. Keep the real API health check. Compare the returned URL, app name and updated status, then verify. On any mismatch or unsupported version, stop. A plain deploy or --app alone can create a different URL.",
+    "- **Data and migration.** A stable address does not protect server files. Confirm what is backed up and where writes go. A provider mapping is not a migration. A data push replaces files. Require permission and a verified recovery path. Keep the previous host available until cutover is approved.",
+    "- **Governed providers.** `openpouch preview` uses the mapped provider. `openpouch prod` and `openpouch rollback` may return an approval request. You cannot approve it. A human must review it and run `openpouch approve <id>` in their terminal.",
     "",
     END,
   ].join("\n");
@@ -46,30 +34,27 @@ export type AgentsMdResult = "created" | "updated" | "unchanged";
 
 export async function upsertAgentsSection(cwd: string, projectName: string): Promise<AgentsMdResult> {
   const path = join(cwd, AGENTS_MD_FILENAME);
-  const section = renderAgentsSection(projectName);
-
-  let existing: string | undefined;
-  try {
-    existing = await readFile(path, "utf8");
-  } catch {
-    existing = undefined;
-  }
-
-  if (existing === undefined) {
-    await writeFile(path, `# AGENTS.md\n\n${section}\n`, "utf8");
-    return "created";
-  }
-
-  const startIdx = existing.indexOf(START);
-  const endIdx = existing.indexOf(END);
+  const existing = await readProjectFile(path, 1024 * 1024);
+  const eol = existing?.includes("\r\n") ? "\r\n" : "\n";
+  const section = renderAgentsSection(projectName).replaceAll("\n", eol);
   let next: string;
-  if (startIdx !== -1 && endIdx !== -1 && endIdx > startIdx) {
-    next = existing.slice(0, startIdx) + section + existing.slice(endIdx + END.length);
+  if (existing === undefined) {
+    next = `# AGENTS.md\n\n${section}\n`;
   } else {
-    next = `${existing}${existing.endsWith("\n") ? "" : "\n"}\n${section}\n`;
+    const start = existing.indexOf(START);
+    const end = existing.indexOf(END);
+    if (start === -1 && end === -1) {
+      next = existing + (existing.endsWith("\n") ? "" : eol) + eol + section + eol;
+    } else {
+      const isLine = (index: number, tag: string) => (index === 0 || existing[index - 1] === "\n") &&
+        /^(?:\r?\n|$)/.test(existing.slice(index + tag.length));
+      if (start < 0 || end < start || start !== existing.lastIndexOf(START) || end !== existing.lastIndexOf(END) ||
+          !isLine(start, START) || !isLine(end, END)) throw new Error("ambiguous OpenPouch section in AGENTS.md");
+      next = existing.slice(0, start) + section + existing.slice(end + END.length);
+    }
+    if (next === existing) return "unchanged";
   }
-
-  if (next === existing) return "unchanged";
-  await writeFile(path, next, "utf8");
-  return "updated";
+  if (Buffer.byteLength(next) > 1024 * 1024) throw new Error("AGENTS.md exceeds one MiB");
+  await writeProjectFile(path, next, { expected: existing });
+  return existing === undefined ? "created" : "updated";
 }

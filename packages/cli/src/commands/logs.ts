@@ -38,7 +38,7 @@ export async function logsCommand(
 
   const apiKey = await resolveProviderApiKey(ctx.env, cfg.provider);
   if (apiKey === undefined) return missingKeyError(cfg.provider);
-  const adapter = makeAdapter(ctx, cfg.provider, apiKey);
+  const adapter = makeAdapter(ctx, cfg.provider, apiKey, environment);
 
   try {
     // Sanitize log messages (ANSI + stray control chars) — build/runtime tools

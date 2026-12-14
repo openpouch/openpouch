@@ -95,7 +95,8 @@ function coerceTier(name: string, raw: unknown): Tier | null {
   for (const f of fields) if (!isFiniteNumber(r[f])) return null;
   // Staged-0.3.0 fields are OPTIONAL (default 0 = feature off) so an operator's
   // existing OPENPOUCH_TIERS_JSON keeps parsing unchanged across the rollout.
-  const optional = (v: unknown): number => (isFiniteNumber(v) ? v : 0);
+  for (const field of ["volumeMaxBytes", "maxAlwaysOn"]) if (r[field] !== undefined && !isFiniteNumber(r[field])) return null;
+  const optional = (v: unknown): number => (v === undefined ? 0 : v as number);
   return {
     name,
     deploysPerHour: r.deploysPerHour as number,
@@ -122,14 +123,14 @@ export function tiersFromEnv(env: Record<string, string | undefined>): { tiers: 
   try {
     parsed = JSON.parse(raw);
   } catch (e) {
-    return { tiers: defaultTiers(), warning: `OPENPOUCH_TIERS_JSON ignored — invalid JSON: ${(e as Error).message}` };
+    return { tiers: defaultTiers(), warning: "OPENPOUCH_TIERS_JSON ignored — invalid JSON" };
   }
   if (typeof parsed !== "object" || parsed === null) {
     return { tiers: defaultTiers(), warning: "OPENPOUCH_TIERS_JSON ignored — not a JSON object" };
   }
-  const table: TierTable = {};
+  const table: TierTable = Object.create(null);
   for (const [name, value] of Object.entries(parsed as Record<string, unknown>)) {
-    const tier = coerceTier(name, value);
+    const tier = /^[a-z][a-z0-9_-]*$/.test(name) ? coerceTier(name, value) : null;
     if (!tier) return { tiers: defaultTiers(), warning: `OPENPOUCH_TIERS_JSON ignored — tier "${name}" is malformed` };
     table[name] = tier;
   }
@@ -140,7 +141,7 @@ export function tiersFromEnv(env: Record<string, string | undefined>): { tiers: 
 
 /** Resolve a tier by name, falling back to anonymous (then a hard default). */
 export function resolveTier(tiers: TierTable, name: string | undefined): Tier {
-  return (name && tiers[name]) || tiers[ANONYMOUS_TIER] || defaultTiers()[ANONYMOUS_TIER]!;
+  return (name && Object.hasOwn(tiers, name) ? tiers[name]! : undefined) || (Object.hasOwn(tiers, ANONYMOUS_TIER) ? tiers[ANONYMOUS_TIER] : undefined) || defaultTiers()[ANONYMOUS_TIER]!;
 }
 
 const HOUR_MS = 3_600_000;
@@ -182,7 +183,7 @@ export function checkQuota(tier: Tier, usage: QuotaUsage, input: QuotaInput): Qu
       reason: "too-large",
       status: 413,
       message: `upload is ${input.bytes} bytes; the ${tier.name} tier allows ${tier.maxBytes}`,
-      fix: "Trim the upload (exclude build/node_modules) or use a higher tier / BYO provider.",
+      fix: "Check the upload size. Review unnecessary files and keep the original target.",
     };
   }
 
@@ -192,7 +193,7 @@ export function checkQuota(tier: Tier, usage: QuotaUsage, input: QuotaInput): Qu
       reason: "max-dynamic",
       status: 429,
       message: `you already run ${usage.dynamicCount} dynamic app(s); the ${tier.name} tier allows ${tier.maxDynamic}`,
-      fix: "Free a slot: run `openpouch list` to see your apps, then `openpouch delete <slug>` to remove an unused one — or use a higher tier.",
+      fix: "Check openpouch list and openpouch whoami. Match the existing URL and use --update-only for a revision. A new Node.js app needs its own slot. Do not remove another app to retry.",
     };
   }
 
@@ -202,7 +203,7 @@ export function checkQuota(tier: Tier, usage: QuotaUsage, input: QuotaInput): Qu
       reason: "max-live",
       status: 429,
       message: `you already have ${usage.liveCount} live deployment(s); the ${tier.name} tier allows ${tier.maxLiveDeployments}`,
-      fix: "Free a slot: run `openpouch list` then `openpouch delete <slug>` to remove an old one — or use a higher tier.",
+      fix: "Check openpouch list and openpouch whoami. Match the existing URL and use --update-only for a revision. Do not remove another app to retry.",
     };
   }
 
@@ -214,7 +215,7 @@ export function checkQuota(tier: Tier, usage: QuotaUsage, input: QuotaInput): Qu
       reason: "rate-day",
       status: 429,
       message: `daily deploy limit reached (${tier.deploysPerDay}/day on the ${tier.name} tier)`,
-      fix: "Wait for the window to roll over, or use a higher tier.",
+      fix: "Wait for the daily window to reset. Do not change another app.",
       retryAfterMs: Math.max(0, oldest + DAY_MS - input.now),
     };
   }
@@ -227,7 +228,7 @@ export function checkQuota(tier: Tier, usage: QuotaUsage, input: QuotaInput): Qu
       reason: "rate-hour",
       status: 429,
       message: `hourly deploy limit reached (${tier.deploysPerHour}/hour on the ${tier.name} tier)`,
-      fix: "Wait a few minutes and retry, or use a higher tier.",
+      fix: "Wait for the hourly window to reset. Do not change another app.",
       retryAfterMs: Math.max(0, oldest + HOUR_MS - input.now),
     };
   }

@@ -22,14 +22,12 @@ export async function startServer(env: Record<string, string | undefined> = proc
   const config: RunConfig = configFromEnv(env);
   const { server, sweep, orchestrator } = await createRunServer(config, { log: (m) => process.stdout.write(`run-d: ${m}\n`) });
 
+  // Reconcile before accepting requests, so admission and port state are ready.
+  // A Docker/state failure must fail startup instead of racing user traffic.
+  if (orchestrator) await orchestrator.reconcile(Date.now());
   server.listen(config.port, "127.0.0.1", () => {
     process.stdout.write(`openpouch-run listening on 127.0.0.1:${config.port} (base ${config.baseDomain}, dynamic ${config.dynamicEnabled ? "ON" : "off"})\n`);
   });
-
-  // Restore container/route state after a run-d or box restart (idempotent).
-  if (orchestrator) {
-    orchestrator.reconcile(Date.now()).catch((e) => process.stderr.write(`reconcile error: ${String(e)}\n`));
-  }
 
   const reaper = setInterval(() => {
     sweep()

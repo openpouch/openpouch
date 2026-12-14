@@ -7,6 +7,9 @@ import { defineConfig } from "vitest/config";
 const src = (p: string) => fileURLToPath(new URL(p, import.meta.url));
 
 export default defineConfig({
+  // Durable-state tests fsync real files. Bound workers for stable I/O budgets
+  // on developer machines and CI; concurrency inside each race test is retained.
+  test: { maxWorkers: 4 },
   resolve: {
     alias: {
       "@openpouch/core": src("packages/core/src/index.ts"),

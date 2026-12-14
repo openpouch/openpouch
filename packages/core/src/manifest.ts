@@ -26,9 +26,9 @@ export type EnvVarRequirement = z.infer<typeof envVarRequirementSchema>;
 
 export const healthcheckSchema = z
   .object({
-    path: z.string().startsWith("/"),
+    path: z.string().max(2048).regex(/^\/(?![\/\\])[^\s#\\]*$/),
     expectStatus: z.number().int().min(100).max(599).default(200),
-    timeoutMs: z.number().int().positive().default(10_000),
+    timeoutMs: z.number().int().positive().max(2_147_483_647).default(10_000),
   })
   .strict();
 export type Healthcheck = z.infer<typeof healthcheckSchema>;
@@ -66,7 +66,7 @@ export const manifestSchema = z
       .optional(),
     healthcheck: healthcheckSchema.optional(),
     env: z.array(envVarRequirementSchema).default([]),
-    environments: z.record(environmentNameSchema, environmentConfigSchema),
+    environments: z.partialRecord(environmentNameSchema, environmentConfigSchema),
   })
   .strict();
 export type Manifest = z.infer<typeof manifestSchema>;

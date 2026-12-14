@@ -65,13 +65,15 @@ describe("Counters (M-1 aggregate daily tallies)", () => {
     expect(snap["2026-01-31"]).toEqual({ signups: 1 });
   });
 
-  it("starts fresh on a corrupt file instead of failing", async () => {
+  it("preserves a corrupt file and reports unknown instead of replacing history", async () => {
     await writeFile(join(dir, "counters.json"), "{not json", "utf8");
     const c = new Counters({ dataDir: dir });
     await c.init();
     c.bump("signups");
     await c.flush();
-    expect(Object.keys(c.snapshot()).length).toBe(1);
+    expect(c.isAvailable()).toBe(false);
+    expect(() => c.snapshot()).toThrow("unavailable");
+    expect(await readFile(join(dir, "counters.json"), "utf8")).toBe("{not json");
   });
 
   it("never throws out of bump when the disk write fails", async () => {
@@ -82,4 +84,15 @@ describe("Counters (M-1 aggregate daily tallies)", () => {
     await c.flush(); // resolves despite the failed write
     expect(errors.length).toBe(1);
   });
+});
+
+
+it("rejects malformed nested counters and never overwrites the evidence", async () => {
+  const dir=await mkdtemp(join(tmpdir(),"op-bad-counts-"));const path=join(dir,"counters.json");const raw=JSON.stringify({"2026-09-06":{deploys:{static:"not-a-count"}}});await writeFile(path,raw);
+  const c=new Counters({dataDir:dir});await c.init();expect(c.isAvailable()).toBe(false);c.bump("deploys","static");await c.flush();expect(await readFile(path,"utf8")).toBe(raw);
+});
+
+it("rejects prototype and invalid-time increments without failing a request", async () => {
+  const dir=await mkdtemp(join(tmpdir(),"op-bad-counts-"));const c=new Counters({dataDir:dir});await c.init();
+  expect(()=>c.bump("__proto__","x")).not.toThrow();expect(()=>c.bump("deploys","constructor")).not.toThrow();expect(()=>c.bump("deploys","static",NaN)).not.toThrow();expect(c.snapshot()).toEqual({});
 });

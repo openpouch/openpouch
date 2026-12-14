@@ -55,14 +55,10 @@ export interface InstantDeploySummaryInput {
    *                agent should fix it before sharing (P0: deploy-ok ≠ app-healthy).
    * Static deploys are healthy immediately. Defaults to "healthy" when omitted.
    */
-  health?: "pending" | "healthy" | "degraded";
+  health?: "pending" | "healthy" | "degraded" | "unverified";
   /** HTTP status the health check saw — used in the "degraded" wording. */
   statusCode?: number;
-  /** True when --redact-secrets removed the claim link from THIS output — the
-   *  summary then says so explicitly and points at .openpouch/claim.json
-   *  (Codex 2026-07-04: "ask me for the link" read oddly in a redacted report;
-   *  OpenClaw 2026-07-06: "I'll use it" implied an agent claim path — the agent
-   *  hands the link over privately, claiming stays the human's action). */
+  /** Compatibility only. Private links are always omitted. */
   claimRedacted?: boolean;
   /** "account" = deployed under an openpouch account: already saved, expiry
    *  rolls while the app is used — the summary must NOT tell the anonymous
@@ -73,48 +69,34 @@ export interface InstantDeploySummaryInput {
   app?: { name: string; updated: boolean };
 }
 
-// The claim link carries a save TOKEN — a secret (like a password). This summary
-// is written to be relayed verbatim to (or by) a human, so it must NOT contain
-// the token: a naive agent would paste the whole summary into a public report or
-// customer chat and leak it (Balerion/Claude 2026-07-01). We describe how to keep
-// the app in plain words; the actual private link travels only in the structured
-// `claimUrl` field (flagged `claimUrlIsPrivate`) and .openpouch/claim.json.
+// Only a pointer is kept in the project. Never offer to relay private links.
 export function instantDeploySummary(i: InstantDeploySummaryInput): string {
   const health = i.health ?? "healthy";
   // User feedback #1 (2026-07-15, "the price hint is still missing"): the keep
   // story names ALL three ways incl. what paid costs — the human never sees any
   // openpouch surface, so if the price isn't here, it doesn't exist for them.
   // One honest sentence, no push: doing nothing stays a fine outcome.
-  const plans =
-    `And if the app should stay awake around the clock or keep the data it saves, ` +
-    `paid plans start at $15/month — current plans and prices: openpouch.dev/pricing.`;
   const keep =
-    i.claimRedacted === true
-      ? `To keep it there is a private save link (one click extends it to 7 days, or save ` +
-        `it with a free account and it stays live as long as it's being used) — the link was ` +
-        `deliberately left out of this report (it works like a password) and is stored on ` +
-        `this computer in .openpouch/claim.json — just ask me and I'll hand it to you privately. ` +
-        plans
-      : `To keep it, just ask me — I'll give you the private save link directly (one click ` +
-        `extends it to 7 days, or save it with a free account and it stays live as long as ` +
-        `it's being used); it works like a password, so I won't post it in any shared report. ` +
-        plans;
+    `A private save link can extend it to 7 days or save it to a free account. ` +
+    `It was deliberately left out of this report because it works like a password. ` +
+    `The file .openpouch/claim.json points to its protected location. Open it locally, without copying it into chat. ` +
+    `Account links can be reused for revisions. Paid plans are listed from $15/month at openpouch.dev/pricing. ` +
+    `Check availability and storage before relying on either.`;
   // Account-owned deploys are already saved — no claim link, no 72h deadline.
   // Their expiry ROLLS with use (D25); saying "temporary preview / 72 hours"
   // here contradicted whoami and the docs (Codex F-01, 2026-07-12).
   const tail =
     i.app !== undefined
       ? `It's saved to your openpouch account as the app "${i.app.name}", and this address ` +
-        `stays the same every time it's updated — no new links to hand out. It stays live ` +
-        `as long as it's being used and would only expire after about 90 days without a ` +
-        `single visit (with a warning email first). Nothing technical is needed from you.`
+        `stays the same when you update that link. Back up server files before a change. ` +
+        `A change can interrupt sessions. Inactive apps normally expire after about 90 days with a warning email first.`
       : i.ownership === "account"
         ? `It's saved to your openpouch account, so it stays live as long as it's being ` +
-          `used — it only expires after about 90 days without a single visit, and you'd ` +
-          `get a warning email about a week before that happens. Nothing technical is ` +
-          `needed from you.`
+          `used. The usual inactivity limit is 90 days, with a warning email first. ` +
+          `Before changing it, find this address in your account and check how to keep it. A new upload can create another link.`
         : `It's a free temporary preview and will disappear on ${friendlyUtc(i.expiresAt)} ` +
-          `(about 72 hours) unless you save it. ${keep} Nothing technical is needed from you.`;
+          `(about 72 hours) unless you save it. ${keep}`;
+  if (health === "unverified") return `Your app "${i.name}" was deployed at ${i.url}, but health has not been checked. Run openpouch verify before sharing it. ${tail}`;
   if (health === "pending") {
     return (
       `Your app "${i.name}" is being deployed and will be live at ${i.url} in a few ` +
@@ -165,39 +147,37 @@ export function tellYourUser(i: {
       `without a single visit, and you'd get a warning email first.`;
     return i.app.updated
       ? `Your app "${i.app.name}" was updated and is live at its usual address ${i.url} — ` +
-        `the link stays the same on every update, so nothing you've shared breaks. ${lifecycle}`
-      : `Your app "${i.app.name}" is live at ${i.url} — and this address now stays the same ` +
-        `on every future update, so you can share it once. ${lifecycle}`;
+        `the link stays the same. Updates may interrupt sessions or replace server files. ${lifecycle}`
+      : `Your app "${i.app.name}" is live at ${i.url}. The address stays the same ` +
+        `when you update this link from the owning account. Back up server files before a change. ${lifecycle}`;
   }
   if (i.ownership === "account") {
     return (
       `Your app is live at ${i.url}. It's saved to your openpouch account and stays live ` +
       `as long as it's being used — it only expires after about 90 days without a single ` +
-      `visit, and you'd get a warning email first.`
+      `visit, and you'd get a warning email first. Check this link in your account before a revision. ` +
+      `A new deployment can create a different address.`
     );
   }
   return (
     `Your app is live at ${i.url}. It's a free preview and expires on ${friendlyUtc(i.expiresAt)} ` +
-    `unless you keep it. Keeping it is optional and easy: a free save link extends it to 7 days · ` +
-    `a free account keeps it live as long as it's being used · paid plans (from $15/month, ` +
-    `openpouch.dev/pricing) can keep an app awake around the clock and keep its data. Doing ` +
-    `nothing is fine too — the preview simply expires, and it can be republished any time ` +
-    `with one command.`
+    `unless you keep it. A free save link extends the preview to 7 days. A free account keeps it while it is used. ` +
+    `Find the same address in your account before sending a revision. Paid plans are listed from $15/month ` +
+    `at openpouch.dev/pricing. Check availability first. Doing nothing is fine if you only need this preview.`
   );
 }
 
 /**
  * Detect-and-surface (PRD L10/D20): when an app writes data locally, warn — in
  * plain words — that an ephemeral preview does not keep it, so nobody loses data
- * silently (the Render lesson). Honest: persistent storage isn't a feature yet,
- * so this promises nothing. Jargon-free (no "SQLite"/"volume"/"container").
+ * silently. A confirmed persistent path does not prove where the app writes.
  */
-export function dataDurabilityNote(): string {
+export function dataDurabilityNote(persistentData = false): string {
+  if (persistentData) return "This app saves data locally. The server confirmed persistent storage at /data; only files written there survive code updates and container recreation. Writes elsewhere are NOT kept. Check the app's database/file paths and keep separate backups; this does not verify its data handling.";
   return (
-    `One heads-up: this app saves data (like a database or files it writes). On a free ` +
-    `temporary preview that data is NOT kept — it's cleared when the app is redeployed or the ` +
-    `preview expires. Permanent storage isn't part of these previews yet, so don't rely on this ` +
-    `for anything you need to keep.`
+    `This app saves data locally. Persistent storage was not confirmed by the server, so treat ` +
+    `local writes as NOT kept across updates or restarts. Request /data storage ` +
+    `with --volume on a supporting paid tier and verify that the app actually writes there; keep separate backups.`
   );
 }
 
@@ -351,13 +331,13 @@ export interface InitSummaryInput {
 }
 
 export function initSummary(i: InitSummaryInput): string {
+  const agents =
+    i.agentsMd === "created"
+      ? " I also added an AGENTS.md file with deployment guidance for coding agents."
+      : i.agentsMd === "updated"
+        ? " I also refreshed the deployment guidance in AGENTS.md."
+        : "";
   if (i.alreadyInitialized === true) {
-    const agents =
-      i.agentsMd === "created"
-        ? " I also added an AGENTS.md file with deployment guidance for coding agents."
-        : i.agentsMd === "updated"
-          ? " I also refreshed the deployment guidance in AGENTS.md."
-          : "";
     return `"${i.name}" is already set up for deployment.${agents} You can deploy it whenever you'd like.`;
   }
   const kind = i.framework !== undefined ? ` (a ${i.framework} app)` : "";
@@ -370,7 +350,7 @@ export function initSummary(i: InitSummaryInput): string {
         `and openpouch manages its deploys (previews are free to run; going live needs your approval). ` +
         `If you'd rather have the app run on openpouch's own hosting instead, that's one command away.`
       : "";
-  return `I've set up "${i.name}"${kind} for deployment.${connected} You're ready to deploy it whenever you'd like — just say the word.`;
+  return `I've set up "${i.name}"${kind} for deployment.${agents}${connected} You're ready to deploy it whenever you'd like — just say the word.`;
 }
 
 // ── logs ─────────────────────────────────────────────────────────────────────
@@ -488,6 +468,8 @@ export function whoamiSummary(i: WhoamiSummaryInput): string {
 }
 
 export interface ListDeploymentsSummaryInput {
+  unnamed?: number;
+  exactSupported?: boolean;
   authenticated: boolean;
   count?: number | undefined;
   /** ISO timestamp of the soonest `expiresAt` in the list (T4, user feedback #1). */
@@ -503,7 +485,7 @@ export function listDeploymentsSummary(i: ListDeploymentsSummaryInput): string {
     );
   }
   const n = i.count ?? 0;
-  if (n === 0) return `You don't have any apps running on openpouch right now.`;
+  if (n === 0) return `There aren't any saved apps on this account right now. If a link is missing, check the owning account before publishing again.`;
   // T4 (user feedback #1): surface the soonest expiry so a later `list` still
   // carries the keep-story — honest about the rolling window, no sales pitch
   // (this is an account surface; the owner already knows `openpouch upgrade`).
@@ -511,7 +493,12 @@ export function listDeploymentsSummary(i: ListDeploymentsSummaryInput): string {
     i.nextExpiry !== undefined
       ? ` The soonest expiry is ${friendlyUtc(i.nextExpiry)} — apps stay live while they're being used (the expiry rolls forward with every visit).`
       : ``;
-  return `You have ${n} app${n === 1 ? "" : "s"} running on openpouch right now.${expiry}`;
+  const revision = i.unnamed
+    ? ` ${i.unnamed} ${i.unnamed === 1 ? "has" : "have"} no app name. ` + (i.exactSupported
+      ? "Match the original address and use an exact update with an unused name. A new upload can create another link."
+      : "Contact support before changing an unnamed preview. A new upload can create another link.")
+    : "";
+  return `You have ${n} app${n === 1 ? "" : "s"} saved on this account.${expiry}${revision}`;
 }
 
 export function deleteDeploymentSummary(slug: string): string {
@@ -527,7 +514,7 @@ const ERROR_LEADS: Record<string, string> = {
   env: "This project isn't fully set up for deployment yet.",
   quota: "The hosting provider reported that a limit was reached.",
   provider: "The hosting provider ran into a problem.",
-  network: "I couldn't reach the deployment service at all — the network, DNS, or a firewall is in the way.",
+  network: "I did not receive a confirmed response from the service. A requested change may have taken effect.",
   usage: "That command wasn't used correctly.",
   internal: "Something went wrong inside openpouch.",
 };

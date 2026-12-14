@@ -1,25 +1,29 @@
-import { spawn } from "node:child_process";
+import { constants, createReadStream, existsSync } from "node:fs";
+import { pipeline } from "node:stream/promises";
 import { randomBytes } from "node:crypto";
 import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { appendFile, mkdir, readdir, rename, rm, stat } from "node:fs/promises";
+import { mkdir, open, readdir, rename, rm, stat, statfs } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { AccountStore, canonicalEmail, type BillingState, type PendingClaim } from "./accounts.js";
+import { decodeAppEnvironment } from "./input.js";
+import { validateRunConfig } from "./config-validation.js";
 import { AccessLogActivity } from "./activity.js";
 import { type BillingConfig, type BillingProvider, PaddleBilling, billingConfigFromEnv } from "./billing.js";
 import { Counters } from "./counters.js";
 import { constantTimeEqual, parseBearer } from "./auth.js";
 import { classifyUpload } from "./detect.js";
-import { DockerEngine, type ContainerEngine } from "./engine.js";
+import { DockerEngine, spawnCollect, type ContainerEngine } from "./engine.js";
 import { WrapperEngine } from "./engine-wrapper.js";
-import { DeployFailedError, Orchestrator } from "./orchestrator.js";
+import { DeployFailedError, UnsafeRuntimeError, Orchestrator } from "./orchestrator.js";
 import { PortPool } from "./ports.js";
-import { probeHttp, proxyRequest, proxyUpgrade } from "./proxy.js";
+import { probeHttp, probeLegacyListener, proxyRequest, proxyUpgrade } from "./proxy.js";
 import { type GithubApi, githubAuthorizeUrl, githubOAuthApi } from "./github.js";
 import { type Mailer, type SmtpConfig, createMailer } from "./mailer.js";
 import { checkQuota, DEFAULT_ACCOUNT_TIER, resolveTier, tiersFromEnv, type TierTable } from "./quota.js";
 import { CaddyAdminRouter, type CaddyRouter } from "./router.js";
-import { sanitizeHint, Store, type DeploymentKind } from "./store.js";
-import { countFiles, extractTarball } from "./tar.js";
+import { sanitizeHint, Store, type DeploymentKind, type DeploymentRecord } from "./store.js";
+import { FileTransaction, MutationLease, assertNoInterruptedTransactions, installVolume, restoreVolume, snapshotVolume } from "./transactions.js";
+import { assertSafeTree, countFiles, extractTarball } from "./tar.js";
 
 /** M2 dynamic-lane knobs (container runtime + routing). See ADR §8. */
 export interface DynamicConfig {
@@ -67,8 +71,10 @@ export interface RunConfig {
   /** Public origin for claim links, e.g. "https://openpouch.sh". */
   publicBase: string;
   maxBytes: number;
-  /** Ceiling on the DECOMPRESSED tarball size (gzip-bomb guard). 0 disables. */
+  /** Positive ceiling on the DECOMPRESSED tarball size (gzip-bomb guard). */
   maxUnpackedBytes: number;
+  /** Free bytes to keep in addition to the deployment workspace. Zero disables the operator floor. */
+  minFreeBytes: number;
   ratePerHour: number;
   ratePerDay: number;
   /** Global ceiling on concurrent live deployments (disk-exhaustion guard). */
@@ -139,12 +145,16 @@ function selfUser(): string {
 export function configFromEnv(env: Record<string, string | undefined>): RunConfig {
   const baseDomain = env.OPENPOUCH_RUN_BASE_DOMAIN ?? "openpouch.sh";
   const publicBase = env.OPENPOUCH_RUN_PUBLIC_BASE ?? `https://${baseDomain}`;
-  const { tiers } = tiersFromEnv(env);
-  return {
+  const { tiers, warning } = tiersFromEnv(env);
+  if (warning) throw new Error("invalid OPENPOUCH_TIERS_JSON configuration");
+  const reserve = env.OPENPOUCH_RUN_MIN_FREE_BYTES ?? "0";
+  if (!/^(?:0|[1-9][0-9]*)$/.test(reserve)) throw new Error("invalid run-d configuration: minFreeBytes");
+  const config: RunConfig = {
     dataDir: env.OPENPOUCH_RUN_DATA_DIR ?? "/var/openpouch",
     port: Number(env.OPENPOUCH_RUN_PORT ?? "8787"),
     baseDomain,
     publicBase,
+    minFreeBytes: Number(reserve),
     maxBytes: Number(env.OPENPOUCH_RUN_MAX_BYTES ?? String(25 * 1024 * 1024)),
     maxUnpackedBytes: Number(env.OPENPOUCH_RUN_MAX_UNPACKED_BYTES ?? String(512 * 1024 * 1024)),
     ratePerHour: Number(env.OPENPOUCH_RUN_RATE_HOUR ?? "10"),
@@ -199,6 +209,8 @@ export function configFromEnv(env: Record<string, string | undefined>): RunConfi
     },
     billing: billingConfigFromEnv(env),
   };
+  validateRunConfig(config);
+  return config;
 }
 
 /** In-memory per-IP sliding-window limiter. Process-local — fine for one box. */
@@ -231,6 +243,64 @@ export class RateLimiter {
 
 function asString(v: unknown): string | undefined {
   return typeof v === "string" ? v : undefined;
+}
+
+/** Leave room for one extraction plus a separate static publication. This
+ * conservative admission threshold is not a filesystem quota on running apps. */
+function deploymentFloor(config: RunConfig): bigint {
+  return config.minFreeBytes ? BigInt(config.minFreeBytes) + 2n * BigInt(config.maxUnpackedBytes) : 0n;
+}
+
+async function availableDataBytes(dir: string): Promise<bigint> {
+  const disk = await statfs(dir, { bigint: true });
+  return disk.bavail * disk.bsize;
+}
+
+/**
+ * Necessary hosting constraints at link creation, not a reservation. Count
+ * current deployments once, then add only unused slots for each subscriber
+ * and the prospective buyer. Fail closed on unknown commitments. Volume bytes
+ * are deliberately conservative: compare the full allowances with free space.
+ */
+export function hasCheckoutCapacity(config: RunConfig, deployments: DeploymentRecord[],
+  commitments: Array<{ id: string; tier: string }>, freeBytes: bigint): boolean {
+  const limits = config.dynamic;
+  let live = deployments.length;
+  let dynamic = 0;
+  let warm = 0;
+  let storage = deploymentFloor(config);
+  const usage = new Map<string, { live: number; dynamic: number; warm: number }>();
+  for (const deployment of deployments) {
+    const server = deployment.kind === "dynamic";
+    const pinned = server && deployment.alwaysOn === true;
+    if (server) dynamic++;
+    if (pinned) warm++;
+    if (!deployment.accountId || deployment.shadowFor || deployment.status !== "live") continue;
+    const owned = usage.get(deployment.accountId) ?? { live: 0, dynamic: 0, warm: 0 };
+    owned.live++;
+    if (server) owned.dynamic++;
+    if (pinned) owned.warm++;
+    usage.set(deployment.accountId, owned);
+  }
+  for (const { id, tier } of commitments) {
+    if (!Object.hasOwn(config.accounts.tiers, tier)) return false;
+    const plan = config.accounts.tiers[tier]!;
+    if (plan.maxAlwaysOn > plan.maxDynamic || plan.maxDynamic > plan.maxLiveDeployments ||
+        plan.maxBytes > config.maxBytes || (plan.maxDynamic > 0 && (!config.dynamicEnabled || !limits.maxRunningDynamic))) return false;
+    const used = usage.get(id);
+    live += Math.max(0, plan.maxLiveDeployments - (used?.live ?? 0));
+    dynamic += Math.max(0, plan.maxDynamic - (used?.dynamic ?? 0));
+    warm += Math.max(0, plan.maxAlwaysOn - (used?.warm ?? 0));
+    storage += BigInt(plan.volumeMaxBytes);
+  }
+  return live <= config.maxDeployments && dynamic <= config.maxDynamicDeployments &&
+    dynamic <= limits.portMax - limits.portMin + 1 && warm <= limits.maxRunningDynamic &&
+    (warm < limits.maxRunningDynamic || dynamic <= warm) && storage <= freeBytes;
+}
+
+function storageCapability(record: DeploymentRecord) {
+  const mounted = record.kind === "dynamic" && record.volumeProject !== undefined;
+  return { volumeMounted: mounted, ...(mounted ? { persistentPath: "/data" as const } : {}), otherWrites: "ephemeral" as const };
 }
 
 /**
@@ -279,7 +349,7 @@ function readBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   const text = JSON.stringify(body);
-  res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(text) });
+  res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(text), "cache-control": "no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff" });
   res.end(text);
 }
 
@@ -313,6 +383,8 @@ function ownedRecord(r: NonNullable<ReturnType<Store["get"]>>, cfg: RunConfig) {
     createdAt: r.createdAt,
     expiresAt: r.expiresAt,
     claimed: r.claimed,
+    supportsExactUpdate: true,
+    revision: r.revision,
     ...(r.runtimeStatus ? { runtimeStatus: r.runtimeStatus } : {}),
     // L12: named app — redeploys with the same --app update it behind this URL.
     ...(r.app !== undefined ? { app: r.app } : {}),
@@ -321,9 +393,11 @@ function ownedRecord(r: NonNullable<ReturnType<Store["get"]>>, cfg: RunConfig) {
 
 /** Injectable collaborators (tests pass fakes; production builds the real ones). */
 export interface RunServerDeps {
+  /** Available data-filesystem bytes for a single admission snapshot. */
+  availableBytes?: (dir: string) => Promise<bigint>;
   engine?: ContainerEngine;
   router?: CaddyRouter;
-  probe?: (port: number) => Promise<boolean>;
+  probe?: (port: number, path?: string) => Promise<boolean>;
   log?: (msg: string) => void;
   /** B3: delivers email-verification links (default = OutboxMailer to disk). */
   mailer?: Mailer;
@@ -348,6 +422,25 @@ export interface RunServer {
 }
 
 export async function createRunServer(config: RunConfig, deps: RunServerDeps = {}): Promise<RunServer> {
+  validateRunConfig(config);
+  await assertNoInterruptedTransactions(config.dataDir);
+  const availableBytes = deps.availableBytes ?? availableDataBytes;
+  async function capacity(workspace = 0n): Promise<"full" | "unavailable" | null> {
+    if (!config.minFreeBytes) return null;
+    try {
+      const room = await availableBytes(config.dataDir);
+      if (typeof room !== "bigint" || room < 0n) return "unavailable";
+      const floor = deploymentFloor(config);
+      const data = BigInt(config.minFreeBytes) + workspace;
+      return room < (floor > data ? floor : data) ? "full" : null;
+    } catch { return "unavailable"; }
+  }
+  function storageRefused(res: ServerResponse) {
+    return sendJson(res, 503, { ok: false, error: "storage capacity temporarily unavailable",
+      fix: "Keep your current URL and backup. Check availability later or contact support." });
+  }
+  const mutations = new MutationLease();
+  const releases = new WeakMap<ServerResponse, () => void>();
   const store = new Store({
     dataDir: config.dataDir,
     inactivityMs: config.persistence.inactivityMs,
@@ -375,6 +468,7 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
   await counters.init();
   /** Applied webhook event ids (idempotency). Lifetime-bounded via prune below. */
   const billingEventIds = new Map<string, number>();
+  const billingMutations = new MutationLease();
 
   // B3: GitHub OAuth is dormant unless both client id + secret are configured.
   const githubConfigured = config.accounts.githubClientId !== "" && config.accounts.githubClientSecret !== "";
@@ -414,16 +508,28 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
       router,
       ports: new PortPool(d.portMin, d.portMax),
       probe: deps.probe ?? probeHttp,
+      legacyProbe: deps.probe ?? probeLegacyListener,
       config: { baseDomain: config.baseDomain, idleMs: d.idleMs, healthTimeoutMs: d.healthTimeoutMs, maxRunningDynamic: d.maxRunningDynamic },
       log: deps.log,
       onWake: () => counters.bump("wakes"),
     });
   }
 
+  store.beforeRemove = async (record) => {
+    if (!orchestrator || (record.kind !== "dynamic" && record.runtimeStatus === undefined)) return;
+    orchestrator.setMaintenance([record.slug], true);
+    try {
+      await orchestrator.releaseContainer(record);
+      await store.update(record.id, { runtimeStatus: "failed" });
+    }
+    catch (error) { orchestrator.setMaintenance([record.slug], false); throw error; }
+  };
+
   const server = createHttpServer((req, res) => {
     handle(req, res).catch((err) => {
       const status = (err as { statusCode?: number }).statusCode ?? 500;
-      if (!res.headersSent) sendJson(res, status, { ok: false, error: String((err as Error).message) });
+      if (!res.headersSent) sendJson(res, status >= 400 && status < 600 ? status : 500, { ok: false, error: status === 400 ? "invalid request" : status === 413 ? "payload too large" : "request failed; check operator diagnostics" });
+      else res.destroy();
     });
   });
 
@@ -441,7 +547,11 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
       store.touchActivity(dynamic.id, Date.now()).catch(() => {});
       try {
         const port = await orchestrator.ensureRunning(dynamic, Date.now());
-        proxyUpgrade(req, socket, head, port);
+        const containerId = dynamic.containerId;
+        if (!containerId) { socket.destroy(); return; }
+        const { slug } = dynamic;
+        const activity = orchestrator.trackUpgrade(slug, containerId, port);
+        proxyUpgrade(req, socket, head, port, { onClientActivity: () => activity(Date.now()) });
       } catch {
         socket.destroy();
       }
@@ -456,9 +566,9 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
       const dynamic = orchestrator.dynamicRecordForHost(req.headers.host);
       if (dynamic) {
         // D25: every dynamic request is activity — damped write, never blocks the proxy.
-        store.touchActivity(dynamic.id, Date.now()).catch(() => {});
         try {
           const port = await orchestrator.ensureRunning(dynamic, Date.now());
+          store.touchActivity(dynamic.id, Date.now()).catch(() => {});
           proxyRequest(req, res, port, {
             // Container went away mid-flight: same white-label 502 as a wake error.
             onUnavailable: (r, err) => {
@@ -471,6 +581,7 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
           // neutral white-label page (D24 / PRD R11) — never openpouch branding nor
           // the internal error detail (D7). The agent debugs via logs/inspect, not
           // this surface, so keep the cause server-side only.
+          if (res.destroyed || res.writableEnded || req.socket.destroyed) return;
           deps.log?.(`502 ${req.headers.host ?? "?"}: ${(err as Error).message}`);
           send502Unavailable(res);
         }
@@ -481,8 +592,71 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
     const url = new URL(req.url ?? "/", "http://localhost");
     const path = url.pathname;
     const method = req.method ?? "GET";
+    const mutatesDeployment = (path.startsWith("/api/deployments") && method !== "GET")
+      || /^\/api\/apps\/[^/]+\/data$/.test(path)
+      || (method === "POST" && ["/api/admin/takedown", "/api/accounts/bind", "/api/accounts/verify"].includes(path));
+    if (mutatesDeployment) {
+      const release = mutations.acquire();
+      if (!release) {
+        res.setHeader("retry-after", "2");
+        return sendJson(res, mutations.recoveryRequired ? 503 : 409, { ok: false,
+          error: mutations.recoveryRequired ? "operator recovery required" : "another deployment or data operation is in progress",
+          fix: "Retry after the current operation completes; an operator must resolve any interrupted transaction." });
+      }
+      releases.set(res, release);
+      try { return await handleApi(req, res, url, path, method); } finally { release(); releases.delete(res); }
+    }
+    return handleApi(req, res, url, path, method);
+  }
 
+  // Evaluate the saved preview again at confirmation, under the deployment lease.
+  // Saving an existing link consumes an owned slot, but no upload or deploy rate.
+  async function savePreview(claim: PendingClaim, owner: { id: string; tier: string; status: string }) {
+    const now = Date.now();
+    const id = claim.deploymentId;
+    const record = store.get(id);
+    if (!record || owner.status !== "active" || !store.canClaim(id, claim.claimToken, now)) {
+      return { ok: false as const, reason: "unavailable" as const };
+    }
+    const tier = Object.hasOwn(config.accounts.tiers, owner.tier) ? config.accounts.tiers[owner.tier] : undefined;
+    const used = store.countOwned(owner.id);
+    if (!tier || used.live >= tier.maxLiveDeployments || (record.kind === "dynamic" && used.dynamic >= tier.maxDynamic)) {
+      return { ok: false as const, reason: "capacity" as const };
+    }
+    const result = await store.bindToAccount(id, owner.id, now, claim.claimToken);
+    if (!result.ok) return { ok: false as const, reason: "unavailable" as const };
+    counters.bump("claims", "account");
+    return result;
+  }
+
+  async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL, path: string, method: string): Promise<void> {
     if (method === "GET" && path === "/healthz") return sendJson(res, 200, { ok: true, service: "openpouch-run" });
+
+    if (method === "GET" && path === "/api/availability") {
+      // Only reveal coarse capacity on the API. Existing applications route
+      // before this handler and may own an identically named path.
+      const host = req.headers.host?.split(":")[0]?.toLowerCase();
+      if (!isApexHost(req.headers.host, config.baseDomain) && host !== `api.${config.baseDomain.toLowerCase()}` && host !== "localhost" && host !== "127.0.0.1") {
+        return sendUnavailable(res, 404, "Site unavailable", "This site is no longer available.");
+      }
+      const pressure = await capacity();
+      const records = store.list();
+      const servers = records.filter(r => r.kind === "dynamic");
+      const d = config.dynamic;
+      // A stopped server still occupies a deployment slot and a port. A build
+      // producing static files does not need a persistent server seat.
+      const blocked = mutations.recoveryRequired ? "unavailable" : mutations.inProgress ? "busy" : null;
+      const files = blocked ?? pressure ?? (records.length < config.maxDeployments ? "open" : "full");
+      const build = config.dynamicEnabled ? files : "disabled";
+      const serverRoom = servers.length < config.maxDynamicDeployments &&
+        servers.length < d.portMax - d.portMin + 1 &&
+        servers.filter(r => r.alwaysOn).length < d.maxRunningDynamic;
+      return sendJson(res, 200, {
+        ok: true, version: 1, scope: "new", anonymous: !config.accounts.requireKey,
+        static: files, build, dynamic: build === "open" && !serverRoom ? "full" : build,
+        supportsExactUpdate: true,
+      });
+    }
 
     if (method === "GET" && path === "/") {
       // The apex landing (openpouch.sh) is a USER surface — full "built for
@@ -496,6 +670,10 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
     }
 
     if (method === "POST" && path === "/api/deployments") return createDeployment(req, res);
+    // A distinct route keeps old servers from ignoring an update-only header
+    // and creating a second URL. This route shares the deployment mutation lease.
+    const target = /^\/api\/deployments\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\/update$/.exec(path);
+    if (method === "POST" && target) return createDeployment(req, res, target[1]!);
 
     // List the caller's OWN deployments (B3 self-service — `openpouch list`).
     // Key-required: the box can only attribute a deployment to an account, so an
@@ -537,9 +715,10 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
         // owner-checked path runs — never a fallthrough that could delete another
         // account's (or an anonymous) record.
         const auth = accounts.resolveKey(parseBearer(req.headers.authorization), Date.now());
+        const body = auth ? null : await readJsonBody(req);
         const result = auth
           ? await store.remove(id, { accountId: auth.account.id })
-          : await store.remove(id, { mgmtToken: asString((await readJsonBody(req))?.mgmtToken) });
+          : await store.remove(id, { mgmtToken: asString(body?.mgmtToken), claimToken: asString(body?.claimToken) });
         if (!result.ok) {
           const fix =
             result.reason === "not-owner"
@@ -576,97 +755,117 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
       const volumeDir = orchestrator ? await orchestrator.ensureVolumeDir(record) : undefined;
       if (!volumeDir) return sendJson(res, 503, { ok: false, error: "volumes are not available on this instance" });
 
-      if (method === "GET" && new URL(req.url ?? "/", "http://localhost").searchParams.get("list") === "1") {
-        // ls: names/sizes/mtimes only — an inventory for verification, never contents.
-        const files: Array<{ path: string; bytes: number; mtime: string }> = [];
-        const walk = async (dir: string): Promise<void> => {
-          for (const entry of await readdir(dir, { withFileTypes: true })) {
-            const full = join(dir, entry.name);
-            if (entry.isDirectory()) await walk(full);
-            else if (entry.isFile()) {
-              const s = await stat(full);
-              files.push({ path: relative(volumeDir, full), bytes: s.size, mtime: s.mtime.toISOString() });
-            }
-          }
-        };
-        await walk(volumeDir);
-        files.sort((a, b) => a.path.localeCompare(b.path));
-        return sendJson(res, 200, { ok: true, app: appName, files, totalBytes: files.reduce((n, f) => n + f.bytes, 0) });
-      }
-
-      if (method === "GET") {
-        // pull: the volume as a tar.gz — the BACKUP primitive.
-        const tar = spawn("tar", ["-czf", "-", "-C", volumeDir, "."], { stdio: ["ignore", "pipe", "pipe"] });
-        res.writeHead(200, { "content-type": "application/gzip" });
-        tar.stdout.pipe(res);
-        tar.on("error", () => res.destroy());
-        tar.on("close", (code) => {
-          if (code !== 0 && !res.writableEnded) res.destroy();
-        });
-        counters.bump("data", "pull");
-        await store.appendEvent(record.id, "data pull", Date.now());
-        return;
-      }
-
+      if (method !== "GET" && method !== "PUT") return sendJson(res, 405, { ok: false, error: "method not allowed" });
+      const isList = method === "GET" && url.searchParams.get("list") === "1";
+      let body: Buffer | undefined;
       if (method === "PUT") {
-        // push: replace the volume's contents with the uploaded tar.gz —
-        // deterministic migration semantics ("the volume now holds exactly what
-        // you pushed"). The container is stopped first so files (SQLite!) are
-        // never replaced under a running app, then restarted health-gated.
         const tier = resolveTier(config.accounts.tiers, auth.account.tier);
-        let body: Buffer;
-        try {
-          body = await readBody(req, config.maxBytes);
-        } catch (err) {
-          return sendJson(res, (err as { statusCode?: number }).statusCode ?? 400, { ok: false, error: (err as Error).message });
-        }
-        if (body.length === 0) return sendJson(res, 400, { ok: false, error: "empty body — send a gzipped tarball of the data files" });
-        const tmp = join(store.dataDir, `.data-push-${randomBytes(6).toString("hex")}`);
-        await mkdir(tmp, { recursive: true });
-        try {
-          await extractTarball(body, tmp, { maxUnpackedBytes: tier.volumeMaxBytes });
-        } catch (err) {
-          await rm(tmp, { recursive: true, force: true });
-          return sendJson(res, 400, { ok: false, error: `extract failed: ${(err as Error).message}` });
-        }
-        const wasRunning = record.runtimeStatus === "running";
-        if (orchestrator) await orchestrator.stopContainer(record, Date.now());
-        // Replace the volume CONTENTS in place. The dir itself is the live
-        // bind-mount target of the (stopped, not recreated) container:
-        // renaming the dir would strand that container on the old inode — it
-        // wakes with an empty /data and quietly writes beside the pushed files
-        // (found live 2026-07-18 by the 0.4.0 self-smoke). Recreating instead
-        // would lose the container-only env (D7). With the container stopped
-        // there is no reader, so clear-then-move is safe.
-        for (const entry of await readdir(volumeDir)) {
-          await rm(join(volumeDir, entry), { recursive: true, force: true });
-        }
-        for (const entry of await readdir(tmp)) {
-          await rename(join(tmp, entry), join(volumeDir, entry));
-        }
-        await rm(tmp, { recursive: true, force: true });
-        const pushed = await readdir(volumeDir, { recursive: true }).catch(() => [] as string[]);
-        await store.appendEvent(record.id, `data push (${body.length} bytes compressed) — volume contents replaced`, Date.now());
-        counters.bump("data", "push");
-        let restarted = false;
-        if (wasRunning && orchestrator) {
+        if (tier.volumeMaxBytes <= 0) return sendJson(res, 403, { ok: false, error: "this account no longer has volume write capacity", fix: "Check the owning account with openpouch whoami. Existing data remains readable. Arrange an authorized backup before any changes." });
+        const volumeWork = 2n * BigInt(tier.volumeMaxBytes);
+        if (await capacity(volumeWork)) return storageRefused(res);
+        body = await readBody(req, config.maxBytes);
+        if (body.length === 0) return sendJson(res, 400, { ok: false, error: "empty data archive" });
+        if (await capacity(volumeWork)) return storageRefused(res);
+      }
+      const group = maintenanceGroup(record);
+      if (body && !group.wasRunning) {
+        return sendJson(res, 409, { ok: false, error: "data replacement needs a running target to validate the restart",
+          fix: "Check the exact app URL and verify it is running before authorizing a new push. No files were replaced." });
+      }
+      const transaction = await FileTransaction.begin(store.dataDir, {
+        operation: method === "PUT" ? "data-push" : isList ? "data-list" : "data-pull",
+        slug: record.slug, volumeKey: `${record.accountId}/${record.volumeProject}`, record: structuredClone(record),
+      });
+      const backup = transaction.path("previous-volume");
+      const incoming = transaction.path("incoming");
+      const archive = transaction.path("download");
+      let backupReady = false;
+      let changed = false;
+      let entered = false;
+      let listing: Array<{ path: string; bytes: number; mtime: string }> = [];
+      let fileCount = 0;
+      try {
+        if (body) {
+          await mkdir(incoming, { mode: 0o700 });
           try {
-            await orchestrator.ensureRunning(store.get(record.id)!, Date.now());
-            restarted = true;
+            await extractTarball(body, incoming, { maxUnpackedBytes: resolveTier(config.accounts.tiers, auth.account.tier).volumeMaxBytes, privateFiles: true });
+            fileCount = await countFiles(incoming);
           } catch {
-            await store.appendEvent(record.id, "app did not come back healthy after the data push — check `openpouch logs`", Date.now());
+            await transaction.discard();
+            return sendJson(res, 400, { ok: false, error: "invalid or oversized data archive; existing data is unchanged" });
           }
         }
-        return sendJson(res, 200, {
-          ok: true,
-          app: appName,
-          files: pushed.length,
-          restarted,
-          ...(wasRunning && !restarted ? { warning: "the app was stopped for the write but did not come back healthy — check logs" } : {}),
-        });
+        entered = true;
+        await group.enter();
+        await transaction.phase("quiesced");
+        await assertSafeTree(volumeDir);
+        if (body) {
+          await snapshotVolume(volumeDir, backup);
+          backupReady = true;
+          await transaction.phase("volume-backed-up", { volumeBackedUp: true });
+          changed = true;
+          await installVolume(incoming, volumeDir);
+          await transaction.phase("volume-replaced");
+        } else if (isList) {
+          const walk = async (dir: string): Promise<void> => {
+            for (const entry of await readdir(dir, { withFileTypes: true })) {
+              const full = join(dir, entry.name);
+              if (entry.isDirectory()) await walk(full);
+              else if (entry.isFile()) {
+                if (listing.length >= 100_000) throw new Error("inventory too large; use data pull");
+                const info = await stat(full);
+                listing.push({ path: relative(volumeDir, full), bytes: info.size, mtime: info.mtime.toISOString() });
+              }
+            }
+          };
+          await walk(volumeDir);
+          listing.sort((a, b) => a.path.localeCompare(b.path));
+        } else {
+          const file = await open(archive, "wx", 0o600); await file.close();
+          const tar = await spawnCollect("tar", ["-czf", archive, "-C", volumeDir, "."], { timeoutMs: 120_000 });
+          if (tar.code !== 0) throw new Error("backup archive could not be completed");
+        }
+        await group.resume(changed);
+        await store.appendEvent(record.id, body ? `data push (${body.length} bytes compressed) — committed after health check` : isList ? "data inventory (cold snapshot)" : "data pull (cold snapshot)", Date.now());
+        await transaction.commit();
+      } catch {
+        let recovered = false;
+        try {
+          if (changed) await group.enter();
+          if (changed && backupReady) await restoreVolume(backup, volumeDir);
+          if (entered) await group.resume();
+          if (changed) await store.appendEvent(record.id, "data push failed — previous data restored", Date.now());
+          await transaction.commit();
+          await transaction.discard();
+          recovered = true;
+        } catch {
+          mutations.recoveryRequired = true;
+          await transaction.phase("recovery-required").catch(() => {});
+        }
+        if (recovered) group.release();
+        return sendJson(res, recovered ? 422 : 503, { ok: false,
+          error: recovered ? "data operation failed; previous data and runtime state restored" : "data operation failed; operator recovery required",
+          rolledBack: recovered && changed, recoveryRequired: !recovered });
       }
-
-      return sendJson(res, 405, { ok: false, error: "method not allowed" });
+      group.release();
+      counters.bump("data", body ? "push" : isList ? "ls" : "pull");
+      try {
+        if (body || isList) {
+          await transaction.discard();
+          releases.get(res)?.();
+          return sendJson(res, 200, body ? { ok: true, app: appName, files: fileCount, restarted: group.wasRunning }
+            : { ok: true, app: appName, files: listing, totalBytes: listing.reduce((n, file) => n + file.bytes, 0) });
+        }
+        // The archive is complete and immutable and writers have resumed. A slow
+        // download must not hold the deployment mutation lease.
+        releases.get(res)?.();
+        res.writeHead(200, { "content-type": "application/gzip", "content-length": (await stat(archive)).size,
+          "cache-control": "no-store", "x-content-type-options": "nosniff" });
+        await pipeline(createReadStream(archive), res);
+      } finally {
+        if (!body && !isList) await transaction.discard();
+      }
+      return;
     }
 
     const claimMatch = /^\/api\/deployments\/([a-z0-9-]+)\/claim$/.exec(path);
@@ -691,7 +890,7 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
       if (!limiter.allow(clientIp(req), Date.now())) return sendJson(res, 429, { ok: false, error: "rate limit exceeded" });
       const body = await readJsonBody(req);
       const slug = asString(body?.slug);
-      if (!slug) return sendJson(res, 400, { ok: false, error: "missing slug" });
+      if (!slug || !/^[a-z0-9-]{1,100}$/.test(slug)) return sendJson(res, 400, { ok: false, error: "invalid slug" });
       const entry = {
         at: new Date().toISOString(),
         slug,
@@ -699,7 +898,14 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
         reporter: asString(body?.email)?.slice(0, 200) ?? "",
         ip: clientIp(req),
       };
-      await appendFile(join(config.dataDir, "reports.jsonl"), `${JSON.stringify(entry)}\n`, "utf8").catch(() => {});
+      const reportFile = await open(join(config.dataDir, "reports.jsonl"), constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+      try {
+        const info = await reportFile.stat();
+        if (!info.isFile() || info.nlink !== 1) throw new Error("unsafe report file");
+        await reportFile.chmod(0o600);
+        await reportFile.appendFile(`${JSON.stringify(entry)}\n`, "utf8");
+        await reportFile.sync();
+      } finally { await reportFile.close(); }
       return sendJson(res, 200, { ok: true, message: `report received — abuse contact: ${config.abuseContact}` });
     }
 
@@ -727,16 +933,36 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
       if (!billing) return sendJson(res, 503, { ok: false, error: "billing not enabled", fix: "Self-service billing is not live yet — capacity tiers are announced at https://openpouch.dev/#pricing." });
       const auth = accounts.resolveKey(parseBearer(req.headers.authorization), Date.now());
       if (!auth) return sendJson(res, 401, unauthorized());
+      if (auth.account.billing?.subscriptionId && auth.account.billing.status !== "cancelled") return sendJson(res, 409, { ok: false, error: "an existing subscription is already linked", fix: "Manage the existing subscription through billing support; do not purchase a second subscription for this account." });
       const body = await readJsonBody(req);
       const plan = asString(body?.plan);
       const available = Object.keys(config.billing.prices).sort();
-      if (!plan || !config.billing.prices[plan]) {
+      if (!plan || !Object.hasOwn(config.billing.prices, plan)) {
         return sendJson(res, 400, { ok: false, error: "unknown plan", fix: `Pass one of: ${available.join(", ")}.`, availablePlans: available });
       }
+      // A paused storefront must still accept signed lifecycle events, including
+      // cancellations and payments for links that already existed.
+      const unavailable = () => sendJson(res, 503, { ok: false, error: "new checkout links are temporarily unavailable",
+        fix: "Do not buy another plan to work around this. Contact support about capacity or an existing purchase." });
+      if (config.billing.checkoutPaused || mutations.recoveryRequired) return unavailable();
+      const disk = await statfs(config.dataDir, { bigint: true }).catch(() => undefined);
+      if (!disk) return unavailable();
+      // Re-read after the asynchronous request and disk checks.
+      const buyer = accounts.resolveKey(parseBearer(req.headers.authorization), Date.now());
+      if (!buyer || buyer.account.id !== auth.account.id) return sendJson(res, 401, unauthorized());
+      if (buyer.account.billing && buyer.account.billing.status !== "cancelled") {
+        return sendJson(res, 409, { ok: false, error: "an existing subscription is already linked" });
+      }
+      const current = accounts.capacityTiers();
+      if (!current) return unavailable();
+      // An existing manual grant will be replaced by the purchased tier.
+      const plans = current.filter((p) => p.id !== buyer.account.id);
+      plans.push({ id: buyer.account.id, tier: plan });
+      if (mutations.recoveryRequired || !hasCheckoutCapacity(config, store.list(), plans, disk.bavail * disk.bsize)) return unavailable();
       const founderPricing =
         config.billing.gaDate !== "" &&
         Date.parse(auth.account.createdAt) < Date.parse(config.billing.gaDate) &&
-        config.billing.founderPrices[plan] !== undefined;
+        Object.hasOwn(config.billing.founderPrices, plan);
       const priceId = founderPricing ? config.billing.founderPrices[plan]! : config.billing.prices[plan]!;
       try {
         const checkout = await billing.createCheckout({ accountId: auth.account.id, tier: plan, priceId, founderPricing });
@@ -749,7 +975,7 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
           summary: `Checkout link for the ${plan} plan${founderPricing ? " (founder pricing)" : ""}: hand this URL to the human who pays — payment happens in the browser at our Merchant of Record, never through an agent. The tier updates automatically after payment; verify with \`openpouch whoami\`.`,
         });
       } catch (err) {
-        deps.log?.(`billing checkout failed: ${(err as Error).message}`);
+        deps.log?.("billing checkout failed");
         return sendJson(res, 502, { ok: false, error: "checkout could not be created", fix: "Try again shortly; if it persists, the billing provider may be misconfigured." });
       }
     }
@@ -766,19 +992,27 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
       const event = billing.verifyWebhook(raw, sigHeader, nowHook);
       if (!event) return sendJson(res, 403, { ok: false, error: "invalid signature" });
       if (billingEventIds.has(event.eventId)) return sendJson(res, 200, { ok: true, duplicate: true });
-      billingEventIds.set(event.eventId, nowHook);
       if (!event.type.startsWith("subscription.")) return sendJson(res, 200, { ok: true, ignored: "event type" });
-      if (!event.accountId || !accounts.getAccount(event.accountId)) {
-        deps.log?.(`billing webhook: no matching account (event ${event.eventId}, type ${event.type})`);
-        return sendJson(res, 200, { ok: true, ignored: "no account reference" });
-      }
-      const account = accounts.getAccount(event.accountId)!;
+      if (!event.subscriptionId) return sendJson(res, 200, { ok: true, ignored: "no subscription reference" });
+      const releaseBilling = billingMutations.acquire();
+      if (!releaseBilling) { res.setHeader("retry-after", "2"); return sendJson(res, 503, { ok: false, error: "billing state busy; retry" }); }
+      try {
+      // Existing provider subscription IDs are authoritative, including legacy subscriptions without new proof.
+      const linked = accounts.findBySubscription(event.subscriptionId);
+      const account = linked ?? (event.accountId ? accounts.getAccount(event.accountId) : undefined);
+      if (!account || account.status !== "active") return sendJson(res, 200, { ok: true, ignored: "no verified account binding" });
+      if (!linked && account.billing?.subscriptionId && account.billing.subscriptionId !== event.subscriptionId && account.billing.status !== "cancelled") return sendJson(res, 200, { ok: true, ignored: "different active subscription" });
+      if (account.billing?.appliedEventIds?.includes(event.eventId)) return sendJson(res, 200, { ok: true, duplicate: true });
       const lastApplied = account.billing?.lastEventAt;
       if (lastApplied && Date.parse(event.occurredAt) < Date.parse(lastApplied)) {
         return sendJson(res, 200, { ok: true, ignored: "stale event" });
       }
       const cancelled = event.type === "subscription.canceled" || event.status === "canceled";
       const pastDue = event.status === "past_due";
+      if (!cancelled && !pastDue && event.status !== "active") return sendJson(res, 200, { ok: true, ignored: "non-active subscription status" });
+      if (!linked && (cancelled || pastDue)) return sendJson(res, 200, { ok: true, ignored: "subscription not previously active" });
+      if (!cancelled && !pastDue && (!event.tier || !Object.hasOwn(config.accounts.tiers, event.tier))) return sendJson(res, 200, { ok: true, ignored: "unknown or ambiguous price" });
+      if (!cancelled && !pastDue && event.founderPricing && !(config.billing.gaDate && Date.parse(account.createdAt) < Date.parse(config.billing.gaDate))) return sendJson(res, 200, { ok: true, ignored: "account is not eligible for founder pricing" });
       const state: BillingState = {
         provider: config.billing.provider || "paddle",
         customerId: event.customerId,
@@ -786,18 +1020,21 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
         plan: cancelled ? undefined : (event.tier ?? account.billing?.plan),
         status: cancelled ? "cancelled" : pastDue ? "past_due" : "active",
         renewsAt: event.renewsAt,
-        founderPricing: event.founderPricing || account.billing?.founderPricing,
+        founderPricing: event.founderPricing ?? account.billing?.founderPricing,
         lastEventAt: event.occurredAt,
+        appliedEventIds: [...(account.billing?.appliedEventIds ?? []), event.eventId].slice(-256),
       };
       // Tier rules (§4.4): cancelled → back to free, NON-destructively (apps and
       // volumes stay; only new work above free limits hits the honest 429).
       // past_due → tier unchanged (the MoR runs dunning). active → the paid tier.
       const tier = cancelled ? DEFAULT_ACCOUNT_TIER : pastDue ? undefined : event.tier;
-      await accounts.applyBilling(event.accountId, tier, state);
+      await accounts.applyBilling(account.id, tier, state);
+      billingEventIds.set(event.eventId, nowHook);
       if (cancelled) counters.bump("cancels");
       else if (tier) counters.bump("upgrades");
-      deps.log?.(`billing: ${event.type} → account ${event.accountId} tier=${tier ?? "(unchanged)"} status=${state.status}`);
+      deps.log?.(`billing: ${event.type} → account ${account.id} tier=${tier ?? "(unchanged)"} status=${state.status}`);
       return sendJson(res, 200, { ok: true });
+      } finally { releaseBilling(); }
     }
 
     // ── B3: account + API-key surface. Every route is agent-usable — no human
@@ -823,15 +1060,11 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
       if (rawClaim !== undefined) {
         const claimId = asString((rawClaim as Record<string, unknown>)?.id);
         const claimToken = asString((rawClaim as Record<string, unknown>)?.token);
-        const record = claimId ? store.get(claimId) : undefined;
-        const valid =
-          record !== undefined &&
-          record.status === "live" &&
-          record.accountId === undefined &&
-          claimToken !== undefined &&
-          constantTimeEqual(claimToken, record.claimToken);
-        if (!valid) return sendJson(res, 400, { ok: false, error: "invalid-claim", fix: "The save link is invalid, spent, or the preview is gone — deploy again for a fresh one." });
-        claim = { deploymentId: claimId!, claimToken: claimToken! };
+        if (!claimId || !claimToken || !store.canClaim(claimId, claimToken, Date.now())) {
+          return sendJson(res, 400, { ok: false, error: "invalid-claim",
+            fix: "Check the original save link and openpouch list. Contact support if you still need this address." });
+        }
+        claim = { deploymentId: claimId, claimToken };
       }
 
       const created = await accounts.createPendingEmail(email, now, claim);
@@ -845,15 +1078,16 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
             const slug = store.get(claim.deploymentId)?.slug ?? claim.deploymentId;
             await mailer.sendBindConfirm({ to: canonicalEmail(email), slug, appUrl: `https://${slug}.${config.baseDomain}`, confirmUrl });
           }
-          return sendJson(res, 201, { ok: true, message: "check your email to confirm — the app will stay live while it's used" });
+          return sendJson(res, 201, { ok: true, message: "check your email and confirm the original address. Saving requires an available app slot and a valid preview." });
         }
         return sendJson(res, created.reason === "invalid-email" ? 400 : 409, { ok: false, error: created.reason });
       }
       counters.bump("signups");
       const verifyUrl = `${config.accounts.publicBase}/api/accounts/verify?account=${created.account.id}&token=${created.token}`;
-      await mailer.sendVerification({ to: email, verifyUrl, accountId: created.account.id });
+      await mailer.sendVerification({ to: email, verifyUrl, accountId: created.account.id,
+        ...(claim ? { previewHost: `${claim.deploymentId}.${config.baseDomain}` } : {}) });
       if (claim) {
-        return sendJson(res, 201, { ok: true, message: "check your email to confirm — the app will stay live while it's used" });
+        return sendJson(res, 201, { ok: true, message: "check your email and confirm the original address. Saving requires an available app slot and a valid preview." });
       }
       return sendJson(res, 201, {
         ok: true,
@@ -863,54 +1097,68 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
       });
     }
 
-    // Verify email → activate + issue the first API key (shown once). Token comes
-    // from the JSON body (POST, agent flow) or the query (GET, human clicks link).
-    if (path === "/api/accounts/verify" && (method === "POST" || method === "GET")) {
-      const body = method === "POST" ? await readJsonBody(req) : null;
-      const acctId = asString(body?.account) ?? url.searchParams.get("account") ?? "";
-      const token = asString(body?.token) ?? url.searchParams.get("token") ?? "";
+    // Recovery requests never reveal whether an email is registered. Existing
+    // keys remain valid until the inbox token is explicitly confirmed by POST.
+    if (method === "POST" && path === "/api/accounts/recovery") {
+      if (!limiter.allow(clientIp(req), Date.now())) return sendJson(res, 429, { ok: false, error: "rate limit exceeded" });
+      const body = await readJsonBody(req);
+      const email = asString(body?.email);
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) return sendJson(res, 400, { ok: false, error: "invalid email" });
+      const pending = await accounts.createRecoveryRequest(email, Date.now());
+      if (pending) {
+        await mailer.sendVerification({ to: canonicalEmail(email), accountId: pending.account.id, purpose: "recovery",
+          verifyUrl: `${config.accounts.publicBase}/api/accounts/recovery?account=${pending.account.id}&token=${pending.token}` });
+      }
+      return sendJson(res, 202, { ok: true, message: "If this email belongs to an active account, a recovery link has been sent. Confirming it replaces all existing account keys." });
+    }
+    if (method === "GET" && (path === "/api/accounts/verify" || path === "/api/accounts/recovery" || path === "/api/accounts/bind")) {
+      const recovery = path.endsWith("/recovery");
+      const bind = path.endsWith("/bind");
+      return sendHtml(res, 200, emailActionBody(bind ? "Save this app" : recovery ? "Replace account keys" : "Activate your account",
+        bind ? "/api/accounts/bind" : "/api/accounts/verify", url.searchParams.get("account") ?? "", url.searchParams.get("token") ?? "",
+        recovery ? "This replaces every existing API key for this account. Your apps and data are kept." : "Opening this page does not change your account. Confirm below, or let your agent complete the same action by POST."));
+    }
+
+    // Verify/recover by explicit POST only. JSON is the agent flow; the inert
+    // email landing page submits a form requesting the HTML result.
+    if (path === "/api/accounts/verify" && method === "POST") {
+      const body = await readActionBody(req);
+      const html = body?.responseFormat === "html";
+      const acctId = asString(body?.account) ?? "";
+      const token = asString(body?.token) ?? "";
       const nowVerify = Date.now();
       const result = await accounts.verifyEmail(acctId, token, nowVerify);
       if (!result.ok) {
         const status = result.reason === "not-found" ? 404 : result.reason === "already-active" ? 409 : 403;
-        if (method === "GET") return sendHtml(res, status, `<h1>openpouch 🦘</h1><p class="err">Verification failed: ${result.reason}.</p>`);
+        if (html) return sendHtml(res, status, `<h1>openpouch 🦘</h1><p class="err">Verification failed: ${result.reason}.</p><p>For a lost key, request a recovery email with <code>openpouch signup --email &lt;your-email&gt; --recover</code>.</p>`);
         return sendJson(res, status, { ok: false, error: result.reason });
       }
-      counters.bump("activations");
+      if (!result.recovered) counters.bump("activations");
       // Claim-page signup (D25): tie the deferred deployment to the fresh account.
       // Honest on failure — the preview may have expired while the mail sat unread.
-      let boundNote = "";
-      let boundSlug: string | undefined;
-      if (result.claim) {
-        const bound = await store.bindToAccount(result.claim.deploymentId, result.account.id, nowVerify);
-        if (bound.ok) {
-          counters.bump("claims", "account");
-          boundSlug = bound.record.slug;
-          boundNote = `<p class="ok">Your app <strong>${escapeHtml(bound.record.slug)}</strong> is now tied to this account — it stays live while it's used.</p>`;
-        } else {
-          boundNote = `<p class="muted">The preview you were saving had already expired — deploy again and it will be tied to this account automatically when you use your API key.</p>`;
-        }
-      }
-      if (method === "GET") return sendHtml(res, 200, keyIssuedBody(result.key, `Account activated`) + boundNote, "openpouch — account activated");
-      return sendJson(res, 200, { ok: true, key: result.key, account: accounts.view(result.account), ...(boundSlug ? { boundDeployment: boundSlug } : {}) });
+      const saved = result.claim ? await savePreview(result.claim, result.account) : undefined;
+      const note = !saved ? "" : saved.ok ? savedPreviewBody(saved.record, config) : unsavedPreviewBody(saved.reason);
+      if (html) return sendHtml(res, 200, keyIssuedBody(result.key, result.recovered ? "Account access recovered — previous keys revoked" : "Account activated") + note, "openpouch — account access");
+      return sendJson(res, 200, { ok: true, key: result.key, account: accounts.view(result.account),
+        ...(result.recovered ? { recovered: true } : {}),
+        ...(!saved ? {} : saved.ok ? { boundDeployment: saved.record.slug } : { previewNotSaved: saved.reason }) });
     }
 
     // Mail-confirmed bind (D25 claim-page path for an EXISTING account): the
-    // one-time link from the bind-confirm email. Human surface (GET from inbox).
-    if (method === "GET" && path === "/api/accounts/bind") {
-      const acctId = url.searchParams.get("account") ?? "";
-      const token = url.searchParams.get("token") ?? "";
+    // one-time inbox token, confirmed by POST after the inert GET landing page.
+    if (method === "POST" && path === "/api/accounts/bind") {
+      const body = await readActionBody(req);
+      const acctId = asString(body?.account) ?? "";
+      const token = asString(body?.token) ?? "";
       const nowBind = Date.now();
       const confirmed = await accounts.confirmBind(acctId, token, nowBind);
       if (!confirmed.ok) {
-        return sendHtml(res, confirmed.reason === "not-found" ? 404 : 403, `<h1>openpouch 🦘</h1><p class="err">This link is invalid, spent, or expired.</p><p class="muted">Ask your agent to deploy again, or restart from the claim page.</p>`);
+        return sendHtml(res, confirmed.reason === "not-found" ? 404 : 403, `<h1>openpouch 🦘</h1><p class="err">This link is invalid, spent, or expired.</p><p class="muted">Check the original address in your account with <code>openpouch list</code> before trying to save it again.</p>`);
       }
-      const bound = await store.bindToAccount(confirmed.claim.deploymentId, confirmed.account.id, nowBind);
-      if (!bound.ok) {
-        return sendHtml(res, 410, `<h1>openpouch 🦘</h1><p class="err">That preview is gone${bound.reason === "other-account" ? " — it already belongs to a different account" : " (it expired before you confirmed)"}.</p><p class="muted">Deploy again with your API key and the new app is tied to your account automatically.</p>`);
-      }
-      counters.bump("claims", "account");
-      return sendHtml(res, 200, `<h1>openpouch 🦘</h1><p class="ok">Done — <strong>${escapeHtml(bound.record.slug)}</strong> is tied to your account.</p><p>It stays live while it's used: any visit resets the clock. After ~90 days without a single request you'll get a heads-up email a week before it expires.</p>`, "openpouch — app saved");
+      const bound = await savePreview(confirmed.claim, confirmed.account);
+      if (!bound.ok) return sendHtml(res, bound.reason === "capacity" ? 429 : 410,
+        `<h1>openpouch 🦘</h1>${unsavedPreviewBody(bound.reason)}`, "openpouch — check your preview");
+      return sendHtml(res, 200, `<h1>openpouch 🦘</h1>${savedPreviewBody(bound.record, config)}`, "openpouch — app saved");
     }
 
     // GitHub OAuth start → redirect to GitHub (503 dormant unless configured).
@@ -1004,7 +1252,7 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
       const body = await readJsonBody(req);
       if (adminAcct[2] === "tier") {
         const tier = asString(body?.tier);
-        if (!tier || !config.accounts.tiers[tier]) return sendJson(res, 400, { ok: false, error: "unknown tier" });
+        if (!tier || !Object.hasOwn(config.accounts.tiers, tier)) return sendJson(res, 400, { ok: false, error: "unknown tier" });
         const r = await accounts.setTier(acctId, tier);
         return sendJson(res, r.ok ? 200 : 404, r.ok ? { ok: true, accountId: acctId, tier } : { ok: false, error: "not-found" });
       }
@@ -1018,37 +1266,16 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
     const claimPage = /^\/claim\/([a-z0-9-]+)$/.exec(path);
     if (claimPage && method === "GET") {
       const r = store.get(claimPage[1]!);
-      if (!r) return sendHtml(res, 404, `<h1>openpouch 🦘</h1><p>This preview is gone or never existed (unclaimed previews vanish after 72h).</p>`);
+      if (!r || r.shadowFor !== undefined || r.status !== "live" || (r.accountId === undefined && !(Date.parse(r.expiresAt) > Date.now()))) {
+        return sendHtml(res, 404, `<h1>openpouch 🦘</h1><p>This preview is unavailable. Check the original address and your account before publishing again.</p>`);
+      }
       return sendHtml(res, 200, claimBody(r, config), "Claim your openpouch preview");
     }
 
     return sendJson(res, 404, { ok: false, error: "no such route" });
   }
 
-  function parseEnvHeader(req: IncomingMessage): Record<string, string> | undefined {
-    // The app's env vars/secrets, base64(JSON) in x-openpouch-env. Validated
-    // defense-in-depth (the CLI validates too); the VALUES are NEVER logged (D7).
-    const h = req.headers["x-openpouch-env"];
-    if (typeof h !== "string" || h === "") return undefined;
-    let obj: unknown;
-    try {
-      obj = JSON.parse(Buffer.from(h, "base64").toString("utf8"));
-    } catch {
-      return undefined;
-    }
-    if (obj === null || typeof obj !== "object" || Array.isArray(obj)) return undefined;
-    const out: Record<string, string> = {};
-    let bytes = 0;
-    for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
-      if (typeof v !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) continue;
-      bytes += k.length + v.length + 2;
-      if (Object.keys(out).length >= 50 || bytes > 4096) break;
-      out[k] = v;
-    }
-    return Object.keys(out).length > 0 ? out : undefined;
-  }
-
-  async function createDeployment(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  async function createDeployment(req: IncomingMessage, res: ServerResponse, targetSlug?: string): Promise<void> {
     const now = Date.now();
     const ip = clientIp(req);
 
@@ -1068,6 +1295,11 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
     }
     // `requireKey` (default off) can gate the whole lane behind a key (abuse
     // lever); even then it is a 401 with a create-a-key fix, never a CAPTCHA (R8).
+    if (targetSlug !== undefined && !auth) return sendJson(res, 401, unauthorized());
+    const baseRevision = req.headers["x-openpouch-base-revision"];
+    if (targetSlug === undefined && baseRevision !== undefined) {
+      return sendJson(res, 400, { ok: false, error: "a base revision requires the exact update route" });
+    }
     if (config.accounts.requireKey && !auth) {
       return sendJson(res, 401, {
         ok: false,
@@ -1075,6 +1307,7 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
         fix: "Create one: POST /api/accounts (email) or GET /api/auth/github/start, then send Authorization: Bearer <key>.",
       });
     }
+    if (await capacity()) return storageRefused(res);
     if (!auth && !limiter.allow(ip, now)) {
       return sendJson(res, 429, { ok: false, error: "rate limit exceeded — try later" });
     }
@@ -1089,17 +1322,17 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
     }
     if (body.length === 0) return sendJson(res, 400, { ok: false, error: "empty body — send a gzipped tarball" });
 
-    // Global ceiling: protect the box from disk exhaustion even within rate limits.
-    if (store.list().length >= config.maxDeployments) {
-      return sendJson(res, 503, { ok: false, error: "instant lane at capacity — try again later" });
-    }
-
     const hintHeader = req.headers["x-openpouch-project"];
     const hint = typeof hintHeader === "string" ? hintHeader : undefined;
-    const appEnv = parseEnvHeader(req); // env vars for a dynamic app (D7: values never logged)
+    const healthHeader = req.headers["x-openpouch-health-path"];
+    const healthPath = typeof healthHeader === "string" ? healthHeader : undefined;
+    if (healthPath !== undefined && (!healthPath.startsWith("/") || healthPath.startsWith("//") || /[\s#\\]/.test(healthPath) || Buffer.byteLength(healthPath) > 2048)) {
+      return sendJson(res, 400, { ok: false, error: "invalid health path; use a local absolute path without whitespace or fragments" });
+    }
+    const appEnv = decodeAppEnvironment(req.headers["x-openpouch-env"]); // env vars for a dynamic app (D7: values never logged)
     // L10/always-on flags (staged 0.3.0) — both are PAID capabilities, enforced below.
     const wantsVolume = req.headers["x-openpouch-volume"] === "1";
-    const wantsAlwaysOn = req.headers["x-openpouch-always-on"] === "1";
+    let wantsAlwaysOn = req.headers["x-openpouch-always-on"] === "1";
 
     // L12: named-app identity — a redeploy of the same (account, app) UPDATES the
     // existing record behind its stable slug/URL instead of minting a fresh one.
@@ -1117,12 +1350,51 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
       return sendJson(res, 403, {
         ok: false,
         error: "named apps (a stable URL across redeploys) need an account",
-        fix: "Sign up (openpouch signup), set your API key, then retry the same deploy — or drop --app for an anonymous one-off preview.",
+        fix: "Sign in to the owning account and verify the original URL. Use openpouch signup only for a new account. Keep --app and use --update-only for a revision.",
       });
     }
 
+    let existingApp = auth && appName !== undefined ? store.findApp(auth.account.id, appName) : undefined;
+    if (targetSlug !== undefined) {
+      if (!auth) return sendJson(res, 401, unauthorized());
+      if (!appName) return sendJson(res, 400, { ok: false, error: "update requires an app name" });
+      const owned = store.listOwned(auth.account.id);
+      const target = owned.find((r) => r.id === targetSlug && r.slug === targetSlug);
+      if (!target || !(Date.parse(target.expiresAt) > Date.now())) {
+        return sendJson(res, 404, { ok: false, error: "no live deployment with this slug on your account",
+          fix: "Check openpouch list --json. Keep --update-only to avoid creating a different URL." });
+      }
+      if ((target.app !== undefined && target.app !== appName) || owned.some((r) => r.app === appName && r.id !== target.id)) {
+        return sendJson(res, 409, { ok: false, error: "app name and target slug conflict",
+          fix: "Keep the existing name for a named app. For an unnamed link use an unused name on this account." });
+      }
+      if (wantsVolume && !target.volumeProject) {
+        return sendJson(res, 409, { ok: false, error: "targeted updates cannot attach new storage",
+          fix: "Check server state and back up any data first. Preserve the existing storage configuration." });
+      }
+      // Serialized with code replacement, including ordinary name-based updates.
+      // An old archive cannot replace a revision accepted since the owner's GET.
+      if (typeof baseRevision !== "string" || !/^[a-f0-9]{32}$/.test(baseRevision)) {
+        return sendJson(res, 400, { ok: false, error: "a valid base revision is required",
+          fix: "Review the current revision in openpouch list --json and the source it represents." });
+      }
+      if (target.revision !== baseRevision) {
+        return sendJson(res, 409, { ok: false, code: "revision_conflict", error: "the live revision changed",
+          fix: "Stop and reconcile the latest source with the owner. Never retry by changing only the revision or removing --update-only." });
+      }
+      wantsAlwaysOn ||= target.alwaysOn === true;
+      existingApp = target;
+    }
+
+    // Accounted for like the dynamic and per-owner limits below. A replacement
+    // takes no new persistent slot. Its temporary build still needs disk space.
+    if (store.list().length - (existingApp ? 1 : 0) >= config.maxDeployments) {
+      return sendJson(res, 503, { ok: false, error: "instant lane at capacity — try again later" });
+    }
+
+    if (await capacity()) return storageRefused(res);
     // Extract into a temp dir first, then atomically move to the slug dir.
-    const tmpDir = join(store.sitesDir, `.tmp-${randomBytes(8).toString("hex")}`);
+    const tmpDir = join(store.stagingDir, `upload-${randomBytes(8).toString("hex")}`);
     await mkdir(tmpDir, { recursive: true });
     let fileCount: number;
     try {
@@ -1137,12 +1409,28 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
       return sendJson(res, 400, { ok: false, error: "tarball contained no files" });
     }
 
-    // M2: decide static vs dynamic. With the dynamic lane off, every upload is static (M1 behaviour).
-    const classification = config.dynamicEnabled ? await classifyUpload(tmpDir) : { kind: "static" as const };
+    // Disabled execution is not permission to publish server/build source as files.
+    let classification: Awaited<ReturnType<typeof classifyUpload>>;
+    try { classification = await classifyUpload(tmpDir); }
+    catch {
+      await rm(tmpDir, { recursive: true, force: true });
+      return sendJson(res, 400, { ok: false, error: "invalid or unreadable package.json", fix: "Upload valid source or a completed static output directory." });
+    }
+    if (!config.dynamicEnabled && classification.kind !== "static") {
+      await rm(tmpDir, { recursive: true, force: true });
+      return sendJson(res, 503, { ok: false, error: "this upload requires a build or dynamic runtime, which is disabled", fix: "Upload a completed static build, or use an instance with the dynamic lane enabled." });
+    }
     const isDynamic = classification.kind === "dynamic";
+    if (!isDynamic && Object.keys(appEnv ?? {}).length > 0) {
+      await rm(tmpDir, { recursive: true, force: true });
+      return sendJson(res, 400, { ok: false, error: "runtime environment variables require a dynamic app", fix: "Build static assets locally with the required public build configuration; never place private runtime secrets in public assets." });
+    }
 
-    // L12: is this an UPDATE of an existing named app?
-    const existingApp = auth && appName !== undefined ? store.findApp(auth.account.id, appName) : undefined;
+    if (targetSlug !== undefined && existingApp?.kind !== (isDynamic ? "dynamic" : "static")) {
+      await rm(tmpDir, { recursive: true, force: true });
+      return sendJson(res, 409, { ok: false, error: "targeted updates cannot change the app kind",
+        fix: "Check the folder and start script. An existing server needs the complete server project." });
+    }
 
     // B3: per-account quota for keyed deploys (rate, concurrency, size). Anonymous
     // traffic is bounded by the per-IP limiter (above) + the global caps (below).
@@ -1174,24 +1462,24 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
         sendJson(res, 403, { ok: false, error, fix });
       };
       if (!auth) {
-        return deny("volumes and always-on need an account with a paid plan", "Sign up (openpouch signup), then upgrade: openpouch upgrade --plan starter.");
+        return deny("volumes and always-on need an account with a paid plan", "Check ownership and plan rights with openpouch whoami. Stop if the required option is unavailable.");
       }
       const tier = resolveTier(config.accounts.tiers, auth.account.tier);
       if (wantsVolume && (tier.volumeMaxBytes <= 0 || !isDynamic)) {
         return deny(
           tier.volumeMaxBytes <= 0 ? `persistent /data volumes are not part of the ${tier.name} tier` : "volumes only apply to dynamic (server) apps",
-          tier.volumeMaxBytes <= 0 ? "Upgrade to a paid plan: openpouch upgrade --plan <name>." : "Deploy a Node app (with a server entry) to use /data.",
+          tier.volumeMaxBytes <= 0 ? "Check your plan rights with openpouch whoami. Do not change plans or omit required options to retry." : "Deploy a Node app (with a server entry) to use /data.",
         );
       }
       if (wantsAlwaysOn) {
         if (!isDynamic) return deny("always-on only applies to dynamic (server) apps", "Static sites are always served; no container to keep warm.");
-        if (tier.maxAlwaysOn <= 0) return deny(`always-on is not part of the ${tier.name} tier`, "Upgrade to a paid plan: openpouch upgrade --plan <name>.");
+        if (tier.maxAlwaysOn <= 0) return deny(`always-on is not part of the ${tier.name} tier`, "Check your plan rights with openpouch whoami. Do not change plans or omit required options to retry.");
         // L12: an update of an app that is already always-on must not count itself.
         const ownedAlwaysOn = store.listOwned(auth.account.id).filter((r) => r.alwaysOn === true && r.id !== existingApp?.id).length;
         if (ownedAlwaysOn >= tier.maxAlwaysOn) {
           return deny(
             `you already run ${ownedAlwaysOn} always-on app(s); the ${tier.name} tier allows ${tier.maxAlwaysOn}`,
-            "Free a slot (openpouch list, then redeploy one without --always-on or delete it) — or use a higher tier.",
+            "Check openpouch list and your always-on limit. Do not change another app or remove an existing guarantee to retry.",
           );
         }
       }
@@ -1211,9 +1499,10 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
     // L12 UPDATE PATH: build + health-check the new content on a short-lived
     // internal shadow record — the live app keeps serving untouched until the
     // new version has PROVEN itself, then the content swaps behind the same URL.
-    if (existingApp !== undefined && auth) {
+    if (existingApp !== undefined && auth && appName !== undefined) {
       return updateNamedApp(res, {
         existing: existingApp,
+        appName,
         accountId: auth.account.id,
         tmpDir,
         classification,
@@ -1221,12 +1510,14 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
         bytes: body.length,
         fileCount,
         appEnv,
+        healthPath,
         wantsVolume,
         wantsAlwaysOn,
         now,
       });
     }
 
+    if (targetSlug !== undefined) throw new Error("targeted update lost its target");
     const record = await store.create({
       hint: appName ?? hint,
       bytes: body.length,
@@ -1234,38 +1525,62 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
       now,
       kind: recordKind,
       ...(auth ? { accountId: auth.account.id } : {}),
-      ...(wantsVolume && auth ? { volumeProject: sanitizeHint(appName ?? hint) } : {}),
+      ...(wantsVolume && auth ? { volumeProject: appName ?? sanitizeHint(hint) } : {}),
       ...(wantsAlwaysOn && auth ? { alwaysOn: true } : {}),
       ...(appName !== undefined && auth ? { app: appName } : {}),
     });
+    if (healthPath !== undefined) await store.update(record.id, { healthPath });
     if (auth) await accounts.recordDeploy(auth.account.id, now);
     counters.bump("deploys", recordKind);
     counters.bump("deploys", auth ? "keyed" : "anon");
     await rename(tmpDir, store.siteDir(record.slug));
 
+    // A failed first publication has no accepted predecessor. Only discard
+    // private state after teardown and removal have succeeded. Retain recovery
+    // material if the container, registry or private cleanup is uncertain.
+    const rejectFirst = async (lane: "dynamic" | "build" | "static", error: unknown): Promise<void> => {
+      try {
+        const removed = await store.remove(record.id, { force: true });
+        if (!removed.ok) throw new Error("initial publication was not removed");
+        if (orchestrator && lane === "dynamic") await orchestrator.discardRuntime(record.slug);
+        if (orchestrator && lane === "build") orchestrator.setMaintenance([record.slug], false);
+      } catch {
+        mutations.recoveryRequired = true;
+        counters.bump("rejectedFirst", "recovery");
+        return sendJson(res, 503, { ok: false, error: "initial deployment cleanup requires operator recovery",
+          recoveryRequired: true, fix: "Stop and contact support. Do not retry with a different name." });
+      }
+      counters.bump("rejectedFirst", lane);
+      if (lane === "static") {
+        return sendJson(res, 422, { ok: false, error: "static publication failed; no files were accepted for public serving" });
+      }
+      const reason = error instanceof DeployFailedError ? error.message : "deployment could not be completed";
+      const logs = error instanceof DeployFailedError ? error.logs.slice(0, 4000) : "";
+      const action = lane === "dynamic" ? "dynamic deploy" : "static build";
+      return sendJson(res, 422, { ok: false, error: `${action} failed: ${reason}`, logs });
+    };
+
     if (classification.kind === "dynamic" && orchestrator) {
       try {
         await orchestrator.deployDynamic(record, classification, store.siteDir(record.slug), appEnv);
-      } catch (err) {
-        await store.remove(record.id, { force: true });
-        const logs = err instanceof DeployFailedError ? err.logs : "";
-        return sendJson(res, 422, { ok: false, error: `dynamic deploy failed: ${(err as Error).message}`, logs: logs.slice(0, 4000) });
-      }
+      } catch (err) { return rejectFirst("dynamic", err); }
     } else if (classification.kind === "static-build" && orchestrator) {
       // Unbuilt static SPA: build it, then serve the build output as files (L9).
       try {
         await orchestrator.buildStatic(record, classification, store.siteDir(record.slug));
-      } catch (err) {
-        await store.remove(record.id, { force: true });
-        const logs = err instanceof DeployFailedError ? err.logs : "";
-        return sendJson(res, 422, { ok: false, error: `static build failed: ${(err as Error).message}`, logs: logs.slice(0, 4000) });
-      }
+      } catch (err) { return rejectFirst("build", err); }
+    }
+
+    if (record.kind === "static") {
+      try { await store.publishStatic(record.slug); }
+      catch (err) { return rejectFirst("static", err); }
     }
 
     // All lanes converge here only once the app is actually servable (dynamic
     // container healthy / static build done / plain files renamed into place) —
     // the event log must not claim "live" any earlier (Codex OP-002, 2026-07-13).
     await store.appendEvent(record.id, "status: live", Date.now());
+    counters.bump("publishedFirst", recordKind);
 
     // Ownership decides the retention story ONCE, server-side (Codex F-01,
     // 2026-07-12): an account-owned deploy is already saved — a claim link on
@@ -1276,6 +1591,7 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
       ok: true,
       id: record.id,
       slug: record.slug,
+      revision: record.revision,
       url: `https://${record.slug}.${config.baseDomain}`,
       ownership: owned ? "account" : "anonymous",
       expiryPolicy: owned ? "rolling-while-used" : "fixed",
@@ -1288,25 +1604,24 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
       expiresAt: record.expiresAt,
       status: record.status,
       kind: record.kind,
+      storage: storageCapability(record),
+      envVarNames: record.kind === "dynamic" ? Object.keys(appEnv ?? {}).sort() : [],
       ...(record.app !== undefined ? { app: record.app, updated: false } : {}),
     });
   }
 
   /**
-   * L12: update a named app behind its stable URL. The new content was already
-   * extracted to `tmpDir`; it is built + health-checked on a transient SHADOW
-   * record first — the live app keeps serving until the new version has proven
-   * itself. Static content then swaps atomically (dir rename); a dynamic app
-   * gets a short stop-swap-start window (seconds — installs/builds already
-   * happened on the shadow) with an automatic rollback to the previous version
-   * if the new container fails to start. Env vars are runtime-only (D7): an
-   * update applies the REQUEST's env; a rollback restarts the previous version
-   * without env, exactly like a box-restart reconcile.
+   * L12: build a shadow before replacing a named app behind its stable URL.
+   * The transaction stops all volume writers, snapshots code/public/env/data,
+   * and accepts the new runtime only after root + custom health return 200.
+   * A failed acceptance restores the previous generation or quarantines the
+   * app when safety is uncertain. Cold updates can interrupt availability.
    */
   async function updateNamedApp(
     res: ServerResponse,
     u: {
       existing: NonNullable<ReturnType<Store["get"]>>;
+      appName: string;
       accountId: string;
       tmpDir: string;
       classification: { kind: "static" } | Awaited<ReturnType<typeof classifyUpload>>;
@@ -1314,188 +1629,204 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
       bytes: number;
       fileCount: number;
       appEnv?: Record<string, string>;
+      healthPath?: string;
       wantsVolume: boolean;
       wantsAlwaysOn: boolean;
       now: number;
     },
   ): Promise<void> {
     const { existing } = u;
-    const appName = existing.app ?? "app";
+    if (!orchestrator && existing.kind === "dynamic") {
+      await rm(u.tmpDir, { recursive: true, force: true });
+      return sendJson(res, 503, { ok: false, error: "dynamic runtime unavailable; existing app was left untouched" });
+    }
+    const appName = u.appName;
     const appUrl = `https://${existing.slug}.${config.baseDomain}`;
-    await store.appendEvent(existing.id, `update accepted (${u.fileCount} files, ${u.bytes} bytes, ${u.recordKind})`, u.now);
-
-    // The shadow inherits the app's operating class (volume key MUST stay stable
-    // so /data survives the update; always-on survives too) — new flags may add.
-    const volumeProject =
-      existing.volumeProject ?? (u.wantsVolume ? sanitizeHint(appName) : undefined);
-    const shadow = await store.create({
-      hint: appName,
-      bytes: u.bytes,
-      fileCount: u.fileCount,
-      now: u.now,
-      kind: u.recordKind,
-      accountId: u.accountId,
-      shadowFor: existing.id,
-      ...(volumeProject !== undefined ? { volumeProject } : {}),
-      ...(u.wantsAlwaysOn || existing.alwaysOn === true ? { alwaysOn: true } : {}),
+    const oldSnapshot = structuredClone(existing);
+    let oldEnv: Record<string, string> | undefined;
+    try { oldEnv = existing.kind === "dynamic" && orchestrator ? await orchestrator.getRuntimeEnv(existing) : {}; }
+    catch {
+      if (existing.runtimeStatus !== "failed" || u.appEnv === undefined) {
+        await rm(u.tmpDir, { recursive: true, force: true });
+        return sendJson(res, 422, { ok: false, error: "previous runtime configuration is unavailable; restore it before updating", app: appName, url: appUrl });
+      }
+    }
+    const nextEnv = u.appEnv ?? oldEnv ?? {};
+    const volumeProject = existing.volumeProject ?? (u.wantsVolume ? appName : undefined);
+    const volumeRecord = { ...existing, ...(volumeProject !== undefined ? { volumeProject } : {}) };
+    const group = maintenanceGroup(volumeRecord);
+    const transaction = await FileTransaction.begin(store.dataDir, {
+      operation: "app-update", slug: existing.slug, record: oldSnapshot, previousEnv: oldEnv,
+      volumeKey: volumeProject ? `${u.accountId}/${volumeProject}` : undefined,
     });
-    await accounts.recordDeploy(u.accountId, u.now);
-    counters.bump("updates", u.recordKind);
-    counters.bump("updates", "keyed");
-    await rename(u.tmpDir, store.siteDir(shadow.slug));
-
-    // Build lanes on the shadow — the exact same code paths as a fresh deploy.
+    const oldDir = transaction.path("previous-site");
+    const backup = transaction.path("previous-volume");
+    const appDir = store.siteDir(existing.slug);
+    const publication = store.publicSiteDir(existing.slug);
+    const previousPublic = transaction.path("previous-public");
+    let stagedPublic: string | undefined;
+    let oldPublicMoved = false;
+    let newPublicInstalled = false;
+    let shadow: DeploymentRecord | undefined;
+    let volumeDir: string | undefined;
+    let volumeBackedUp = false;
+    let oldMoved = false;
+    let newMoved = false;
+    let oldRemoved = false;
+    let entered = false;
+    let started: { containerId: string; hostPort: number; readyMs: number } | undefined;
     try {
+      await store.appendEvent(existing.id, `update accepted (${u.fileCount} files, ${u.bytes} bytes, ${u.recordKind})`, u.now);
+      // Build only: an unaccepted version must never execute against live data.
+      shadow = await store.create({ hint: appName, bytes: u.bytes, fileCount: u.fileCount, now: u.now,
+        kind: u.recordKind, accountId: u.accountId, shadowFor: existing.id });
+      await store.update(shadow.id, { healthPath: u.healthPath ?? existing.healthPath });
+      await transaction.phase("building", { shadow: shadow.slug });
+      await accounts.recordDeploy(u.accountId, u.now);
+      await rename(u.tmpDir, store.siteDir(shadow.slug));
       if (u.classification.kind === "dynamic" && orchestrator) {
-        await orchestrator.deployDynamic(shadow, u.classification, store.siteDir(shadow.slug), u.appEnv);
+        await orchestrator.deployDynamic(shadow, u.classification, store.siteDir(shadow.slug), nextEnv, true);
       } else if (u.classification.kind === "static-build" && orchestrator) {
         await orchestrator.buildStatic(shadow, u.classification, store.siteDir(shadow.slug));
       }
-    } catch (err) {
-      // The live app never stopped serving. Surface the shadow's build output on
-      // the app's own log (so `openpouch logs <app>` shows WHY), then clean up.
-      const failLogs = err instanceof DeployFailedError ? err.logs : "";
-      await store.appendEvents(existing.id, shadow.events.slice(2).map((e) => e.message), Date.now());
-      await store.appendEvent(existing.id, "update failed — the previous version is still live", Date.now());
-      await store.remove(shadow.id, { force: true }); // deployDynamic already tore down its container/port
-      return sendJson(res, 422, {
-        ok: false,
-        error: `app update failed: ${(err as Error).message} — the previous version is still live at ${appUrl}`,
-        logs: failLogs.slice(0, 4000),
-        app: appName,
-        url: appUrl,
-      });
-    }
-
-    // The new version has proven itself on the shadow — adopt it behind the stable URL.
-    const oldSnapshot = { ...existing };
-    const appDir = store.siteDir(existing.slug);
-    const oldDir = `${appDir}.old-${randomBytes(4).toString("hex")}`;
-    const buildEvents = shadow.events.slice(2).map((e) => e.message);
-    let swapped = false;
-    let rolledBack = false;
-    let rollbackDown = false;
-
-    if (u.recordKind === "dynamic" && orchestrator) {
-      // Stop-swap-start: the shadow proved install/build/start/health. Its
-      // container is discarded (it mounts the shadow dir); the app's own
-      // container restarts on the swapped dir in seconds — node_modules and
-      // build output are already in place, no install runs again.
-      await orchestrator.releaseContainer(shadow);
-      if (oldSnapshot.kind === "dynamic") await orchestrator.releaseContainer(oldSnapshot);
+      await transaction.phase("built");
+      entered = true;
+      await group.enter();
+      volumeDir = await orchestrator?.ensureVolumeDir(volumeRecord);
+      if (volumeDir) {
+        await snapshotVolume(volumeDir, backup);
+        volumeBackedUp = true;
+      }
+      await transaction.phase("quiesced", { volumeBackedUp });
+      if (oldSnapshot.kind === "dynamic" && orchestrator) {
+        await orchestrator.releaseContainer(oldSnapshot);
+        oldRemoved = true;
+      }
       await rename(appDir, oldDir);
+      oldMoved = true;
+      await transaction.phase("old-site-moved");
       await rename(store.siteDir(shadow.slug), appDir);
-      try {
-        const started = await orchestrator.startFreshContainer(existing.slug, {
-          startCmd: shadow.startCmd ?? "npm start",
-          ...(u.appEnv ? { env: u.appEnv } : {}),
-          volumeRecord: { ...existing, kind: "dynamic", ...(volumeProject !== undefined ? { volumeProject } : {}) },
-        });
-        await store.update(existing.id, {
-          kind: "dynamic",
-          containerId: started.containerId,
-          hostPort: started.hostPort,
-          runtimeStatus: "running",
-          startCmd: shadow.startCmd,
-          bytes: u.bytes,
-          fileCount: u.fileCount,
-          ...(volumeProject !== undefined ? { volumeProject } : {}),
-          ...(shadow.alwaysOn === true ? { alwaysOn: true } : {}),
-        });
-        await store.appendEvents(existing.id, buildEvents, Date.now());
-        await store.appendEvent(
-          existing.id,
-          `updated → live (container ${started.containerId.slice(0, 12)}, port ${started.hostPort}, swap took ${started.readyMs} ms)`,
-          Date.now(),
-        );
-        swapped = true;
-      } catch (err) {
-        // Automatic rollback: discard the new content, put the old dir back,
-        // and (if the previous version was dynamic) restart it from startCmd —
-        // the same recovery path a box-restart reconcile uses.
-        rolledBack = true;
-        const failLogs = err instanceof DeployFailedError ? err.logs : "";
-        await rm(appDir, { recursive: true, force: true });
-        await rename(oldDir, appDir);
-        if (oldSnapshot.kind === "dynamic" && oldSnapshot.startCmd !== undefined) {
-          try {
-            const back = await orchestrator.startFreshContainer(existing.slug, {
-              startCmd: oldSnapshot.startCmd,
-              volumeRecord: oldSnapshot,
-            });
-            await store.update(existing.id, {
-              containerId: back.containerId,
-              hostPort: back.hostPort,
-              runtimeStatus: "running",
-            });
-          } catch {
-            rollbackDown = true;
-            await store.update(existing.id, { runtimeStatus: "failed" });
-          }
-        }
-        await store.appendEvents(existing.id, buildEvents, Date.now());
-        await store.appendEvent(
-          existing.id,
-          rollbackDown
-            ? "update start failed AND the rollback could not start — the app is down; redeploy to recover"
-            : "update start failed — rolled back to the previous version",
-          Date.now(),
-        );
-        await store.remove(shadow.id, { force: true });
-        await orchestrator.syncRoutes();
-        return sendJson(res, 422, {
-          ok: false,
-          error: rollbackDown
-            ? `app update failed to start and the rollback could not start — the app is DOWN; redeploy to recover`
-            : `app update failed to start — rolled back to the previous version at ${appUrl}`,
-          logs: failLogs.slice(0, 4000),
-          app: appName,
-          url: appUrl,
+      newMoved = true;
+      await transaction.phase("new-site-installed");
+      if (u.recordKind === "dynamic" && orchestrator) {
+        started = await orchestrator.startFreshContainer(existing.slug, {
+          startCmd: shadow.startCmd ?? "npm start", env: nextEnv,
+          volumeRecord: { ...volumeRecord, kind: "dynamic", readiness: "http-200", alwaysOn: u.wantsAlwaysOn, healthPath: shadow.healthPath },
         });
       }
-      await rm(oldDir, { recursive: true, force: true });
-      await orchestrator.syncRoutes();
-    } else {
-      // Static (plain or built on the shadow): a pure dir swap — the edge serves
-      // the new files immediately; there is no downtime window at all.
-      if (oldSnapshot.kind === "dynamic" && orchestrator) await orchestrator.releaseContainer(oldSnapshot);
-      await rename(appDir, oldDir);
-      await rename(store.siteDir(shadow.slug), appDir);
-      await rm(oldDir, { recursive: true, force: true });
+      if (u.recordKind === "static") stagedPublic = await store.stagePublication(existing.slug);
+      await transaction.phase("publication-ready", { hadPublic: existsSync(publication) });
+      if (existsSync(publication)) { await rename(publication, previousPublic); oldPublicMoved = true; }
+      if (stagedPublic) { await rename(stagedPublic, publication); newPublicInstalled = true; }
+      await transaction.phase("publication-installed");
       await store.update(existing.id, {
-        kind: "static",
-        bytes: u.bytes,
-        fileCount: u.fileCount,
-        runtimeStatus: undefined,
-        containerId: undefined,
-        hostPort: undefined,
-        startCmd: undefined,
+        app: appName, kind: u.recordKind, bytes: u.bytes, fileCount: u.fileCount, volumeProject,
+        revision: randomBytes(16).toString("hex"),
+        alwaysOn: u.recordKind === "dynamic" && u.wantsAlwaysOn,
+        containerId: started?.containerId, hostPort: started?.hostPort,
+        runtimeStatus: started ? "running" : undefined,
+        readiness: started ? "http-200" : undefined,
+        startCmd: started ? shadow.startCmd : undefined, healthPath: started ? shadow.healthPath : undefined,
       });
-      await store.appendEvents(existing.id, buildEvents, Date.now());
-      await store.appendEvent(existing.id, "updated → live (static files swapped, zero downtime)", Date.now());
-      if (oldSnapshot.kind === "dynamic" && orchestrator) await orchestrator.syncRoutes();
-      swapped = true;
+      await group.resume();
+      await orchestrator?.syncRoutes();
+      await store.appendEvents(existing.id, shadow.events.slice(2).map((event) => event.message), Date.now());
+      await store.appendEvent(existing.id, "updated → live (code, data and runtime accepted)", Date.now());
+      await store.touchActivity(existing.id, Date.now());
+      await transaction.commit();
+    } catch (error) {
+      const failLogs = error instanceof DeployFailedError ? error.logs : "";
+      let restored = false;
+      try {
+        if (error instanceof UnsafeRuntimeError) throw error;
+        // Stop every resumed writer again before touching the rollback snapshot.
+        if (started && orchestrator) {
+          await orchestrator.releaseContainer({ ...volumeRecord, ...started });
+          await store.update(existing.id, { runtimeStatus: "stopped" });
+        }
+        if (newMoved) await group.enter();
+        if (newPublicInstalled) await rm(publication, { recursive: true, force: true });
+        if (oldPublicMoved) await rename(previousPublic, publication);
+        if (stagedPublic) await rm(stagedPublic, { recursive: true, force: true });
+        if (oldMoved) {
+          if (newMoved) await rm(appDir, { recursive: true, force: true });
+          await rename(oldDir, appDir);
+        }
+        if (volumeBackedUp && volumeDir) await restoreVolume(backup, volumeDir);
+        await store.restoreRecord({ ...oldSnapshot,
+          ...(entered && oldSnapshot.kind === "dynamic" && oldSnapshot.runtimeStatus !== "failed" ? { runtimeStatus: "stopped" as const } : {}) });
+        if (oldRemoved && oldSnapshot.kind === "dynamic" && oldSnapshot.runtimeStatus !== "failed" && orchestrator) {
+          if (!oldEnv || !oldSnapshot.startCmd) throw new Error("previous runtime cannot be reconstructed");
+          const back = await orchestrator.startFreshContainer(existing.slug, { startCmd: oldSnapshot.startCmd, env: oldEnv, volumeRecord: oldSnapshot, restoringPrevious: true });
+          await store.update(existing.id, { containerId: back.containerId, hostPort: back.hostPort, runtimeStatus: "running" });
+          if (oldSnapshot.runtimeStatus !== "running") await orchestrator.stopContainer(store.get(existing.id)!, Date.now());
+        }
+        if (entered) await group.resume();
+        await orchestrator?.syncRoutes();
+        if (shadow) await store.appendEvents(existing.id, shadow.events.slice(2).map((event) => event.message), Date.now());
+        await store.appendEvent(existing.id, entered ? "update failed — previous code, data and runtime restored" : "update failed — the previous version is still live", Date.now());
+        await transaction.commit();
+        restored = true;
+      } catch {
+        mutations.recoveryRequired = true;
+        await transaction.phase("recovery-required").catch(() => {});
+      }
+      if (restored) {
+        group.release();
+        if (shadow) { await store.remove(shadow.id, { force: true }); await orchestrator?.discardRuntime(shadow.slug); }
+        await rm(u.tmpDir, { recursive: true, force: true });
+        await transaction.discard();
+      }
+      return sendJson(res, restored ? 422 : 503, { ok: false,
+        error: restored ? (entered ? "app update failed — previous code, data and runtime restored" : "app update failed — the previous version is still live") : "app update failed; operator recovery required",
+        logs: failLogs.slice(0, 4000), app: appName, url: appUrl, rolledBack: restored && entered, recoveryRequired: !restored });
     }
+    group.release();
+    // Commit is durable before cleanup. A cleanup interruption cannot roll back
+    // accepted data; startup may finish deleting a committed transaction.
+    if (shadow) { await store.remove(shadow.id, { force: true }); await orchestrator?.discardRuntime(shadow.slug); }
+    if (u.recordKind === "static") await orchestrator?.discardRuntime(existing.slug);
+    await transaction.discard();
+    counters.bump("updates", u.recordKind); counters.bump("updates", "keyed");
+    if (oldSnapshot.app === undefined) counters.bump("namedExisting", u.recordKind);
+    const fresh = store.get(existing.id)!;
+    return sendJson(res, 201, { ok: true, id: fresh.id, slug: fresh.slug, url: appUrl, revision: fresh.revision,
+      ownership: "account", expiryPolicy: "rolling-while-used", expiresAt: fresh.expiresAt,
+      ...(fresh.healthPath !== undefined ? { healthPath: fresh.healthPath } : {}),
+      status: "live", kind: u.recordKind, app: appName, updated: true, storage: storageCapability(fresh), envVarNames: u.recordKind === "dynamic" ? Object.keys(nextEnv).sort() : [] });
+  }
 
-    // An update is use: the rolling expiry heals (D25).
-    await store.touchActivity(existing.id, Date.now());
-    await store.remove(shadow.id, { force: true }); // its dir path was renamed away — rm is force-safe
-    const fresh = store.get(existing.id);
-    void swapped;
-    void rolledBack;
-    return sendJson(res, 201, {
-      ok: true,
-      id: existing.id,
-      slug: existing.slug,
-      url: appUrl,
-      ownership: "account",
-      expiryPolicy: "rolling-while-used",
-      expiresAt: fresh?.expiresAt ?? existing.expiresAt,
-      status: "live",
-      kind: u.recordKind,
-      app: appName,
-      updated: true,
-    });
+  /** Stop all containers sharing the volume, including legacy unnamed deploys.
+   * The global mutation lease excludes updates/deletes; maintenance excludes
+   * proxy wakes and capacity/idle eviction while files are being copied. */
+  function maintenanceGroup(record: DeploymentRecord) {
+    const records = store.list().filter((candidate) => candidate.id === record.id ||
+      (record.volumeProject !== undefined && candidate.accountId === record.accountId && candidate.volumeProject === record.volumeProject));
+    const running = records.filter((candidate) => candidate.kind === "dynamic" && candidate.runtimeStatus === "running").map((candidate) => candidate.id);
+    const slugs = records.map((candidate) => candidate.slug);
+    return {
+      wasRunning: running.includes(record.id),
+      async enter() {
+        orchestrator?.setMaintenance(slugs, true);
+        for (const candidate of records) {
+          const current = store.get(candidate.id);
+          if (current) await orchestrator?.stopContainer(current, Date.now());
+        }
+      },
+      async resume(validateData = false) {
+        for (const id of running) {
+          const current = store.get(id);
+          if (current?.kind === "dynamic" && orchestrator) await orchestrator.ensureRunning(current, Date.now(), validateData ? "validate-data" : "resume");
+        }
+      },
+      release() { orchestrator?.setMaintenance(slugs, false); },
+    };
+  }
+
+  async function readActionBody(req: IncomingMessage): Promise<Record<string, unknown> | null> {
+    if (req.headers["content-type"]?.split(";")[0]?.trim() !== "application/x-www-form-urlencoded") return readJsonBody(req);
+    try { return Object.fromEntries(new URLSearchParams((await readBody(req, 64 * 1024)).toString("utf8"))); }
+    catch { return null; }
   }
 
   async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown> | null> {
@@ -1503,7 +1834,7 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
       const raw = await readBody(req, 64 * 1024);
       if (raw.length === 0) return null;
       const parsed = JSON.parse(raw.toString("utf8"));
-      return typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : null;
+      return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
     } catch {
       return null;
     }
@@ -1516,12 +1847,15 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
     config,
     orchestrator,
     sweep: async (now = Date.now()): Promise<string[]> => {
+      const release = mutations.acquire();
+      if (!release) return [];
+      try {
       // D25 order matters: ingest static-lane activity BEFORE judging inactivity,
       // so a visit that already happened can never lose to the reaper.
       if (staticActivity) {
         for (const slug of await staticActivity.collect()) await store.touchActivity(slug, now);
       }
-      const { removed, warned } = await store.sweep(now);
+      const { removed, warned } = await store.sweep(now, { staticActivityMeasured: staticActivity?.measurementComplete ?? false });
       for (const r of removed) counters.bump("expiries", r.accountId ? "inactive90d" : r.claimed ? "claimed7d" : "anon", now);
       if (orchestrator) await orchestrator.onRemoved(removed, now);
       for (const record of warned) {
@@ -1530,7 +1864,10 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
         if (!email) continue; // github-only account: no mail channel — list/inspect still show expiresAt (R2/R3)
         await mailer
           .sendInactivityWarning({ to: email, slug: record.slug, appUrl: `https://${record.slug}.${config.baseDomain}`, expiresAt: record.expiresAt })
-          .then(() => counters.bump("inactivityWarnMails", undefined, now))
+          .then(async () => {
+            await store.markInactivityWarned(record.id, record.expiresAt, now);
+            counters.bump("inactivityWarnMails", undefined, now);
+          })
           .catch((e) => deps.log?.(`inactivity warning mail for ${record.slug} failed: ${(e as Error).message}`));
       }
       // Bound the in-memory maps over the box's lifetime (cheap, runs every 5 min).
@@ -1538,6 +1875,7 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
       for (const [state, exp] of oauthStates) if (exp <= now) oauthStates.delete(state);
       for (const [id, seen] of billingEventIds) if (now - seen > 48 * 3_600_000) billingEventIds.delete(id);
       return removed.map((r) => r.slug);
+      } finally { release(); }
     },
   };
 }
@@ -1552,6 +1890,7 @@ body{margin:0;font:16px/1.6 ui-sans-serif,system-ui,-apple-system,Segoe UI,Robot
 h1{font-size:2rem;margin:0 0 .25rem}
 .tag{color:#8a7fa8;font-size:.95rem;margin:0 0 1.5rem}
 pre{background:#efe9e2;padding:1rem 1.25rem;border-radius:.6rem;overflow:auto;font-size:.95rem}
+pre.check{white-space:pre-wrap;overflow-wrap:anywhere;user-select:all}
 pre.key{white-space:pre-wrap;word-break:break-all;user-select:all;-webkit-user-select:all}
 code{background:#efe9e2;padding:.1rem .35rem;border-radius:.3rem;font-size:.9em}
 pre code{background:none;padding:0}
@@ -1559,7 +1898,13 @@ a{color:#6c4ad6;font-weight:600}
 .muted{color:#8a7fa8;font-size:.9rem}
 button{font:inherit;font-weight:600;background:#6c4ad6;color:#fff;border:0;border-radius:.5rem;padding:.6rem 1.2rem;cursor:pointer}
 button:disabled{opacity:.5;cursor:default}
-.ok{color:#2f9e44;font-weight:600}.err{color:#e03131;font-weight:600}
+.card{min-width:0;overflow-wrap:anywhere}
+input[type=email]{font:inherit;padding:.55rem .8rem;border-radius:.5rem;border:1px solid #82798c;width:100%;margin:.3rem 0 .7rem}
+code{overflow-wrap:anywhere}
+.muted,.tag{color:#655c76}
+.ok{color:#216437;font-weight:600}.err{color:#a12727;font-weight:600}
+@media(max-width:32rem){body{padding:1.1rem}h1{font-size:1.75rem}}
+@media(prefers-color-scheme:dark){.muted,.tag{color:#c6bbd1}.ok{color:#91dca8}.err{color:#ffafac}a{color:#c4b8ff}}
 `;
 
 function pageShell(title: string, inner: string): string {
@@ -1569,19 +1914,51 @@ function pageShell(title: string, inner: string): string {
 }
 
 function landingBody(cfg: RunConfig): string {
-  return `<h1>openpouch 🦘</h1>
-<p class="tag">We never ask if you're human.</p>
-<p>Agent-native hosting: deploy any folder to a live URL in one command. No account, no dashboard, no CAPTCHA. The agent deploys; your human claims the link.</p>
-<pre><code>npx openpouch deploy</code></pre>
-<p class="muted">You get a <code>*.${cfg.baseDomain}</code> preview + a claim link. Unclaimed previews vanish after 72&nbsp;hours.</p>
-<p>Open source · built for agents, not walled against them → <a href="https://github.com/openpouch/openpouch">github.com/openpouch/openpouch</a></p>`;
+  const signup = cfg.accounts.requireKey
+    ? "An account key is required to deploy on this host."
+    : "A new preview can start without an account. Anonymous previews normally expire after 72 hours. Keep the private save link out of chat.";
+  const runtime = cfg.dynamicEnabled
+    ? "Choose static files, a supported build or a Node.js server."
+    : "Upload prebuilt static files. Node.js is disabled on this host.";
+  return `<h1>OpenPouch 🦘</h1>
+<p class="tag">Share a public preview from your own project folder.</p>
+<h2>Need a new link?</h2>
+<p>${runtime} ${signup}</p>
+<p>Check <a href="/api/availability">current capacity</a> without uploading a file. With a compatible CLI pointed at this host, run</p>
+<pre class="check"><code>openpouch availability --json</code></pre>
+<p>Use the <a href="https://github.com/openpouch/openpouch/blob/main/docs/HARNESSES.md#use-the-050-release" rel="noreferrer">0.5.0 installation guide</a> for the CLI and MCP server. The 0.4.0 client predates this command.</p>
+<p>Continue only if the relevant lane is open and the project is safe to share publicly. A check does not reserve a place. Review private files and get permission before uploading. Verify the app before sharing the link.</p>
+<h2>Already shared the link?</h2>
+<p>Use <code>openpouch list --json</code> on the owning account. Match the exact URL and check <code>supportsExactUpdate</code>. Use <code>--update-only</code> only with a compatible client and a backup. A new deploy can change the address.</p>
+<p class="muted">If the link or update option is missing, stop and contact support. Never send a key or private save link.</p>
+<p><a href="https://github.com/openpouch/openpouch">OpenPouch source and setup</a></p>`;
+}
+
+/** Only show link-specific instructions after the inbox and preview proofs passed. */
+function savedPreviewBody(record: DeploymentRecord, cfg: RunConfig): string {
+  const host = escapeHtml(`${record.slug}.${cfg.baseDomain}`);
+  const slug = escapeHtml(record.slug);
+  return `<p class="ok"><strong>${host}</strong> is tied to your account.</p>
+<h2>Keep this address for the next revision</h2>
+<ol><li>On your own computer, run <code>openpouch list --json</code> with the owning account. Match the full address above and check for <code>supportsExactUpdate</code> set to <code>true</code>.</li>
+<li>Use the current app name. If the link has no name yet, pick an unused one. Back up files first. A change can interrupt sessions and replace server files.</li>
+<li>Match the listed <code>revision</code> with the last preview from this project. If there is no local revision, review the current source with its owner before supplying <code>--if-revision</code>. If revisions disagree, stop and reconcile the changes.</li>
+<li>Only after reviewing the complete project, use <code>--app</code> with that name and <code>--update-only ${slug}</code> on a compatible CLI, or ask your agent to use <code>openpouch_update</code>. Verify the same address after the change.</li></ol>
+<p class="muted">Missing the link or the update option? Stop and contact support. A fresh deploy can create another URL. Keep keys and private links out of chat.</p>`;
+}
+
+function unsavedPreviewBody(reason: "unavailable" | "capacity"): string {
+  const detail = reason === "capacity"
+    ? "The account has no available slot for this preview. Check your limits and retry from the original save link while it is still valid."
+    : "The original save link is no longer available. Check the original address in your account.";
+  return `<p class="err">This request did not save the preview.</p><p>${detail} Run <code>openpouch list</code> or contact support before publishing again. A new upload can create a different URL.</p>`;
 }
 
 function claimBody(record: NonNullable<ReturnType<Store["get"]>>, cfg: RunConfig): string {
   const url = `https://${record.slug}.${cfg.baseDomain}`;
-  if (record.claimed) {
+  if (record.claimed || record.accountId !== undefined) {
     const accountNote = record.accountId
-      ? `<p class="ok">✓ Tied to an account — it stays live while it's used.</p>`
+      ? `<p class="ok">Tied to an account.</p><p>To keep this address for a revision, find it in <code>openpouch list</code> on the owning account first. Contact support if it is missing.</p>`
       : `<p class="ok">✓ Already claimed.</p><p class="muted">Expires ${record.expiresAt}.</p>`;
     return `<h1>openpouch 🦘</h1><p>Preview <a href="${url}">${record.slug}.${cfg.baseDomain}</a></p>
 ${accountNote}`;
@@ -1592,39 +1969,39 @@ ${accountNote}`;
   return `<h1>Keep this preview 🦘</h1>
 <p>Preview <a href="${url}">${record.slug}.${cfg.baseDomain}</a></p>
 <h2 style="font-size:1.1rem;margin:1.2rem 0 .2rem">Keep it live with a free account</h2>
-<p class="muted">Your app stays up while it's used — it only expires after ~90 days without a single visit (we email you a week before).</p>
-<p><input id="em" type="email" placeholder="you@example.com" style="font:inherit;padding:.55rem .8rem;border-radius:.5rem;border:1px solid #bbb;min-width:16rem;max-width:100%"> <button id="ab" onclick="acct()">Keep it live</button></p>
+<p class="muted">Choose this if you plan to update the same address. Saving uses an available app slot. The usual inactivity window is ${cfg.persistence.inactivityMs / 86_400_000} days. Check the address in your account after confirming.</p>
+<form id="save"><label for="em">Account email</label><input id="em" type="email" placeholder="you@example.com" autocomplete="email" required><button id="ab" type="submit" disabled>Keep it live</button></form>
 <h2 style="font-size:1.1rem;margin:1.2rem 0 .2rem">Or just keep it 7 days</h2>
-<p class="muted">No account: extends it to 7 days and returns a management token (to delete it later).</p>
-<p><button id="b" onclick="claim()">Claim for 7 days</button></p>
-<p id="out" class="muted"></p>
+<p class="muted">Choose once. This option uses your save link without adding the preview to an account. It cannot be used for account updates. Keep the private management token for deletion.</p>
+<p><button id="b" type="button" disabled>Claim for 7 days</button></p>
+<p id="out" class="muted" role="status" aria-live="polite"></p>
+<noscript>Enable JavaScript to save this preview. Keep the full save link private.</noscript>
 <script>
-var out=document.getElementById('out');
+var out=document.getElementById('out'), email=document.getElementById('em');
+var accountButton=document.getElementById('ab'), quickButton=document.getElementById('b');
 var token=new URLSearchParams(location.search).get('token');
-async function acct(){
-  var b=document.getElementById('ab'),em=document.getElementById('em').value.trim();
-  if(!token){out.innerHTML='<span class="err">Missing claim token in the link.</span>';return}
-  if(!em){out.innerHTML='<span class="err">Enter your email first.</span>';return}
-  b.disabled=true;out.textContent='Sending…';
+function busy(value){accountButton.disabled=value;quickButton.disabled=value;email.disabled=value}
+function message(text,kind){out.textContent=text;out.className=kind}
+busy(!token);if(!token){message('Open the original private save link to continue.','err')}
+document.getElementById('save').addEventListener('submit',function(e){e.preventDefault();save(true)});
+quickButton.addEventListener('click',function(){save(false)});
+async function save(account){
+  if(!token || accountButton.disabled)return;
+  var em=email.value.trim();
+  if(account && !em){message('Enter your email first.','err');return}
+  busy(true);message(account?'Sending…':'Claiming…','muted');
+  var path=account?'/api/accounts':'/api/deployments/${record.id}/claim';
+  var body=account?{email:em,claim:{id:'${record.id}',token:token}}:{token:token};
   try{
-    var r=await fetch('${cfg.publicBase}/api/accounts',
-      {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:em,claim:{id:'${record.id}',token:token}})});
+    var r=await fetch('${cfg.publicBase}'+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body),redirect:'error'});
     var d=await r.json();
-    if(d.ok){out.innerHTML='<span class="ok">✓ Check your inbox — one click there ties the app to your account.</span>'}
-    else{out.innerHTML='<span class="err">'+(d.error||r.status)+(d.fix?' — '+d.fix:'')+'</span>';b.disabled=false}
-  }catch(e){out.innerHTML='<span class="err">Network error.</span>';b.disabled=false}
-}
-async function claim(){
-  var b=document.getElementById('b');
-  if(!token){out.innerHTML='<span class="err">Missing claim token in the link.</span>';return}
-  b.disabled=true;out.textContent='Claiming…';
-  try{
-    var r=await fetch('${cfg.publicBase}/api/deployments/${record.id}/claim',
-      {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token:token})});
-    var d=await r.json();
-    if(d.ok){out.innerHTML='<span class="ok">✓ Claimed until '+d.expiresAt+'.</span><br><span class="muted">Management token (save it): <code>'+d.mgmtToken+'</code></span>'}
-    else{out.innerHTML='<span class="err">Could not claim: '+(d.error||r.status)+'</span>';b.disabled=false}
-  }catch(e){out.innerHTML='<span class="err">Network error.</span>';b.disabled=false}
+    if(!r.ok||!d.ok){
+      message((d.error||'Could not save this preview.')+(d.fix?' — '+d.fix:''),'err');busy(false);return
+    }
+    if(account){message('Check your inbox and confirm the email to save this link. Then check the address in openpouch list.','ok');return}
+    message('Claimed until '+d.expiresAt+'. Save this private management token now. Do not share it. ','ok');
+    var code=document.createElement('code');code.textContent=d.mgmtToken;out.appendChild(code)
+  }catch(e){message('The result is unknown. Check your inbox and the original link before trying again.','err');busy(false)}
 }
 </script>`;
 }
@@ -1658,7 +2035,7 @@ function keyIssuedBody(key: string, heading: string): string {
 <p>Your API key — <strong>save it now, it is shown only once</strong>:</p>
 <pre class="key"><code id="opkey">${escapeHtml(key)}</code></pre>
 <p><button type="button" id="copy">Copy key</button> <span id="copied" class="ok" hidden>✓ Copied to clipboard</span></p>
-<p class="muted">Give it to your agent as <code>OPENPOUCH_API_KEY</code> or write it to <code>~/.openpouch/openpouch-run.key</code> (chmod 600). The agent then deploys against your account's quota.</p>
+<p class="muted">Store it privately in <code>~/.openpouch/openpouch-run.key</code> (chmod 600) or set <code>OPENPOUCH_API_KEY</code> locally. Keep it out of chat, source files and shared screens.</p>
 <script>
 (function(){
   var btn=document.getElementById('copy'),code=document.getElementById('opkey'),ok=document.getElementById('copied');
@@ -1677,7 +2054,7 @@ function keyIssuedBody(key: string, heading: string): string {
 
 function sendHtml(res: ServerResponse, status: number, bodyInner: string, title = "openpouch"): void {
   const doc = pageShell(title, bodyInner);
-  res.writeHead(status, { "content-type": "text/html; charset=utf-8" });
+  res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-frame-options": "DENY", "x-content-type-options": "nosniff" });
   res.end(doc);
 }
 
@@ -1708,7 +2085,7 @@ p{margin:0;color:#555;line-height:1.5}</style></head>
 }
 
 function sendUnavailable(res: ServerResponse, status: number, heading: string, detail: string): void {
-  res.writeHead(status, { "content-type": "text/html; charset=utf-8" });
+  res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-frame-options": "DENY", "x-content-type-options": "nosniff" });
   res.end(unavailablePage(heading, detail));
 }
 
@@ -1717,4 +2094,15 @@ function sendUnavailable(res: ServerResponse, status: number, heading: string, d
  *  (proxy `onUnavailable`) — funnel here so the surface stays identical. */
 function send502Unavailable(res: ServerResponse): void {
   sendUnavailable(res, 502, "Site temporarily unavailable", "This site is temporarily unavailable. Please try again in a few moments.");
+}
+
+
+/** An inert GET surface. No automatic fetch, token consumption or key issuance. */
+function emailActionBody(title: string, action: string, account: string, token: string, explanation: string): string {
+  return `<h1>${escapeHtml(title)}</h1><p>${escapeHtml(explanation)}</p>
+<form method="post" action="${escapeHtml(action)}">
+<input type="hidden" name="account" value="${escapeHtml(account)}">
+<input type="hidden" name="token" value="${escapeHtml(token)}">
+<input type="hidden" name="responseFormat" value="html">
+<button type="submit">${escapeHtml(title)}</button></form>`;
 }

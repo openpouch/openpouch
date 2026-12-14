@@ -2,15 +2,16 @@ import {
   evaluateAction,
   findUsableApproval,
   type ActionClass,
+  type ApprovalRequest,
   type EnvironmentName,
   type Policy,
 } from "@openpouch/core";
 import {
   getApproverSecret,
-  loadApprovals,
   newApprovalRequest,
   saveApprovals,
   signatureValid,
+  withApprovals,
 } from "./approvals.js";
 import { EXIT, errorResult, type CliContext, type CommandResult } from "./shared.js";
 import { approvalRequiredSummary } from "./summary.js";
@@ -31,6 +32,8 @@ export async function passPolicyGate(
   action: ActionClass,
   serviceId: string,
   rerunCommand: string,
+  scope?: ApprovalRequest["scope"],
+  beforeConsume?: () => Promise<CommandResult | undefined>,
 ): Promise<GateOutcome> {
   const decision = evaluateAction(policy, environment, action);
 
@@ -48,12 +51,14 @@ export async function passPolicyGate(
 
   if (decision === "allowed") return { ok: true };
 
+  try { return await withApprovals(ctx.cwd, async (approvals): Promise<GateOutcome> => {
   const now = new Date();
-  const approvals = await loadApprovals(ctx.cwd);
-  const usable = findUsableApproval(approvals, { action, environment, serviceId }, now);
+  const usable = findUsableApproval(approvals, { action, environment, serviceId, ...(scope ? { scope } : {}) }, now);
   const secret = await getApproverSecret(false, ctx.env["OPENPOUCH_HOME"]);
 
   if (usable !== undefined && secret !== undefined && signatureValid(usable, secret)) {
+    const blocked = await beforeConsume?.();
+    if (blocked) return { ok: false, result: blocked };
     usable.status = "consumed";
     await saveApprovals(ctx.cwd, approvals);
     return {
@@ -69,9 +74,10 @@ export async function passPolicyGate(
       r.action === action &&
       r.environment === environment &&
       r.serviceId === serviceId &&
+      JSON.stringify(r.scope) === JSON.stringify(scope) &&
       new Date(r.expiresAt).getTime() > now.getTime(),
   );
-  const request = pending ?? newApprovalRequest({ action, environment, serviceId }, now);
+  const request = pending ?? newApprovalRequest({ action, environment, serviceId, ...(scope ? { scope } : {}) }, now);
   if (pending === undefined) {
     approvals.requests.push(request);
     await saveApprovals(ctx.cwd, approvals);
@@ -100,4 +106,7 @@ export async function passPolicyGate(
       ],
     },
   };
+  }); } catch {
+    return { ok: false, result: errorResult(EXIT.MANIFEST, "env", "approval state is unavailable, invalid, or locked", "Check the private .openpouch state; preserve it and retry after the other command stops. Recover a stale approvals.lock only with all related commands stopped.") };
+  }
 }

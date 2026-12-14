@@ -2,7 +2,7 @@
 
 Thanks for your interest! openpouch is open source (Apache-2.0) and built in the open. This guide is intentionally light — it covers what you need to make a good change.
 
-> **Status:** technical preview. APIs, file formats, and the CLI surface may still change between `0.2.x` releases. Open an issue to discuss anything substantial before you build it.
+> **Status:** technical preview. APIs, file formats, and the CLI surface may still change between pre-1.0 releases. Open an issue to discuss anything substantial before you build it.
 
 ## Ways to contribute
 
@@ -30,14 +30,15 @@ docs/              # product documentation (start at docs/INDEX.md)
 ## Local setup
 
 ```bash
-npm install
+npm ci --ignore-scripts
 npm run typecheck          # tsc --noEmit, must be clean
 npm run test               # vitest, all green
-npm run build              # tsc -b — produces each package's dist/
+npm run build:release      # dist plus both standalone bundles
+npm run test:artifacts      # exercise all four compiled entrypoints
 node packages/cli/bin/openpouch.js --help
 ```
 
-Live end-to-end tests against real provider accounts are **opt-in** and auto-skip without credentials (e.g. `RENDER_API_KEY=… npm run test`). You never need provider credentials to develop or to run the default test suite.
+The default `npm test` excludes provider credentials and uses an empty temporary HOME. Live provider/container E2Es are separate, explicitly authorized checks against dedicated test resources. You never need provider credentials for the default suite.
 
 ## Definition of done (for a PR)
 
@@ -45,7 +46,7 @@ Before you open a pull request, make sure:
 
 - [ ] `npm run typecheck` exits 0
 - [ ] `npm run test` is all green (add tests for new behavior — this project is test-first)
-- [ ] `npm run build` succeeds
+- [ ] `npm run build:release` and `npm run test:artifacts` succeed
 - [ ] docs are updated when behavior changes (the docs must stay accurate enough to rebuild and verify the project from them alone)
 - [ ] commits use [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `chore:`, …)
 

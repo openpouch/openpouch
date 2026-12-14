@@ -161,6 +161,16 @@ case "$verb" in
       -p "127.0.0.1:$port:$CONTAINER_PORT" --restart no \
       "$IMAGE" sh -c "$start"
     ;;
+  cancelbuild)
+    [ "$#" -eq 1 ] || die "usage: cancelbuild <slug>"; valid_slug "$1"
+    if output="$("$DOCKER_BIN" rm -f "op-build-$1" 2>&1)"; then :
+    else
+      case "$output" in
+        *"No such object"*|*"No such container"*|*"no such object"*|*"no such container"*) : ;;
+        *) die "build cleanup failed" ;;
+      esac
+    fi
+    ;;
   start)   [ "$#" -eq 1 ] || die "usage: start <slug>"; valid_slug "$1"; exec "$DOCKER_BIN" start "op-app-$1" ;;
   stop)    [ "$#" -eq 1 ] || die "usage: stop <slug>";  valid_slug "$1"; exec "$DOCKER_BIN" stop --time 5 "op-app-$1" ;;
   rm)      [ "$#" -eq 1 ] || die "usage: rm <slug>";    valid_slug "$1"; exec "$DOCKER_BIN" rm -f "op-app-$1" ;;
@@ -169,12 +179,16 @@ case "$verb" in
     valid_slug "$1"; tail="${2:-200}"; valid_tail "$tail"
     exec "$DOCKER_BIN" logs --tail "$tail" "op-app-$1"
     ;;
+  env)     [ "$#" -eq 1 ] || die "usage: env <slug>"; valid_slug "$1"; exec "$DOCKER_BIN" inspect -f '{{json .Config.Env}}' "op-app-$1" ;;
   state)   # state <slug> → running | stopped | missing
     [ "$#" -eq 1 ] || die "usage: state <slug>"; valid_slug "$1"
-    if status="$("$DOCKER_BIN" inspect -f '{{.State.Status}}' "op-app-$1" 2>/dev/null)"; then
+    if status="$("$DOCKER_BIN" inspect -f '{{.State.Status}}' "op-app-$1" 2>&1)"; then
       [ "$status" = "running" ] && echo running || echo stopped
     else
-      echo missing
+      case "$status" in
+        *"No such object"*|*"No such container"*|*"no such object"*|*"no such container"*) echo missing ;;
+        *) die "container state unavailable" ;;
+      esac
     fi
     ;;
   *) die "unknown verb: ${verb:-<none>}" ;;

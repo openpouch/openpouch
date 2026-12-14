@@ -1,4 +1,4 @@
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdtemp, readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -198,5 +198,40 @@ describe("AccountStore: persistence", () => {
     await reopened.init();
     expect(reopened.resolveKey(verified.key, NOW)?.account.id).toBe(created.account.id);
     expect(reopened.findByEmail("persist@example.com")?.id).toBe(created.account.id);
+  });
+});
+
+describe("AccountStore: concurrent persistence", () => {
+  it("persists concurrent signups and activations without losing accounts or keys", async () => {
+    const store = await freshStore();
+    const pending = await Promise.all(Array.from({ length: 16 }, (_, i) => store.createPendingEmail(`parallel-${i}@example.invalid`, NOW)));
+    const active = await Promise.all(pending.map((p) => {
+      if (!p.ok) throw new Error("signup failed");
+      return store.verifyEmail(p.account.id, p.token, NOW + 1);
+    }));
+    const reopened = new AccountStore({ dataDir: store.dataDir });
+    await reopened.init();
+    for (const result of active) {
+      if (!result.ok) throw new Error("verification failed");
+      expect(reopened.resolveKey(result.key, NOW + 2)?.account.id).toBe(result.account.id);
+    }
+    expect((await stat(join(store.dataDir, "accounts.json"))).mode & 0o777).toBe(0o600);
+  });
+});
+
+describe("inbox key recovery", () => {
+  it("rate-limits requests, rejects expired/bad tokens and persists only token hashes", async () => {
+    const store = await freshStore();
+    const pending = await store.createPendingEmail("recover@example.invalid", NOW);
+    if (!pending.ok) throw new Error("setup");
+    const active = await store.verifyEmail(pending.account.id, pending.token, NOW);
+    if (!active.ok) throw new Error("setup");
+    const recovery = await store.createRecoveryRequest("recover@example.invalid", NOW + 1);
+    if (!recovery) throw new Error("setup");
+    expect(await store.createRecoveryRequest("recover@example.invalid", NOW + 2)).toBeNull();
+    expect(await readFile(join(store.dataDir, "accounts.json"), "utf8")).not.toContain(recovery.token);
+    expect((await store.verifyEmail(active.account.id, "wrong", NOW + 3)).ok).toBe(false);
+    expect((await store.verifyEmail(active.account.id, recovery.token, NOW + 3_600_002)).ok).toBe(false);
+    expect(store.resolveKey(active.key, NOW + 4)).not.toBeNull();
   });
 });

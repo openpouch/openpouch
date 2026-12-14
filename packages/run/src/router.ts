@@ -82,20 +82,15 @@ export class CaddyAdminRouter implements CaddyRouter {
   }
 
   private async routeExists(): Promise<boolean> {
-    try {
-      const res = await this.doFetch(`${this.base}/id/${this.cfg.routeId}`, { method: "GET", headers: this.adminHeaders() });
-      return res.ok;
-    } catch {
-      return false;
-    }
+    const res = await this.doFetch(`${this.base}/id/${this.cfg.routeId}`, { method: "GET", headers: this.adminHeaders(), signal: AbortSignal.timeout(10_000) });
+    if (res.status === 404) return false;
+    if (!res.ok) throw new Error(`caddy admin route lookup failed (${res.status})`);
+    return true;
   }
 
   private async deleteRoute(): Promise<void> {
-    try {
-      await this.doFetch(`${this.base}/id/${this.cfg.routeId}`, { method: "DELETE", headers: this.adminHeaders() });
-    } catch {
-      /* already gone */
-    }
+    const res = await this.doFetch(`${this.base}/id/${this.cfg.routeId}`, { method: "DELETE", headers: this.adminHeaders(), signal: AbortSignal.timeout(10_000) });
+    if (!res.ok && res.status !== 404) throw new Error(`caddy admin route deletion failed (${res.status})`);
   }
 
   /** Discover the HTTP server that terminates :443 (the TLS vhost). Cached. */
@@ -118,12 +113,12 @@ export class CaddyAdminRouter implements CaddyRouter {
   private async req(method: string, path: string, body?: unknown): Promise<unknown> {
     const res = await this.doFetch(`${this.base}${path}`, {
       method,
+      signal: AbortSignal.timeout(10_000),
       headers: this.adminHeaders(body === undefined ? undefined : { "content-type": "application/json" }),
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     if (!res.ok) {
-      const detail = await res.text().catch(() => res.statusText);
-      throw new Error(`caddy admin ${method} ${path} → ${res.status}: ${detail.slice(0, 300)}`);
+      throw new Error(`caddy admin ${method} ${path} → ${res.status}`);
     }
     const text = await res.text();
     return text.length > 0 ? (JSON.parse(text) as unknown) : null;

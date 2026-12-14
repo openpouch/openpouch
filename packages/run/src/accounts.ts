@@ -1,8 +1,9 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { generateKey, keyPrefix, parseKey, randomToken, sha256, verifySecret, verifyToken } from "./auth.js";
 import { DEFAULT_ACCOUNT_TIER, pruneDeploys } from "./quota.js";
+import { isObject, readState, StateWriter } from "./persistence.js";
 
 /**
  * Account / API-key registry (B3 / SSOT D16).
@@ -60,6 +61,8 @@ export interface AccountRecord {
   pendingEmail?: string;
   hashedVerifyToken?: string;
   verifyExpiresAt?: string;
+  /** Inbox-authorized key replacement; one use, one hour, minimum 60s between requests. */
+  pendingRecovery?: { hashedToken: string; expiresAt: string; requestedAt: string };
   /** Claim-page signup: bind this deployment when the email verifies. */
   pendingClaim?: PendingClaim;
   /** Claim-page path for an EXISTING account: one-time mail-confirmed bind. */
@@ -82,6 +85,8 @@ export interface BillingState {
   founderPricing?: boolean;
   /** occurred_at of the last APPLIED webhook event — guards out-of-order delivery. */
   lastEventAt?: string;
+  /** Bounded replay history persisted with the tier change. */
+  appliedEventIds?: string[];
 }
 
 /** Public, secret-free view of a key (for `GET /api/keys`). */
@@ -133,7 +138,7 @@ type CreateEmailResult =
   | { ok: false; reason: "invalid-email" | "exists" };
 
 type VerifyResult =
-  | { ok: true; account: AccountRecord; key: string; claim?: PendingClaim }
+  | { ok: true; account: AccountRecord; key: string; claim?: PendingClaim; recovered?: boolean }
   | { ok: false; reason: "not-found" | "bad-token" | "expired" | "already-active" };
 
 type BindRequestResult =
@@ -160,33 +165,71 @@ export class AccountStore {
   private keys = new Map<string, ApiKeyRecord>();
   /** identity.value → accountId, rebuilt on load. */
   private identityIndex = new Map<string, string>();
+  private readonly writer: StateWriter;
+  private initialized = false;
 
   constructor(opts: AccountStoreOptions) {
     this.dataDir = opts.dataDir;
     this.registryPath = join(opts.dataDir, "accounts.json");
+    this.writer = new StateWriter(this.registryPath);
     this.verifyTtlMs = opts.verifyTtlMs ?? DEFAULT_VERIFY_TTL_MS;
   }
 
   async init(): Promise<void> {
     await mkdir(this.dataDir, { recursive: true });
-    try {
-      const raw = await readFile(this.registryPath, "utf8");
-      const parsed = JSON.parse(raw) as { accounts?: AccountRecord[]; keys?: ApiKeyRecord[] };
-      for (const a of parsed.accounts ?? []) {
-        this.accounts.set(a.id, { ...a, deployTimestamps: a.deployTimestamps ?? [] });
-        for (const idn of a.identities) this.identityIndex.set(idn.value, a.id);
+    this.initialized = false;
+    const parsed = await readState(this.registryPath);
+    const accounts = new Map<string, AccountRecord>();
+    const keys = new Map<string, ApiKeyRecord>();
+    const identities = new Map<string, string>();
+    const subscriptions = new Set<string>();
+    if (parsed !== undefined) {
+      if (!isObject(parsed) || (parsed.version !== undefined && parsed.version !== 0) ||
+          !Array.isArray(parsed.accounts) || !Array.isArray(parsed.keys)) {
+        throw new Error("Invalid account registry; restore a valid backup before restarting");
       }
-      for (const k of parsed.keys ?? []) this.keys.set(k.keyId, k);
-    } catch {
-      // no registry yet — start empty
+      for (const item of parsed.accounts) {
+        if (!isObject(item) || typeof item.id !== "string" || accounts.has(item.id) ||
+            !["pending", "active", "suspended"].includes(String(item.status)) || typeof item.tier !== "string" ||
+            typeof item.createdAt !== "string" || !Number.isFinite(Date.parse(item.createdAt)) ||
+            !Array.isArray(item.identities) || item.identities.some((idn: unknown) => !isObject(idn) ||
+              (idn.kind !== "email" && idn.kind !== "github") || typeof idn.value !== "string") ||
+            (item.deployTimestamps !== undefined && (!Array.isArray(item.deployTimestamps) ||
+              item.deployTimestamps.some((t: unknown) => typeof t !== "number" || !Number.isFinite(t))))) {
+          throw new Error("Invalid account registry record; restore a valid backup before restarting");
+        }
+        if (item.billing !== undefined) {
+          const b = item.billing;
+          if (!isObject(b) || typeof b.provider !== "string" || !["active", "past_due", "cancelled"].includes(String(b.status)) ||
+            ["customerId", "subscriptionId", "plan"].some(key => b[key] !== undefined && typeof b[key] !== "string") ||
+            ["renewsAt", "lastEventAt"].some(key => b[key] !== undefined && (typeof b[key] !== "string" || !Number.isFinite(Date.parse(b[key] as string)))) ||
+            b.appliedEventIds !== undefined && (!Array.isArray(b.appliedEventIds) || b.appliedEventIds.length > 256 || b.appliedEventIds.some((id: unknown) => typeof id !== "string"))) throw new Error("Invalid billing registry state; restore a valid backup before restarting");
+          if (typeof b.subscriptionId === "string") { if (subscriptions.has(b.subscriptionId)) throw new Error("Duplicate billing subscription binding"); subscriptions.add(b.subscriptionId); }
+        }
+        const account = item as unknown as AccountRecord;
+        accounts.set(account.id, { ...account, deployTimestamps: account.deployTimestamps ?? [] });
+        for (const identity of account.identities) {
+          if (identities.has(identity.value)) throw new Error("Duplicate account identity in registry");
+          identities.set(identity.value, account.id);
+        }
+      }
+      for (const item of parsed.keys) {
+        if (!isObject(item) || typeof item.keyId !== "string" || keys.has(item.keyId) ||
+            typeof item.accountId !== "string" || !accounts.has(item.accountId) ||
+            typeof item.hashedSecret !== "string" || !/^[a-f0-9]{64}$/.test(item.hashedSecret) ||
+            typeof item.revoked !== "boolean") throw new Error("Invalid key registry record; restore a valid backup before restarting");
+        keys.set(item.keyId, item as unknown as ApiKeyRecord);
+      }
     }
+    this.accounts = accounts;
+    this.keys = keys;
+    this.identityIndex = identities;
+    this.initialized = true;
   }
 
-  private async save(): Promise<void> {
-    const payload = { version: 0, accounts: [...this.accounts.values()], keys: [...this.keys.values()] };
-    const tmp = `${this.registryPath}.tmp`;
-    await writeFile(tmp, JSON.stringify(payload), "utf8");
-    await rename(tmp, this.registryPath);
+  private save(): Promise<void> {
+    if (!this.initialized) return Promise.reject(new Error("Account registry is not initialized"));
+    return this.writer.save(() => ({ version: 0, accounts: [...this.accounts.values()], keys: [...this.keys.values()] }));
   }
 
   /** Persist any in-memory-only changes (e.g. lastUsedAt touched on the read path). */
@@ -196,6 +239,26 @@ export class AccountStore {
 
   getAccount(id: string): AccountRecord | undefined {
     return this.accounts.get(id);
+  }
+
+  /** Count active or past-due plans and operator grants, even without apps.
+   * Never infer a payment from a grant. Do not guess on conflicting records. */
+  capacityTiers(): Array<{ id: string; tier: string }> | undefined {
+    const result: Array<{ id: string; tier: string }> = [];
+    for (const { id, tier, billing } of this.accounts.values()) {
+      if (billing && billing.status !== "cancelled") {
+        const plan = billing.plan ?? tier;
+        if (plan === DEFAULT_ACCOUNT_TIER || (tier !== DEFAULT_ACCOUNT_TIER && tier !== plan)) return undefined;
+        result.push({ id, tier: plan });
+      } else if (tier !== DEFAULT_ACCOUNT_TIER) {
+        result.push({ id, tier });
+      }
+    }
+    return result;
+  }
+
+  findBySubscription(subscriptionId: string): AccountRecord | undefined {
+    return [...this.accounts.values()].find(account => account.billing?.subscriptionId === subscriptionId);
   }
 
   findByEmail(email: string): AccountRecord | undefined {
@@ -236,7 +299,9 @@ export class AccountStore {
     if (pending) {
       pending.hashedVerifyToken = sha256(token);
       pending.verifyExpiresAt = new Date(now + this.verifyTtlMs).toISOString();
+      // A fresh signup without a preview must never inherit an older request.
       if (claim) pending.pendingClaim = claim;
+      else delete pending.pendingClaim;
       await this.save();
       return { ok: true, account: pending, token };
     }
@@ -265,9 +330,22 @@ export class AccountStore {
   async verifyEmail(id: string, token: string, now: number): Promise<VerifyResult> {
     const account = this.accounts.get(id);
     if (!account) return { ok: false, reason: "not-found" };
-    if (account.status === "active") return { ok: false, reason: "already-active" };
+    if (account.status === "active") {
+      const pending = account.pendingRecovery;
+      if (!pending) return { ok: false, reason: "already-active" };
+      const expiry = Date.parse(pending.expiresAt);
+      if (!Number.isFinite(expiry) || expiry <= now) return { ok: false, reason: "expired" };
+      if (!verifyToken(token, pending.hashedToken)) return { ok: false, reason: "bad-token" };
+      delete account.pendingRecovery;
+      for (const key of this.keys.values()) if (key.accountId === id) key.revoked = true;
+      const replacement = this.addKey(id, "email recovery", now);
+      await this.save();
+      return { ok: true, account, key: replacement.full, recovered: true };
+    }
+    if (account.status !== "pending") return { ok: false, reason: "not-found" };
     if (!account.hashedVerifyToken || !account.pendingEmail) return { ok: false, reason: "not-found" };
-    if (account.verifyExpiresAt && Date.parse(account.verifyExpiresAt) <= now) return { ok: false, reason: "expired" };
+    const expiry = Date.parse(account.verifyExpiresAt ?? "");
+    if (!Number.isFinite(expiry) || expiry <= now) return { ok: false, reason: "expired" };
     if (!verifyToken(token, account.hashedVerifyToken)) return { ok: false, reason: "bad-token" };
 
     const email = account.pendingEmail;
@@ -306,12 +384,24 @@ export class AccountStore {
     return { ok: true, account, token };
   }
 
+  /** Request recovery without changing any existing key until inbox proof is supplied. */
+  async createRecoveryRequest(email: string, now: number): Promise<{ account: AccountRecord; token: string } | null> {
+    const account = this.findByEmail(email);
+    if (!account || account.status !== "active") return null;
+    if (account.pendingRecovery && now - Date.parse(account.pendingRecovery.requestedAt) < 60_000) return null;
+    const token = randomToken();
+    account.pendingRecovery = { hashedToken: sha256(token), expiresAt: new Date(now + 3_600_000).toISOString(), requestedAt: new Date(now).toISOString() };
+    await this.save();
+    return { account, token };
+  }
+
   /** Complete a mail-confirmed bind: validate + consume the one-time token. */
   async confirmBind(id: string, token: string, now: number): Promise<BindConfirmResult> {
     const account = this.accounts.get(id);
     if (!account || account.status !== "active" || !account.pendingBind) return { ok: false, reason: "not-found" };
     const pending = account.pendingBind;
-    if (Date.parse(pending.expiresAt) <= now) return { ok: false, reason: "expired" };
+    const expiry = Date.parse(pending.expiresAt);
+    if (!Number.isFinite(expiry) || expiry <= now) return { ok: false, reason: "expired" };
     if (!verifyToken(token, pending.hashedToken)) return { ok: false, reason: "bad-token" };
     delete account.pendingBind;
     await this.save();
@@ -427,8 +517,10 @@ export class AccountStore {
   async setTier(acctId: string, tier: string): Promise<{ ok: boolean }> {
     const account = this.accounts.get(acctId);
     if (!account) return { ok: false };
+    const previousTier = account.tier;
     account.tier = tier;
-    await this.save();
+    try { await this.save(); }
+    catch (error) { account.tier = previousTier; throw error; }
     return { ok: true };
   }
 
@@ -436,9 +528,15 @@ export class AccountStore {
   async applyBilling(acctId: string, tier: string | undefined, billing: BillingState): Promise<{ ok: boolean }> {
     const account = this.accounts.get(acctId);
     if (!account) return { ok: false };
+    const previousTier = account.tier, previousBilling = account.billing;
     if (tier !== undefined) account.tier = tier;
     account.billing = billing;
-    await this.save();
+    try { await this.save(); }
+    catch (e) {
+      account.tier = previousTier;
+      if (previousBilling === undefined) delete account.billing; else account.billing = previousBilling;
+      throw e;
+    }
     return { ok: true };
   }
 

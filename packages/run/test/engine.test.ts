@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appendBounded, spawnCollect, truncate, MAX_CAPTURED_BYTES } from "../src/engine.js";
+import { parseEnvironment, appendBounded, spawnCollect, truncate, MAX_CAPTURED_BYTES } from "../src/engine.js";
 
 describe("appendBounded (heap guard for captured child output)", () => {
   it("returns the full string while under the cap", () => {
@@ -42,5 +42,14 @@ describe("truncate (unchanged head-keeping for stored logs)", () => {
   it("keeps the head and marks truncation past the limit", () => {
     expect(truncate("abcdef", 3)).toBe("abc\n…[truncated]");
     expect(truncate("ab", 3)).toBe("ab");
+  });
+});
+
+
+describe("private environment decoding", () => {
+  it("preserves empty/multiline/equal values and never echoes malformed content", () => {
+    expect(parseEnvironment(JSON.stringify(["EMPTY=", "VALUE=a=b\nc"]))).toEqual({ EMPTY: "", VALUE: "a=b\nc" });
+    expect(() => parseEnvironment("fictional-sensitive-content")).toThrow("invalid runtime environment response");
+    expect(() => parseEnvironment('["INVALID KEY=fixture"]')).toThrow("invalid runtime environment response");
   });
 });

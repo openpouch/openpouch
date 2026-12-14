@@ -53,6 +53,10 @@ These are design invariants, not aspirations — a report that breaks any of the
 - **No destructive action class in the governed/production lane.** The core policy has no delete/destroy action class. The only delete is owner-scoped self-service removal of one's own ephemeral instant preview (`openpouch delete` / the `openpouch_delete` MCP tool) — server-verified as the caller's own app, not approval-gated by design (an ephemeral preview is re-creatable and is not a governed-production action).
 - **Secret values never enter model context, output, logs, or evidence.** Environment variables are reported by **name and presence only**.
 - **Untrusted code runs hardened.** The instant lane builds and runs apps in locked-down containers (capability drop, no-new-privileges, resource limits) behind an **egress filter** (DNS + HTTP/HTTPS only), with short TTLs, a global capacity cap, report + operator takedown, and per-account quotas. Abuse is controlled with **agent-compatible** means (keys, quotas, rate/resource/egress limits, takedown) — **never** CAPTCHAs or human-verification walls.
-- **Every action is audited**; deployment truth is written back to the repo.
+- **Deployment evidence is written back to the repo** after the supported workflows. Provider writes and local evidence are not one atomic transaction; a disk failure requires reconciliation.
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/INSTANT-LANE.md](docs/INSTANT-LANE.md) for the technical detail behind these guarantees.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/INSTANT-LANE.md](docs/INSTANT-LANE.md) for the technical detail behind these controls.
+
+## Current hardening scope
+
+The September hardening source has not been deployed merely because it appears in this tree. Static source/public output separation requires a coordinated migration. Runtime environments and transaction backups contain plaintext app secrets protected by local permissions; they are not encrypted storage. Known-value log redaction cannot guarantee that arbitrary user code never prints a secret. Local TTY/HMAC approvals enforce workflow scope and single use, not human identity against a process with the same OS privileges. One run-d process per data directory is supported. See ARCHITECTURE and INSTANT-LANE for current limits.

@@ -33,8 +33,8 @@ export interface CreateSpec {
   /** Host port published on 127.0.0.1, forwarded to the container's PORT. */
   hostPort: number;
   /** App env vars/secrets injected as container env (`-e KEY=value`). Values are
-   *  secrets (D7) — never logged. Ephemeral: present only while the container
-   *  exists (survives stop/start, NOT a recreate after box reboot). */
+   *  secrets (D7) — never logged. The orchestrator retains a protected private
+   *  runtime snapshot for recreation; never in the public deployment registry. */
   env?: Record<string, string>;
   /** L10 (staged 0.3.0): host dir bind-mounted read-write to /data — persistent
    *  storage keyed to account+project, surviving redeploys and reboots. Used by
@@ -63,6 +63,8 @@ export interface ContainerEngine {
    * the built app. Same sandbox/limits as `build`.
    */
   buildApp(spec: BuildScriptSpec): Promise<BuildResult>;
+  /** Stop an orphaned build container before removing its writable site tree. */
+  cancelBuild?(slug: string): Promise<void>;
   /** Create (without starting) the run container; returns its id. */
   create(spec: CreateSpec): Promise<string>;
   start(id: string): Promise<void>;
@@ -70,6 +72,8 @@ export interface ContainerEngine {
   /** Force-remove the container (idempotent — missing is fine). */
   remove(id: string): Promise<void>;
   state(id: string): Promise<ContainerState>;
+  /** Private runtime recovery only; never forward this result to logs or APIs. */
+  environment?(id: string): Promise<Record<string, string>>;
   logs(id: string, tail?: number): Promise<string>;
 }
 
@@ -219,32 +223,61 @@ export class DockerEngine implements ContainerEngine {
       "sh", "-c", spec.startCmd,
     ];
     const res = await runDocker(args);
-    if (res.code !== 0) throw new Error(`docker create failed: ${res.stderr.trim() || res.stdout.trim()}`);
+    if (res.code !== 0) throw new Error("docker create failed");
     const id = res.stdout.trim().split("\n").pop() ?? name;
     return id || name;
   }
 
   async start(id: string): Promise<void> {
     const res = await runDocker(["start", id]);
-    if (res.code !== 0) throw new Error(`docker start failed: ${res.stderr.trim()}`);
+    if (res.code !== 0) throw new Error("docker start failed");
+  }
+
+  async cancelBuild(slug: string): Promise<void> {
+    const res = await runDocker(["rm", "-f", `op-build-${slug}`]);
+    if (res.code !== 0 && !/No such (?:object|container)/i.test(res.stderr)) throw new Error("docker build cleanup failed");
   }
 
   async stop(id: string): Promise<void> {
-    await runDocker(["stop", "--time", "5", id]).catch(() => {});
+    const res = await runDocker(["stop", "--time", "5", id]);
+    if (res.code !== 0) throw new Error("docker stop failed; app may still be running");
   }
 
   async remove(id: string): Promise<void> {
-    await runDocker(["rm", "-f", id]).catch(() => {});
+    const res = await runDocker(["rm", "-f", id]);
+    if (res.code !== 0 && await this.state(id) !== "missing") throw new Error("docker remove failed");
   }
 
   async state(id: string): Promise<ContainerState> {
     const res = await runDocker(["inspect", "-f", "{{.State.Status}}", id]);
-    if (res.code !== 0) return "missing";
+    if (res.code !== 0) {
+      if (/No such (?:object|container)/i.test(res.stderr)) return "missing";
+      throw new Error("docker state unavailable");
+    }
     return res.stdout.trim() === "running" ? "running" : "stopped";
+  }
+
+  async environment(id: string): Promise<Record<string, string>> {
+    const res = await runDocker(["inspect", "-f", "{{json .Config.Env}}", id]);
+    if (res.code !== 0) throw new Error("docker runtime environment unavailable");
+    return parseEnvironment(res.stdout);
   }
 
   async logs(id: string, tail = 200): Promise<string> {
     const res = await runDocker(["logs", "--tail", String(tail), id]);
     return truncate(`${res.stdout}\n${res.stderr}`.trim());
   }
+}
+
+/** Parse Docker's private environment without ever including values in errors. */
+export function parseEnvironment(raw: string): Record<string, string> {
+  let values: unknown;
+  try { values = JSON.parse(raw); } catch { throw new Error("invalid runtime environment response"); }
+  if (!Array.isArray(values) || values.some((v) => typeof v !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*=/.test(v))) throw new Error("invalid runtime environment response");
+  const result: Record<string, string> = Object.create(null) as Record<string, string>;
+  for (const entry of values as string[]) {
+    const split = entry.indexOf("=");
+    result[entry.slice(0, split)] = entry.slice(split + 1);
+  }
+  return result;
 }

@@ -1,3 +1,6 @@
+import { mkdtemp, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it, expect } from "vitest";
 import { createServer } from "node:net";
 import { SmtpMailer, OutboxMailer, createMailer, type SmtpConfig } from "../src/mailer.js";
@@ -97,7 +100,7 @@ describe("SmtpMailer", () => {
   it("runs the full SMTP dialog and delivers the verification link", async () => {
     const fake = await startFakeSmtp();
     const mailer = new SmtpMailer(cfg(fake.port));
-    await mailer.sendVerification({ to: "user@example.com", verifyUrl: "https://openpouch.sh/verify?token=abc", accountId: "acct_1" });
+    await mailer.sendVerification({ to: "user@example.com", verifyUrl: "https://openpouch.sh/verify?token=abc", accountId: "acct_1", previewHost: "demo.example" });
     await fake.close();
     expect(fake.lines.some((l) => l.startsWith("EHLO"))).toBe(true);
     expect(fake.lines).toContain("MAIL FROM:<noreply@openpouch.sh>");
@@ -106,6 +109,8 @@ describe("SmtpMailer", () => {
     const body = fake.body();
     expect(body).toContain("To: user@example.com");
     expect(body).toContain("Subject: Verify your openpouch account");
+    expect(body).toContain("saving demo.example to your account");
+    expect(body).toContain("only if you recognize");
     expect(body).toContain("https://openpouch.sh/verify?token=abc");
   });
 
@@ -151,5 +156,16 @@ describe("createMailer", () => {
   });
   it("picks the SmtpMailer when an SMTP host is configured", () => {
     expect(createMailer({ smtp: cfg(25, { host: "smtp.example.com" }), dataDir: "/tmp" })).toBeInstanceOf(SmtpMailer);
+  });
+});
+
+describe("outbox boundaries", () => {
+  it("protects an existing spool and never counts a queued warning as delivery", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "op-mail-spool-"));
+    const path = join(dir, "mail.outbox.jsonl");
+    await writeFile(path, "", { mode: 0o644 });
+    const mailer = new OutboxMailer(dir);
+    await expect(mailer.sendInactivityWarning({ to: "owner@example.invalid", slug: "demo", appUrl: "https://demo.example.invalid", expiresAt: new Date().toISOString() })).rejects.toThrow(/only spooled/);
+    expect((await stat(path)).mode & 0o777).toBe(0o600);
   });
 });

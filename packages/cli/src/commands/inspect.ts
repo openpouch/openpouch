@@ -105,19 +105,19 @@ export async function inspectCommand(ctx: CliContext): Promise<CommandResult> {
   const environments: Record<string, EnvironmentReport> = {};
   const hints: string[] = [];
 
-  const adapters = new Map<ProviderId, ProviderAdapter>();
+  const adapters = new Map<string, ProviderAdapter>();
   // Local deployment truth: carries the deploy-provided env var NAMES.
   const evidence = await readEvidence(ctx.cwd);
 
   try {
     for (const [name, cfg] of mapped) {
       if (cfg.serviceId !== undefined) {
-        let adapter = adapters.get(cfg.provider);
+        let adapter = adapters.get(`${cfg.provider}:${name}`);
         if (adapter === undefined) {
           const apiKey = await resolveProviderApiKey(ctx.env, cfg.provider);
           if (apiKey === undefined) return missingKeyError(cfg.provider);
-          adapter = makeAdapter(ctx, cfg.provider, apiKey);
-          adapters.set(cfg.provider, adapter);
+          adapter = makeAdapter(ctx, cfg.provider, apiKey, name);
+          adapters.set(`${cfg.provider}:${name}`, adapter);
         }
         const report = await reportEnvironment(adapter, manifest, name, cfg.serviceId);
         // Latest evidence record of this environment (newest first): surface the

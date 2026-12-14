@@ -1,27 +1,29 @@
 # MCP server specification — tool by tool
 
-**Derived from:** `packages/mcp/src/server.ts` · **As of:** 2026-07-18 — **17 tools** (the count is the stable contract; the current package version is whatever `npm view @openpouch/mcp version` says — this doc deliberately pins no version number) · Transport: **stdio** (open MCP standard — works with any MCP client; harness neutrality is design rule D13).
+The 0.5.0 server offers **19 tools**, including `openpouch_availability` and `openpouch_update`. The 0.4.0 npm package predates both. Check `tools/list` on the actual installed binary. See `packages/mcp/src/server.ts` for the source contract.
 
-Start (published path): **`npx -y @openpouch/mcp`** — a 0-dependency stdio server, instant via npx, no clone needed. `--version` / `--help` print the version and setup guidance (on 0.2.15 and earlier they exit 0 silently — not a hang); **without flags the binary speaks MCP on stdio and is deliberately quiet on stdout until a client connects**, so register it in a harness rather than running it by hand. Copy-paste harness config blocks (Claude Code, Codex, Cursor, Windsurf) are in the package README and [HARNESSES.md](HARNESSES.md). *(`@openpouch/mcp` is **published and live on npm** and listed in the MCP registry (`io.github.openpouch/openpouch`, status active). The current version is whatever `npm view @openpouch/mcp version` says — it is released in lockstep with the `openpouch` CLI, and this doc deliberately carries no hard-coded number (a stale one reads as untrustworthy to agents — Hermes 2026-07-04). `npm run build:release` builds `release/openpouch-mcp/openpouch-mcp.js` alongside the CLI (publish steps: internal release runbook, RELEASE.md — not part of the public tree). From a monorepo checkout you can also run it directly: `node packages/mcp/bin/openpouch-mcp.js` after `npm run build`.)*
+Use the [pinned 0.5.0 install and client configuration](HARNESSES.md#use-the-050-release). The standalone binary speaks MCP on stdio and stays quiet until a client connects. For a reviewed source checkout, `npm run build:release` builds `release/openpouch-mcp/openpouch-mcp.js`. Check `--version` and `--help` before enabling the client. Check the registry channel separately with `npm view @openpouch/mcp version`.
 
 ## Design rules
 
 1. Every tool wraps the same command functions as the CLI (`@openpouch/cli` exports) — no shell round-trip, no behavior drift between CLI and MCP.
 2. **Tool result content blocks (PRD R3):** the result carries the command's `--json` payload as a text content block (one JSON object; the same contract as CLI `--json`, including the top-level `summary` field — D13). The one field that differs: the optional `feedbackHint` (R10.1) is added only in the CLI's `render()` and is **not** present on MCP results; every other field is identical. When a `summary` is present it is **prepended as a second leading text block** of the form `Relay this to your human:\n<summary>`, so the agent sees the relay-ready, jargon-free text first and passes it to its (often non-technical) human. Non-zero exit → `isError: true`. Parsing tip: the JSON payload is the block whose text starts with `{`.
 3. **There is intentionally NO approve tool.** Approving production actions is human-only (interactive terminal; hosted approvals in phase 1.5). `openpouch_deploy_production` returns `approvalRequest{id}` (with a `summary` telling the human how to approve) and instructs the agent to ask its human.
-4. All tools accept optional `cwd` (project directory; default: server cwd) **EXCEPT `openpouch_whoami`/`openpouch_upgrade`/`openpouch_list`/`openpouch_delete`** — those are account-scoped or slug-only and take no project dir.
-5. **The live link is the primary result (PRD R5):** on a successful `deploy_preview`/`deploy_production` the live URL is at top-level `url` in the JSON; the instant lane (`openpouch deploy`, CLI-only) also adds top-level `claimUrl`.
+4. All tools accept optional `cwd` (project directory; default: server cwd) **EXCEPT `openpouch_availability`/`openpouch_whoami`/`openpouch_upgrade`/`openpouch_list`/`openpouch_delete`** — those are service-wide, account-scoped or slug-only and take no project dir.
+5. Successful publish operations return the public URL. Check health before sharing. A private claim capability is never included in the result.
 
 ## Tools
 
-**All 17 tool names in one line** (authoritative name inventory — if your fetcher mangles the wide table rows below, trust this line and confirm with the shell probe in §Smoke-test): `openpouch_init`, `openpouch_inspect`, `openpouch_plan`, `openpouch_deploy`, `openpouch_deploy_preview`, `openpouch_deploy_production`, `openpouch_verify`, `openpouch_logs`, `openpouch_rollback`, `openpouch_whoami`, `openpouch_upgrade`, `openpouch_list`, `openpouch_delete`, `openpouch_list_approvals`, `openpouch_data_push`, `openpouch_data_pull`, `openpouch_data_ls` — and deliberately **no** `openpouch_approve` (and no pay tool).
+**All 19 tool names in one line** (authoritative name inventory — if your fetcher mangles the wide table rows below, trust this line and confirm with the shell probe in §Smoke-test): `openpouch_availability`, `openpouch_init`, `openpouch_inspect`, `openpouch_plan`, `openpouch_deploy`, `openpouch_update`, `openpouch_deploy_preview`, `openpouch_deploy_production`, `openpouch_verify`, `openpouch_logs`, `openpouch_rollback`, `openpouch_whoami`, `openpouch_upgrade`, `openpouch_list`, `openpouch_delete`, `openpouch_list_approvals`, `openpouch_data_push`, `openpouch_data_pull`, `openpouch_data_ls` — and deliberately **no** `openpouch_approve` (and no pay tool).
 
 | Tool | Inputs (besides `cwd`) | Wraps | Notes |
 |---|---|---|---|
-| `openpouch_init` | `force?: boolean` | `initCommand` | idempotent project setup + service auto-match |
+| `openpouch_availability` | none, no cwd | `availabilityCommand` | Strict read-only input. Checks a public snapshot for new previews without keys or uploads. Only open indicates possible capacity. Unknown is an error. |
+| `openpouch_init` | `force?: boolean`, `agents?: boolean` | `initCommand` | Sets up a project and attempts a service match. Only agents=true requests a section in AGENTS.md. Force regenerates project files. |
 | `openpouch_inspect` | — | `inspectCommand` | read-only deployment truth |
 | `openpouch_plan` | — | `planCommand` | read-only readiness/blockers/next steps |
-| `openpouch_deploy` | `dir?`, `env?` (NAME→value), `healthPath?`, `redactSecrets?` (default **true**) | `instantCommand` | zero-config INSTANT preview (was CLI-only — Codex 2026-07-04); claim link redacted by default (tool results flow through chat context), saved to `.openpouch/claim.json` |
+| `openpouch_deploy` | `dir?`, `app?`, `envFile?`, `env?` (nonsecret values), `healthPath?`, `redactSecrets?`, `volume?`, `alwaysOn?` | `instantCommand` | Creates a fresh URL or updates the owner's live app by name. Unknown fields are rejected. Claim capabilities stay private. |
+| `openpouch_update` | `slug`, `app`, optional `ifRevision` and deploy fields above | `instantCommand` with `updateOnly` | Match the exact account link with `supportsExactUpdate: true` from `openpouch_list`. Supply the current name or an unused one for an unnamed link. Preserve kind and storage. Confirm backup and possible interruption before changing the app. No fallback to deploy. |
 | `openpouch_deploy_preview` | — | `deployCommand(preview)` | governed lane; autonomous if policy allows |
 | `openpouch_deploy_production` | — | `deployCommand(production)` | approval-gated; returns request id for the human |
 | `openpouch_verify` | `environment?`, `healthPath?` | `verifyCommand` | smoke + evidence append; `healthPath` (e.g. `/api/health`) is checked IN ADDITION to `/` |
@@ -30,15 +32,23 @@ Start (published path): **`npx -y @openpouch/mcp`** — a 0-dependency stdio ser
 | `openpouch_whoami` | — | `whoamiCommand` | read-only account status (tier + usage), or anonymous; key from env/file, never echoed (B3, [ACCOUNTS.md](ACCOUNTS.md)) |
 | `openpouch_upgrade` | `plan: string` | `upgradeCommand` | mints a hosted-checkout URL for a paid tier — **payment itself is human-only**: the agent hands `checkoutUrl` to its human, who pays at the Merchant of Record; no pay tool, no card data on any agent surface; unknown plan → error names `availablePlans`; needs an account key (added in 0.3.0) |
 | `openpouch_list` | — | `listCommand` | read-only: your own live instant-lane apps (name/kind/status/URL/expiry); needs an account key, anonymous → empty + signup pointer; never a token (D7) |
-| `openpouch_delete` | `slug: string` | `deleteCommand` | delete one of your OWN apps → frees a quota slot (Befund #8); owner-only (account key, server-verified); an ephemeral preview is not a production action → no approval (D13) |
+| `openpouch_delete` | `slug: string` | `deleteCommand` | Ends an owned app's URL. Match the exact slug and URL, check backups and get explicit permission. Never use as automatic quota recovery. |
 | `openpouch_list_approvals` | — | `approveCommand(undefined)` | list pending only — approving is not exposed |
 | `openpouch_data_push` | `app: string`, `dir: string` | `dataCommand(push)` | REPLACES the named app's persistent `/data` with the directory's contents (L13 migration/restore primitive) — server stops the app for the write, restarts health-gated (a SQLite file is never swapped under a running process); owner-only; file CONTENTS never in logs/results (counts/sizes only) |
 | `openpouch_data_pull` | `app: string`, `dest?: string` | `dataCommand(pull)` | downloads `/data` as a gzipped tar (the BACKUP primitive — no lock-in); owner-only; deliberately **no** `readOnlyHint` — it writes the local archive file |
-| `openpouch_data_ls` | `app: string` | `dataCommand(ls)` | read-only inventory of `/data` — names/sizes/timestamps only, never contents; the verify step after a push/migration |
+| `openpouch_data_ls` | `app: string` | `dataCommand(ls)` | cold inventory of `/data` (stops/resumes shared writers; no `readOnlyHint`) — names/sizes/timestamps only, never contents; the verify step after a push/migration |
 
-**Account signup/activation are deliberately CLI + web only** (they involve a human email or browser step, SSOT D16) — not MCP tools. `openpouch_whoami`, `openpouch_upgrade`, `openpouch_list`, and `openpouch_delete` are the account-surface tools exposed to agents (whoami + list are read-only; delete is self-service quota management on an ephemeral preview — not a governed-production action, so it needs no approval; upgrade only mints a checkout URL — the payment itself stays a human act, D13). There is still no approve tool (D13).
+Signup and activation use the CLI and web. `openpouch_whoami` and `openpouch_list` are read-only. `openpouch_upgrade` requests a checkout URL. Payment requires a separate human decision. `openpouch_delete` has no interactive prompt or governed approval flow.
+
+`openpouch_deploy` (including create-or-update by name), `openpouch_update`, `openpouch_delete` and `openpouch_data_push` advertise `readOnlyHint: false` and `destructiveHint: true`. These hints do not enforce user consent. For a shared link, use only the exact update path. If a response is lost, check the original app and account before repeating a write.
 
 `environment` enum: `preview | production` — the two environments openpouch creates and governs; the MCP enum deliberately doesn't advertise other names an agent could pick but nothing produces (e.g. `staging`), R9.9. When **omitted**, the target is resolved from `deploy.manifest.json` via the same helper the CLI uses (`targetEnvironment`): `production` if the manifest has one, else the single mapped env (e.g. an instant-lane `preview`), else `preview` — so CLI and MCP defaults can't diverge (R9.8). It is **not** a hard `production` default.
+
+### Existing public preview
+
+Confirm the project folder, owning account, exact URL and backups first. Example arguments for `openpouch_update` are `{"dir":".","slug":"atelier-abc123","app":"studio"}`. Use the real slug and name. The tool uses the [CLI project checks](CLI.md). If a local mapping, latest preview evidence or separate project under `dir` conflicts, stop. Retain the original project files. Use `cwd` for the intended project and `dir` for clean output. A deployment with no app name receives one only on success. A changed hostname, changed account, unsupported route or missing tool requires inspection. A successful response includes `updateOnly`, `updated` and the public URL. Normal deploys can create URLs, so never substitute `openpouch_deploy` or send a targeting field to it on an older package.
+
+The example needs matching local revision evidence. A clean project or older entry with no revision needs an owner review of the code represented by the listed `revision`. Send that reviewed ID (32 lowercase hex characters) in `ifRevision` on `openpouch_update` only. It cannot override conflicting evidence. If any ID differs, stop, preserve history and reconcile the source. A race can still produce HTTP 409. Never auto-refresh the ID and retry. Acceptance returns a new revision. See [the CLI rules](CLI.md).
 
 ## Registration per harness (examples)
 
@@ -58,7 +68,7 @@ Some harnesses cannot attach a new MCP server mid-session (reported independentl
   | grep -o '"name":"openpouch_[a-z_]*"' | sort -u
 ```
 
-Expected (POSIX shell; the `sleep` keeps stdin open long enough for the reply): **17 tool names, and `openpouch_approve` is NOT among them** — approving stays human-only in every harness. Count them with `… | wc -l` → `17`. This is the same probe our own release gate runs against the built bundle before every publish; agent test suites should use it instead of marking MCP checks as SKIP when the harness can't load servers dynamically (tool EXECUTION parity still needs a real MCP client — only that part remains harness-dependent).
+The current build must return **19 distinct tool names**, including `openpouch_availability` and `openpouch_update`. It must contain no approval tool. The command above probes the published package. For this checkout use `npm run build:release` then `npm run test:artifacts` to validate the private binaries. Use the in-memory MCP test suite for actual tool execution.
 
 **Copy-safe one-liner** — the exact same probe with no line continuations. A copy/fetch step that drops the leading `(` of the multi-line form fails with `syntax error near unexpected token ')'` (seen in a real agent field run, 2026-07-12); this form survives any single-line copy:
 
@@ -79,3 +89,13 @@ Full MCP round-trip from a real Claude Code session (stdio, registered server) a
 ## Added in 0.3.0
 
 - **`openpouch_upgrade`** — mints a hosted-checkout URL for a paid tier (`plan` input). Payment is deliberately a HUMAN step: the agent hands the `checkoutUrl` to its human, who pays in the browser at the Merchant of Record; there is no pay tool and no card data ever reaches an agent surface. The account tier updates via signed webhook; verify with `openpouch_whoami`. Added in 0.3.0.
+
+## Current source additions (2026-09-06; 0.5.0)
+
+`openpouch_deploy` also accepts `app?: string` (1–40 lowercase letters/digits/interior hyphens, beginning/ending alphanumeric). It is passed to the same instant command as CLI `--app`; this is the stable URL identity needed by the data tools. Storage and detected-durability fields are exactly the CLI contract; a requested volume alone never proves a mounted path or correct application writes.
+
+Data tools share the lossless, bounded offline-export packer and streamed private backup behavior in CLI.md. `openpouch_data_ls` intentionally has no read-only annotation because updated run-d stops/resumes writers for a cold inventory. Pull also has no read-only hint because it writes a local backup and affects runtime availability.
+
+### Secret and health contract (0.5.0 hardening, Step 69)
+
+`openpouch_deploy` never returns a claim URL/token, even with `redactSecrets: false`. A protected external file stores the capability; `.openpouch/claim.json` contains only its path, slug, public URL and expiry. Never load private values into chat. For app secrets, pass `envFile` as a local protected file path; the `env` map is visible in tool arguments and is only suitable for nonsecret values. Output/evidence contains names, with `envVarsVerified` marking server acknowledgement. A skipped probe produces `healthStatus: unverified` and no `tellYourUser`; it is not a healthy result. The separate update tool preserves the human approval boundary.

@@ -13,37 +13,30 @@ import type { DeploySummary, EnvVarStatus, LogLine, ProviderAdapter, ServiceSumm
 
 export type ErrorCategory = "auth" | "provider" | "quota" | "network";
 
-/**
- * Thrown when the openpouch API could not be REACHED at all (DNS/refused/
- * timeout/TLS) — as opposed to an HTTP error the server answered with. Carries
- * the target host + the transport cause, so an agent can tell "the network is
- * blocked/down" apart from "something is wrong with my app or account"
- * (Codex 2026-07-04: a bare `fetch failed` under category "provider" with a
- * generic re-run fix was undiagnosable in a sandboxed environment).
- */
+/** Transport failure. The server may have acted before the connection closed. */
 export class RunNetworkError extends Error {
   readonly category = "network" as const;
   readonly fix: string;
   constructor(base: string, causeCode: string) {
-    let host = base;
+    let host = "configured host";
+    let check = "Check your endpoint and connectivity.";
     try {
-      host = new URL(base).host;
-    } catch {
-      // keep base as-is
-    }
+      const url = new URL(base);
+      if (["https:", "http:"].includes(url.protocol) && /^[a-z0-9.:[\]-]+$/i.test(url.host)) {
+        host = url.host;
+        check = `Check connectivity with \`curl -sS ${url.origin}/healthz\`.`;
+      }
+    } catch { /* Never echo an unparsed endpoint. */ }
     super(`openpouch API unreachable (${host}): ${causeCode}`);
     this.name = "RunNetworkError";
-    this.fix =
-      `The request never reached ${host} — a network/DNS/firewall problem (or a sandbox without egress), ` +
-      `NOT a problem with your app or account. Check connectivity first (e.g. \`curl -sS https://${host}/healthz\`); ` +
-      `if that fails too, fix the environment's network/proxy or deploy from one that allows HTTPS egress to ${host}, then re-run.`;
+    this.fix = `No response was confirmed. ${check} After a write the outcome is unknown. Check the original URL and openpouch list before retrying. Never create a replacement link as a fallback.`;
   }
 }
 
 /** Map a fetch rejection to a short human cause ("DNS lookup failed", "connection refused", …). */
 function networkCauseCode(e: unknown): string {
-  const err = e as { name?: string; message?: string; cause?: { code?: string; message?: string } };
-  const code = err.cause?.code ?? err.name;
+  const err = e as { name?: string; cause?: { code?: string } } | undefined;
+  const code = err?.cause?.code ?? err?.name;
   switch (code) {
     case "ENOTFOUND":
     case "EAI_AGAIN":
@@ -63,7 +56,7 @@ function networkCauseCode(e: unknown): string {
     case "ERR_TLS_CERT_ALTNAME_INVALID":
       return "TLS certificate problem";
     default:
-      return err.cause?.code ?? err.cause?.message ?? err.message ?? "network failure";
+      return "network failure";
   }
 }
 
@@ -83,29 +76,25 @@ export class RunApiError extends Error {
     this.status = status;
     this.category = category;
     if (serverLogs !== undefined && serverLogs.trim() !== "") this.serverLogs = serverLogs;
-    // Context-specific guidance beats the generic service-status line: a build/
-    // start failure is the APP's problem (act on the captured output), and an
-    // empty upload is the CALLER's input — neither is a platform outage
-    // (OpenClaw suite run 2026-07-05: the generic expiry fix sent the agent
-    // debugging in the wrong direction on both).
-    // Quota guidance splits on auth context: `list`/`delete` self-service only
-    // exists for accounts — an anonymous caller's only real options are waiting
-    // out the ~72h expiry or signing up (Hermes suite run 2026-07-05: the
-    // account-flavoured fix left an anonymous agent without an actionable path).
-    this.fix =
-      fix ??
-      (category === "auth"
-        ? "Your openpouch API key is missing, invalid, or revoked — run `openpouch signup` to get one, or check OPENPOUCH_API_KEY / ~/.openpouch/openpouch-run.key."
-        : category === "quota"
-          ? anonymous
-            ? "A limit was reached. You're deploying anonymously, and anonymous previews can't be deleted manually — each one frees its slot on its own when it expires (~72h after deploy). Either wait for a slot to roll off, or create an account to manage slots yourself: `openpouch signup --email you@example.com` (or `--github`), then `openpouch list` + `openpouch delete <slug>` free one immediately (account tiers also raise the limit)."
-            : "A limit was reached. If you have an openpouch account you can free a slot yourself: `openpouch list` shows your apps, then `openpouch delete <slug>` removes one. (Previews are also ephemeral (~72h) and roll off on their own; `openpouch whoami` shows your usage; a higher tier raises the limit.)"
-          : /dynamic deploy failed|static build failed/.test(detail)
-            ? "Your app failed while building or starting on the server — the captured output is included in this error. Fix the cause it shows, then rerun the same deploy command (each redeploy gets a fresh URL)."
-            : /no files/i.test(detail)
-              ? "The uploaded folder contained no deployable files. Point the deploy at a folder with content — an index.html (static site) or a package.json project — then rerun."
-              : "Check the openpouch-run service status; the deployment may have expired (72h unclaimed).");
+    this.fix = fix ?? fallbackHint(status, detail, !!anonymous);
   }
+}
+
+// Older hosts can suggest destructive actions for quotas or a new address
+// for an owned app. Keep recovery guidance local for those responses.
+function fallbackHint(status: number, detail: string, anonymous: boolean): string {
+  if (status === 401) return "Check the owning account and the local key. Do not send credentials or switch accounts to recover an existing URL.";
+  if (status === 413) return "Check the archive size and host limits. Review the upload selection and keep the original target.";
+  if (status === 429) {
+    if (/rate limit|hourly deploy|daily deploy/i.test(detail)) return "Wait for the rate window to reset. Removing a link does not reset a rate limit.";
+    return anonymous
+      ? "Wait and check openpouch availability. An account does not guarantee capacity. Keep the original URL and private save link."
+      : "Check openpouch whoami and openpouch list. Check capacity for a new link. For a revision match the original URL and keep --update-only. Never remove another app to retry.";
+  }
+  if (status === 503 && /capacity|lane (?:is )?full/i.test(detail)) return "No new slot is available. Check openpouch availability later. Preserve any current link and check ownership separately. Do not delete an app or purchase a plan to retry.";
+  if (/dynamic deploy failed|static build failed/i.test(detail)) return "Your app failed while building or starting. Review the diagnostic privately. For an existing URL check the original app and keep --update-only. Only retry a new upload if a new link is intended.";
+  if (/no files/i.test(detail)) return "The uploaded folder contained no deployable files. Review the selected folder and the original target.";
+  return "Check service status, the original address and current ownership before retrying. Do not assume a failed response left the app unchanged.";
 }
 
 /** Account status as returned by GET /api/account (whoami). */
@@ -134,6 +123,9 @@ export interface SignupResult {
 }
 
 export interface VerifyResult {
+  /** The account is active independently of whether a requested link was saved. */
+  boundDeployment?: string;
+  previewNotSaved?: "capacity" | "unavailable";
   key: string;
   account: AccountStatus["account"];
 }
@@ -152,6 +144,8 @@ export interface InstantDeployResult {
    *  saved, so there is nothing to claim (Codex F-01, 2026-07-12). */
   claimUrl?: string;
   claimToken?: string;
+  /** Effective runtime environment names acknowledged by the server. */
+  envVarNames?: string[];
   expiresAt: string;
   status: DeploySummary["status"];
   /** static = files served by the edge; dynamic = a Node app running in a container (M2). */
@@ -160,6 +154,12 @@ export interface InstantDeployResult {
   app?: string;
   /** L12: true when this deploy UPDATED the named app in place (same slug/URL). */
   updated?: boolean;
+  /** Identity of the accepted code generation, absent on earlier hosts. */
+  revision?: string;
+  /** Effective readiness route on a successful replacement. */
+  healthPath?: string;
+  /** Server-confirmed mount capability; absent means an older/unverified server. */
+  storage?: { volumeMounted: boolean; persistentPath?: "/data"; otherWrites: "ephemeral" };
 }
 
 /** An account's own deployment as returned by GET /api/deployments (`openpouch list`). Secret-free. */
@@ -172,6 +172,11 @@ export interface OwnedDeployment {
   createdAt: string;
   expiresAt: string;
   claimed: boolean;
+  /** The server implements the distinct, fail-closed update route. */
+  supportsExactUpdate?: boolean;
+  revision?: string;
+  /** The account-scoped app name can differ from the URL slug. */
+  app?: string;
   /** Dynamic only: container lifecycle state. */
   runtimeStatus?: string;
 }
@@ -184,15 +189,36 @@ export interface RunAdapterConfig {
   fetchImpl?: typeof fetch;
 }
 
+export type PreviewCapacity = "open" | "full" | "busy" | "disabled" | "unavailable";
+export interface Availability {
+  ok: true;
+  version: 1;
+  scope: "new";
+  anonymous: boolean;
+  static: PreviewCapacity;
+  build: PreviewCapacity;
+  dynamic: PreviewCapacity;
+  /** Protocol capability only. The owned record must also opt in. */
+  supportsExactUpdate: boolean;
+}
+
+function isCapacity(value: unknown): value is PreviewCapacity {
+  return value === "open" || value === "full" || value === "busy" || value === "disabled" || value === "unavailable";
+}
+
 export interface RunAdapter extends ProviderAdapter {
+  /** A point-in-time read for new previews. Never send an account credential. */
+  availability(): Promise<Availability>;
   /** Instant-lane primitive: upload a gzipped tarball, get an ephemeral preview.
    *  `env` (optional) carries the deployed app's env vars/secrets — sent in a
    *  header, never the body/URL; values must never be logged (D7). */
-  instantDeploy(tarball: Uint8Array, opts?: { projectHint?: string; env?: Record<string, string>; volume?: boolean; alwaysOn?: boolean; app?: string }): Promise<InstantDeployResult>;
+  instantDeploy(tarball: Uint8Array, opts?: { projectHint?: string; env?: Record<string, string>; volume?: boolean; alwaysOn?: boolean; app?: string; updateOnly?: string; baseRevision?: string; healthPath?: string }): Promise<InstantDeployResult>;
   /** Account status for the configured key (B3). Throws RunApiError(401) without a valid key. */
   whoami(): Promise<AccountStatus>;
   /** Start an email signup → pending account + a verification link is emailed. */
   signupEmail(email: string): Promise<SignupResult>;
+  /** Send an inbox-authorized key replacement link, without revealing account existence. */
+  recoverEmail(email: string): Promise<{ message: string }>;
   /** Complete an email signup → activates the account, returns the first API key (once). */
   verifyEmail(accountId: string, token: string): Promise<VerifyResult>;
   /** The browser URL to start GitHub signup. */
@@ -205,6 +231,8 @@ export interface RunAdapter extends ProviderAdapter {
   dataPush(app: string, tarball: Uint8Array): Promise<{ app: string; files: number; restarted: boolean; warning?: string }>;
   /** L13: download a named app's /data volume as a gzipped tarball (the backup primitive). */
   dataPull(app: string): Promise<Uint8Array>;
+  /** Stream a completed backup without retaining the entire archive in RAM. */
+  dataPullStream(app: string): Promise<AsyncIterable<Uint8Array>>;
   /** L13: list a named app's /data volume contents — names/sizes/mtimes only. */
   dataList(app: string): Promise<{ app: string; files: Array<{ path: string; bytes: number; mtime: string }>; totalBytes: number }>;
   /** B4 (staged): mint a hosted-checkout URL for a paid tier — the human pays in the browser at the MoR. Throws RunApiError(401 no key / 400 unknown plan / 503 billing disabled). */
@@ -219,6 +247,18 @@ interface RunDeploymentDTO {
   createdAt: string;
   expiresAt: string;
   claimed: boolean;
+}
+
+async function* streamBody(response: Response): AsyncGenerator<Uint8Array> {
+  if (!response.body) throw new Error("backup response has no body");
+  const reader = response.body.getReader();
+  try {
+    while (true) {
+      const next = await reader.read();
+      if (next.done) return;
+      yield next.value;
+    }
+  } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
 }
 
 export function createRunAdapter(config: RunAdapterConfig): RunAdapter {
@@ -244,12 +284,19 @@ export function createRunAdapter(config: RunAdapterConfig): RunAdapter {
       let serverLogs: string | undefined;
       try {
         const body = (await res.json()) as { error?: string; fix?: string; logs?: string };
-        if (body.error) detail = body.error;
-        if (body.fix) fix = body.fix;
+        if (typeof body.error === "string" && body.error) detail = body.error;
+        if (typeof body.fix === "string" && body.fix) fix = body.fix;
         // A failed build/start 422 ships the captured output — keep it (self-repair).
         if (typeof body.logs === "string") serverLogs = body.logs;
       } catch {
         // non-JSON error body
+      }
+      if (init?.method === "POST" && (path === "/api/deployments" || path.endsWith("/update"))) {
+        if ([401, 413, 429].includes(res.status) || (res.status === 503 && /capacity|lane (?:is )?full/i.test(detail))) {
+          fix = fallbackHint(res.status, detail, !config.apiKey);
+        } else if (res.status === 403 && (!fix || /drop --app|openpouch (?:delete|signup|upgrade)|higher tier|upgrade to/i.test(fix))) {
+          fix = "Check the owning account, app name and existing rights. Keep the requested link and options. Do not downgrade protection, delete a link or buy a plan to retry.";
+        }
       }
       throw new RunApiError(res.status, detail, fix, serverLogs, !config.apiKey);
     }
@@ -279,9 +326,34 @@ export function createRunAdapter(config: RunAdapterConfig): RunAdapter {
     // inspect must not render our empty getEnvVarNames() as "no env vars".
     envIntrospection: "unavailable",
 
+    async availability() {
+      // Intentionally bypass rawApi: even an authenticated adapter must not
+      // attach its credential or forward to an alternate origin.
+      try {
+        const endpoint = new URL(base);
+        if (!["http:", "https:"].includes(endpoint.protocol) || endpoint.username || endpoint.password ||
+            endpoint.search || endpoint.hash) throw new Error();
+        const res = await doFetch(`${base}/api/availability`, {
+          method: "GET", credentials: "omit", redirect: "error", signal: AbortSignal.timeout(6000),
+        });
+        if (res.status !== 200 || !res.ok) throw new Error();
+        const data = await res.json() as Partial<Availability>;
+        if (data?.ok === true && data.version === 1 && data.scope === "new" &&
+            typeof data.anonymous === "boolean" && typeof data.supportsExactUpdate === "boolean" &&
+            isCapacity(data.static) && isCapacity(data.build) && isCapacity(data.dynamic)) {
+          return { ok: true, version: 1, scope: "new", anonymous: data.anonymous,
+            static: data.static, build: data.build, dynamic: data.dynamic, supportsExactUpdate: data.supportsExactUpdate };
+        }
+      } catch {
+        // Ignore error bodies, foreign messages and the configured endpoint.
+      }
+      throw new Error("availability unknown");
+    },
+
     async instantDeploy(tarball, opts) {
       const headers: Record<string, string> = { "content-type": "application/gzip" };
       if (opts?.projectHint) headers["x-openpouch-project"] = opts.projectHint;
+      if (opts?.healthPath) headers["x-openpouch-health-path"] = opts.healthPath;
       if (opts?.volume) headers["x-openpouch-volume"] = "1";
       if (opts?.alwaysOn) headers["x-openpouch-always-on"] = "1";
       // L12: named-app identity — same (account, app) updates behind a stable URL.
@@ -289,11 +361,34 @@ export function createRunAdapter(config: RunAdapterConfig): RunAdapter {
       // Env vars / secrets ride in a header as base64(JSON) — never the body or the
       // URL. HTTPS protects them in transit; run-d injects them into the container
       // and must never log this header (D7).
-      if (opts?.env && Object.keys(opts.env).length > 0) {
+      if (opts?.env !== undefined) {
         headers["x-openpouch-env"] = Buffer.from(JSON.stringify(opts.env), "utf8").toString("base64");
       }
       // Node's fetch accepts a Uint8Array body at runtime; the DOM lib types are narrower.
-      const body = (await api("/api/deployments", { method: "POST", headers, body: tarball as unknown as BodyInit })) as InstantDeployResult;
+      const slug = opts?.updateOnly;
+      const baseRevision = opts?.baseRevision;
+      if (slug === undefined && baseRevision !== undefined) {
+        throw new RunApiError(400, "a revision requires an exact target");
+      }
+      if (slug !== undefined) {
+        if (typeof baseRevision !== "string" || !/^[a-f0-9]{32}$/.test(baseRevision)) {
+          throw new RunApiError(400, "review the base revision before an exact update");
+        }
+        headers["x-openpouch-base-revision"] = baseRevision;
+        if (!config.apiKey || !opts?.app || !/^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/.test(opts.app)
+          || typeof slug !== "string" || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(slug)) {
+          throw new RunApiError(400, "an exact update needs a key, valid app name and slug", "Check openpouch list --json.");
+        }
+      }
+      const path = slug === undefined ? "/api/deployments" : `/api/deployments/${slug}/update`;
+      const body = (await api(path, { method: "POST", headers, body: tarball as unknown as BodyInit,
+        ...(slug !== undefined ? { redirect: "error" } : {}) })) as InstantDeployResult;
+      if (slug !== undefined && (typeof body?.revision !== "string" || !/^[a-f0-9]{32}$/.test(body.revision) ||
+        body.revision === baseRevision || body.id !== slug || body.slug !== slug || body.updated !== true || body.app !== opts?.app ||
+        body.ownership !== "account" || body.status !== "live" || body.claimToken !== undefined || body.claimUrl !== undefined ||
+        typeof body.url !== "string" || !body.url.startsWith(`https://${slug}.`))) {
+        throw new RunApiError(502, "update outcome unconfirmed", "Check the original link and openpouch list --json before retrying. Never fall back to create.");
+      }
       return body;
     },
 
@@ -310,7 +405,7 @@ export function createRunAdapter(config: RunAdapterConfig): RunAdapter {
     },
 
     async listDeployments(): Promise<OwnedDeployment[]> {
-      const { deployments } = (await api("/api/deployments")) as { deployments: OwnedDeployment[] };
+      const { deployments } = (await api("/api/deployments", { redirect: "error" })) as { deployments: OwnedDeployment[] };
       return deployments;
     },
 
@@ -331,7 +426,17 @@ export function createRunAdapter(config: RunAdapterConfig): RunAdapter {
 
     async dataPull(app: string): Promise<Uint8Array> {
       const res = await rawApi(dataPath(app));
-      return new Uint8Array(await res.arrayBuffer());
+      const chunks: Uint8Array[] = []; let total = 0;
+      for await (const chunk of streamBody(res)) {
+        total += chunk.byteLength;
+        if (total > 512 * 1024 * 1024) throw new Error("buffered backup exceeds 512 MiB; use dataPullStream");
+        chunks.push(chunk);
+      }
+      return Buffer.concat(chunks);
+    },
+
+    async dataPullStream(app: string): Promise<AsyncIterable<Uint8Array>> {
+      return streamBody(await rawApi(dataPath(app), { signal: AbortSignal.timeout(300_000) }));
     },
 
     async dataList(app: string): Promise<{ app: string; files: Array<{ path: string; bytes: number; mtime: string }>; totalBytes: number }> {
@@ -348,6 +453,12 @@ export function createRunAdapter(config: RunAdapterConfig): RunAdapter {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ email }),
       })) as SignupResult;
+    },
+
+    async recoverEmail(email: string): Promise<{ message: string }> {
+      return await api("/api/accounts/recovery", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email }),
+      }) as { message: string };
     },
 
     async verifyEmail(accountId: string, token: string): Promise<VerifyResult> {
@@ -394,8 +505,8 @@ export function createRunAdapter(config: RunAdapterConfig): RunAdapter {
     },
 
     triggerDeploy(): Promise<DeploySummary> {
-      // Each instant deploy is fresh content, not a redeploy of an existing service.
-      throw new RunApiError(400, "the instant lane has no redeploy primitive — use `openpouch deploy` (instantDeploy)");
+      // The generic Git redeploy operation has no safe mapping to a folder upload.
+      throw new RunApiError(400, "Git redeploy is unavailable for instant previews", "Check the owning account and original URL. Use a known project version and --update-only on a compatible service.");
     },
 
     async getDeploy(_serviceId: string, deployId: string): Promise<DeploySummary> {

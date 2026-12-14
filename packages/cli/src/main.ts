@@ -9,6 +9,7 @@ import { initCommand } from "./commands/init.js";
 import { instantCommand } from "./commands/instant.js";
 import { inspectCommand } from "./commands/inspect.js";
 import { dataCommand } from "./commands/data.js";
+import { availabilityCommand } from "./commands/availability.js";
 import { listCommand } from "./commands/list.js";
 import { logsCommand } from "./commands/logs.js";
 import { planCommand } from "./commands/plan.js";
@@ -33,6 +34,7 @@ export { initCommand } from "./commands/init.js";
 export { instantCommand } from "./commands/instant.js";
 export { inspectCommand } from "./commands/inspect.js";
 export { dataCommand } from "./commands/data.js";
+export { availabilityCommand } from "./commands/availability.js";
 export { listCommand } from "./commands/list.js";
 export { logsCommand } from "./commands/logs.js";
 export { planCommand } from "./commands/plan.js";
@@ -54,14 +56,15 @@ const USAGE = [
   "",
   "commands:",
   "  deploy [dir]   zero-config instant preview on openpouch's own infra — deploys ./<dir> (e.g. `deploy dist`) or the current folder (anonymous, or under your account if a key is set)",
+  "  availability   check new preview capacity without an account, project or upload",
   "  list           list your instant-lane apps (name, kind, status, live URL, expiry) — needs your API key",
-  "  delete <name>  delete one of your own apps → frees a quota slot (needs your API key)",
+  "  delete <name>  remove an owned app and its URL (requires permission for the exact slug)",
   "  data           push/pull/ls a named app's persistent /data: `data push <app> <dir>` replaces it (app restarts), `data pull <app> [dest]` downloads a backup, `data ls <app>` lists files (needs your API key)",
   "  signup         create an openpouch account: --email <addr> or --github (gives you an API key)",
   "  activate       finish an email signup: --account <id> --token <token> (saves your API key)",
   "  whoami         show the account behind your API key: tier + current usage",
   "  upgrade        get a checkout link for a paid tier (--plan <name>) — a human completes payment in the browser",
-  "  init           detect the project, write deploy.manifest.json + deploy.policy.json (idempotent; --force regenerates)",
+  "  init           detect the project, write manifest and policy. Add --agents for optional project guidance",
   "  inspect        answer: what is deployed, where, on which commit, which env vars are missing",
   "  plan           per environment: policy decision, blockers, readiness, next steps",
   "  preview        deploy the preview environment (autonomous if policy allows)",
@@ -79,10 +82,14 @@ const USAGE = [
   "  --env <name>   (verify/logs/rollback) target environment, default: the deploy's environment (production, or the single one — e.g. an instant preview)",
   "  --limit <n>    (logs) number of log lines, default: 50",
   "  --var K=V      (deploy) set an env var in the deployed app (repeatable); the value never appears in output/logs/evidence",
+  "  --app <name>   (deploy) create or update by account name",
+  "  --update-only <slug> (deploy) require this exact owned link with --app, never create",
+  "  --if-revision <id>   (deploy) reviewed code revision for --update-only, required without a recorded revision",
   "  --env-file <f> (deploy) load env vars from a dotenv file (KEY=value per line)",
   "  --health-path <p> (deploy/verify) also require GET <p> → 200 (e.g. /api/health) — catches a live shell with a dead API",
-  "  --redact-secrets (deploy) omit the private claim link from the result so the JSON is safe to paste into a report (still saved to .openpouch/claim.json)",
+  "  --redact-secrets (deploy) compatibility flag: claim links are always omitted; .openpouch/claim.json points to private storage outside the project",
   "  --email <addr> (signup) create an account anchored to this email",
+  "  --recover      (signup --email) request a key-replacement link for an existing account",
   "  --github       (signup) create an account via GitHub (prints the authorize URL)",
   "  --account <id> (activate) the account id from signup",
   "  --token <tok>  (activate) the verification token from the signup email",
@@ -105,19 +112,31 @@ import { VERSION } from "./shared.js";
  * failure with the next command to run.
  */
 const COMMAND_HELP: Record<string, string[]> = {
+  availability: [
+    "usage: openpouch availability [--json]",
+    "",
+    "Read current capacity for new static, build-only and Node.js previews. No account or upload.",
+    "Only open means there may be room. Nothing is reserved. For existing URLs check list --json.",
+  ],
   deploy: [
-    "usage: openpouch deploy [dir] [--json] [--app <name>] [--var K=V]... [--env-file <f>] [--health-path <p>] [--redact-secrets]",
+    "usage: openpouch deploy [dir] [--json] [--app <name> [--update-only <slug> [--if-revision <id>]]] [--var K=V]... [--env-file <f>] [--health-path <p>] [--redact-secrets]",
     "",
     "Zero-config instant preview on openpouch's own infra. Deploys ./<dir> (e.g.",
     "`deploy dist`) or the current folder. Anonymous by default; a saved API key",
     "deploys under your account. Source trees build on deploy (server-side).",
     "",
     "flags:",
-    "  --app <name>     named app (account required): the FIRST deploy mints its URL, every later `deploy --app <name>` UPDATES the app behind that SAME URL (health-checked before the swap — a failed update leaves the live version untouched)",
+    "  --app <name>     account required. Creates a new URL if no live app has this name on your account.",
+    "  --update-only <slug>  update one exact live link from openpouch list --json. Requires --app and a compatible server. Never creates a new URL.",
+    "                   A conflicting project mapping or latest preview record stops the update. Keep local history.",
+    "                   Use the current app name or choose an unused name for an unnamed link. Back up files first. Updates can interrupt service.",
+    "  --if-revision <id>  for a fresh or legacy folder, review the live source with its owner first. Use the reviewed revision from openpouch list --json.",
+    "                   A conflicting local revision stops the update. Never change only the ID or erase history to retry.",
+    "                   Example  openpouch deploy . --app studio --update-only studio-abc123 --if-revision <reviewed-id> --json",
     "  --var K=V        set an env var in the deployed app (repeatable; value never surfaces)",
     "  --env-file <f>   load env vars from a dotenv file (KEY=value per line)",
     "  --health-path <p> extra health check: after `/` answers, GET <p> must return 200 too (e.g. /api/health); recorded in the manifest so `verify` re-checks it",
-    "  --redact-secrets omit the private claim link from the result (still saved to .openpouch/claim.json)",
+    "  --redact-secrets compatibility flag: claim links are always omitted; .openpouch/claim.json is a secret-free pointer",
     "  --json           machine-readable result (top-level url, summary, healthStatus, pending)",
     "",
     "example: openpouch deploy . --json --var API_KEY=secret --health-path /api/health",
@@ -150,21 +169,22 @@ const COMMAND_HELP: Record<string, string[]> = {
   delete: [
     "usage: openpouch delete <name> [--json]",
     "",
-    "Delete one of your own apps and free a quota slot. Needs your API key;",
-    "only deletes deployments owned by your account.",
+    "Delete an app on your account. This ends its URL without another prompt.",
+    "Confirm the exact slug, permission and backups first. Needs your API key.",
     "",
     "example: openpouch delete my-app-x7k2p --json",
     "common failure: 404 not found → the name isn't one of your apps; `openpouch list` shows what you own",
   ],
   signup: [
-    "usage: openpouch signup --email <addr> | --github",
+    "usage: openpouch signup --email <addr> [--recover] | --github",
     "",
     "Create an openpouch account (gives you an API key). Email: you get a",
     "verification mail, then finish with `openpouch activate`. GitHub: prints an",
     "authorize URL a HUMAN opens in a browser (agents: hand it to your human).",
     "",
     "example: openpouch signup --email you@example.com",
-    "common failure: 409 already registered → the address has an account; use its key or `openpouch activate`",
+    "Lost access: add --recover to receive a link that replaces existing keys after inbox confirmation.",
+    "common failure: 409 already registered → use `openpouch whoami` or `openpouch signup --email <addr> --recover`",
   ],
   activate: [
     "usage: openpouch activate --account <id> --token <token> [--key-file <p>]",
@@ -174,7 +194,7 @@ const COMMAND_HELP: Record<string, string[]> = {
     "non-openpouch file).",
     "",
     "example: openpouch activate --account acct_123 --token tok_456",
-    "common failure: token expired/used → run `openpouch signup` again for a fresh mail",
+    "common failure: token expired/used → request a new signup mail, or add --recover for an active account",
   ],
   whoami: [
     "usage: openpouch whoami [--json]",
@@ -185,7 +205,8 @@ const COMMAND_HELP: Record<string, string[]> = {
     "example: openpouch whoami --json",
   ],
   init: [
-    "usage: openpouch init [--force] [--json]",
+    "usage: openpouch init [--agents] [--force] [--json]",
+    "Add --agents only when asked to create or refresh a marked section in this project’s AGENTS.md.",
     "",
     "Detect the project and write deploy.manifest.json + deploy.policy.json",
     "(idempotent; --force regenerates). This is the entry to the GOVERNED lanes",
@@ -270,8 +291,8 @@ const COMMAND_HELP: Record<string, string[]> = {
     "usage: openpouch rollback [--env <name>] [--json]",
     "",
     "Redeploy the recorded rollback anchor commit (approval-gated like any",
-    "write). Instant previews have no anchor — redeploy with `openpouch deploy`",
-    "instead.",
+    "write). Instant previews have no Git anchor. Match the existing URL in",
+    "openpouch list and restore a verified version with --update-only.",
     "",
     "example: openpouch rollback --env production --json",
   ],
@@ -323,12 +344,15 @@ export async function run(argv: string[], ctx: CliContext): Promise<CliResult> {
   try {
     parsed = parseArgs({
       args: argv,
+      tokens: true,
       options: {
         json: { type: "boolean", default: false },
         force: { type: "boolean", default: false },
+        agents: { type: "boolean", default: false },
         help: { type: "boolean", default: false },
         version: { type: "boolean", short: "v", default: false },
         github: { type: "boolean", default: false },
+        recover: { type: "boolean", default: false },
         env: { type: "string" },
         limit: { type: "string" },
         email: { type: "string" },
@@ -343,6 +367,8 @@ export async function run(argv: string[], ctx: CliContext): Promise<CliResult> {
         volume: { type: "boolean", default: false },
         "always-on": { type: "boolean", default: false },
         app: { type: "string" },
+        "update-only": { type: "string" },
+        "if-revision": { type: "string" },
       },
       allowPositionals: true,
     });
@@ -366,6 +392,31 @@ export async function run(argv: string[], ctx: CliContext): Promise<CliResult> {
     const helpTarget = command === "help" ? parsed.positionals[1] : command;
     if (helpTarget !== undefined && helpTarget !== "help") return helpResult(helpTarget, json);
     return { exitCode: command === undefined && parsed.values.help !== true ? EXIT.USAGE : EXIT.OK, output: USAGE };
+  }
+
+  if (parsed.values.agents && command !== "init") {
+    return render(errorResult(EXIT.USAGE, "usage", "--agents is only for init", "Use openpouch init --agents with project permission."), json);
+  }
+  const updateOnly = parsed.values["update-only"];
+  const ifRevision = parsed.values["if-revision"];
+  if (parsed.positionals.some((v) => v === "--if-revision" || v.startsWith("--if-revision=")) ||
+      (ifRevision !== undefined && (!updateOnly || !/^[a-f0-9]{32}$/.test(ifRevision) ||
+        parsed.tokens.filter((t) => t.kind === "option" && t.name === "if-revision").length !== 1))) {
+    return render(errorResult(EXIT.USAGE, "usage", "one reviewed code revision requires --update-only",
+      "Check the owning account and the reviewed source. Never copy a newer revision just to bypass a conflict."), json);
+  }
+  const misplacedTarget = parsed.positionals.some((value) => value === "--update-only" || value.startsWith("--update-only="));
+  if (misplacedTarget || (updateOnly !== undefined && (command !== "deploy" || parsed.positionals.length > 2 ||
+      ["app", "update-only"].some((name) => parsed.tokens.filter((t) => t.kind === "option" && t.name === name).length !== 1)))) {
+    return render(errorResult(EXIT.USAGE, "usage", "an exact update needs one app name, one slug and at most one folder",
+      "Use openpouch deploy [dir] --app <name> --update-only <slug>."), json);
+  }
+
+  if (command === "availability") {
+    if (parsed.positionals.length !== 1 || parsed.tokens.some(t => t.kind === "option" && t.name !== "json")) {
+      return render(errorResult(EXIT.USAGE, "usage", "availability takes no input", "Use openpouch availability [--json]."), json);
+    }
+    return render(await availabilityCommand(ctx), json, ctx.env);
   }
 
   // --health-path (deploy/verify): an origin-relative path like /api/health.
@@ -406,12 +457,13 @@ export async function run(argv: string[], ctx: CliContext): Promise<CliResult> {
             volume: parsed.values.volume === true,
             alwaysOn: parsed.values["always-on"] === true,
             app: parsed.values.app,
+            updateOnly, ifRevision,
           }),
           json,
           ctx.env,
         );
       case "signup":
-        return render(await signupCommand(ctx, { email: parsed.values.email, github: parsed.values.github === true }), json, ctx.env);
+        return render(await signupCommand(ctx, { email: parsed.values.email, github: parsed.values.github === true, recover: parsed.values.recover === true }), json, ctx.env);
       case "activate":
         return render(
           await activateCommand(ctx, {
@@ -433,7 +485,7 @@ export async function run(argv: string[], ctx: CliContext): Promise<CliResult> {
       case "delete":
         return render(await deleteCommand(ctx, parsed.positionals[1]), json, ctx.env);
       case "init":
-        return render(await initCommand(ctx, { force: parsed.values.force === true }), json, ctx.env);
+        return render(await initCommand(ctx, { force: parsed.values.force === true, agents: parsed.values.agents === true }), json, ctx.env);
       case "inspect":
         return render(await inspectCommand(ctx), json, ctx.env);
       case "plan":

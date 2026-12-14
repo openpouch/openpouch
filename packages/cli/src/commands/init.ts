@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import {
+  inspectProjectFile,
   MANIFEST_FILENAME,
   POLICY_FILENAME,
   defaultPolicy,
@@ -7,12 +8,13 @@ import {
   type Manifest,
   type ServiceSummary,
 } from "@openpouch/core";
-import { AGENTS_MD_FILENAME, upsertAgentsSection } from "../agentsmd.js";
+import { AGENTS_MD_FILENAME, upsertAgentsSection, type AgentsMdResult } from "../agentsmd.js";
 import { detectProject } from "../detect.js";
 import {
   EXIT,
   errorResult,
   loadManifest,
+  loadPolicy,
   makeAdapter,
   resolveRenderApiKey,
   summarized,
@@ -38,14 +40,20 @@ function matchService(projectName: string, services: ServiceSummary[]): ServiceS
 
 export async function initCommand(
   ctx: CliContext,
-  flags: { force: boolean },
+  flags: { force: boolean; agents?: boolean },
 ): Promise<CommandResult> {
   const existing = await loadManifest(ctx.cwd);
-  if (existing.status !== "missing" && !flags.force) {
-    // Still refresh the cross-harness discovery section (idempotent).
-    const existingName = existing.status === "ok" ? existing.manifest.project.name : "this project";
-    const agentsMd =
-      existing.status === "ok" ? await upsertAgentsSection(ctx.cwd, existing.manifest.project.name) : "unchanged";
+  const policy = await loadPolicy(ctx.cwd);
+  const localFailure = () => errorResult(EXIT.MANIFEST, "manifest", "cannot safely initialize project files",
+    "Check the local manifest and policy. Preserve them before regenerating with --force.");
+  const guidanceFailure = () => errorResult(EXIT.MANIFEST, "manifest", "cannot safely edit AGENTS.md",
+    "Keep the original file. Check permissions, size, links and section markers before retrying.");
+  if (!flags.force && (existing.status === "invalid" || policy.status === "invalid")) return localFailure();
+  if (existing.status === "ok" && !flags.force) {
+    const existingName = existing.manifest.project.name;
+    let agentsMd: AgentsMdResult = "unchanged";
+    try { if (flags.agents) agentsMd = await upsertAgentsSection(ctx.cwd, existingName); }
+    catch { return guidanceFailure(); }
     return summarized(
       EXIT.OK,
       {
@@ -131,10 +139,20 @@ export async function initCommand(
     );
   }
 
+  const createPolicy = flags.force || policy.status === "default";
+  try {
+    for (const name of [MANIFEST_FILENAME, POLICY_FILENAME]) {
+      const file = await inspectProjectFile(join(ctx.cwd, name));
+      if (file && !(file.mode & 0o222)) return localFailure();
+    }
+  } catch { return localFailure(); }
+  let agentsMd: AgentsMdResult = "unchanged";
+  try { if (flags.agents) agentsMd = await upsertAgentsSection(ctx.cwd, detected.name); }
+  catch { return guidanceFailure(); }
   await writeJsonFile(join(ctx.cwd, MANIFEST_FILENAME), validated.value);
-  await writeJsonFile(join(ctx.cwd, POLICY_FILENAME), defaultPolicy());
-  const agentsMd = await upsertAgentsSection(ctx.cwd, detected.name);
-  hints.push("policy default: previews autonomous, production requires approval — edit deploy.policy.json to change");
+  if (createPolicy) await writeJsonFile(join(ctx.cwd, POLICY_FILENAME), defaultPolicy());
+  hints.push(createPolicy ? "policy default: previews autonomous, production requires approval — edit deploy.policy.json to change" :
+    "Preserved the existing deploy.policy.json.");
   // Detect-and-surface (L10): flag local data writes so an agent knows previews don't keep them.
   if (detected.dataPersistence.storesData) {
     hints.push(
@@ -146,7 +164,7 @@ export async function initCommand(
     EXIT.OK,
     {
       ok: true,
-      created: [MANIFEST_FILENAME, POLICY_FILENAME],
+      created: [MANIFEST_FILENAME, ...(createPolicy ? [POLICY_FILENAME] : [])],
       detected: {
         name: detected.name,
         framework: detected.framework ?? null,
@@ -161,13 +179,14 @@ export async function initCommand(
     },
     initSummary({
       name: detected.name,
+      agentsMd,
       framework: detected.framework,
       ...(matched !== undefined ? { matchedProvider: "render" } : {}),
     }),
     [
       `openpouch init ✓ ${detected.name}${detected.framework !== undefined ? ` (${detected.framework})` : ""}`,
-      `  created: ${MANIFEST_FILENAME}, ${POLICY_FILENAME}`,
-      `  ${AGENTS_MD_FILENAME}: openpouch section ${agentsMd} (cross-harness discovery)`,
+      `  created: ${MANIFEST_FILENAME}${createPolicy ? `, ${POLICY_FILENAME}` : ""}`,
+      ...(agentsMd !== "unchanged" ? [`  ${AGENTS_MD_FILENAME}: openpouch section ${agentsMd}`] : []),
       ...(detected.buildCommand !== undefined ? [`  build: ${detected.buildCommand}`] : []),
       ...(detected.startCommand !== undefined ? [`  start: ${detected.startCommand}`] : []),
       `  env vars detected: ${detected.env.length}${detected.env.length > 0 ? ` (${detected.env.map((e) => e.name).join(", ")})` : ""}`,

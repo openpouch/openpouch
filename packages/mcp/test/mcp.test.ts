@@ -1,4 +1,4 @@
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -83,15 +83,16 @@ function relayText(result: unknown): string | undefined {
 }
 
 describe("openpouch MCP server (harness-neutral, stdio-compatible)", () => {
-  it("exposes EXACTLY the 17-tool set — and deliberately NO approve tool", async () => {
+  it("exposes EXACTLY the 19-tool set — and deliberately NO approve tool", async () => {
     const client = await setup();
     const tools = (await client.listTools()).tools.map((t) => t.name).sort();
     // Pin the EXACT set (not a superset): a stray tool — or a slipped-in approve
     // path (D13) — must fail the gate, and the count must stay in lockstep with
-    // the CI dist-smoke and the docs (MCP.md; the live llms.txt stays at 14
+    // the CI dist-smoke and the docs (MCP.md; the live llms.txt stays separate
     // until this release actually ships — it describes npm latest).
     expect(tools).toEqual(
       [
+        "openpouch_availability",
         "openpouch_data_ls",
         "openpouch_data_pull",
         "openpouch_data_push",
@@ -106,12 +107,13 @@ describe("openpouch MCP server (harness-neutral, stdio-compatible)", () => {
         "openpouch_logs",
         "openpouch_plan",
         "openpouch_rollback",
+        "openpouch_update",
         "openpouch_upgrade",
         "openpouch_verify",
         "openpouch_whoami",
       ].sort(),
     );
-    expect(tools).toHaveLength(17);
+    expect(tools).toHaveLength(19);
     expect(tools.some((t) => t.includes("approve") && t !== "openpouch_list_approvals")).toBe(false);
   });
 
@@ -120,6 +122,8 @@ describe("openpouch MCP server (harness-neutral, stdio-compatible)", () => {
     const home = await mkdtemp(join(tmpdir(), "openpouch-mcphome2-"));
     await writeFile(join(dir, "package.json"), JSON.stringify({ name: "mcp-instant-app" }));
     await writeFile(join(dir, "index.html"), "<h1>hi</h1>");
+    let seenApp: string | undefined;
+    let seenEnv: Record<string, string> | undefined;
     const runStub = {
       id: "openpouch-run" as const,
       listServices: async () => [],
@@ -131,7 +135,7 @@ describe("openpouch MCP server (harness-neutral, stdio-compatible)", () => {
         throw new Error("unsupported");
       },
       getDeploy: async (_s: string, id: string) => ({ id, status: "live" as const, createdAt: "2026-07-04T00:00:00.000Z" }),
-      instantDeploy: async (_tarball: Uint8Array, opts?: { projectHint?: string; env?: Record<string, string> }) => ({
+      instantDeploy: async (_tarball: Uint8Array, opts?: { projectHint?: string; env?: Record<string, string>; app?: string }) => (seenApp = opts?.app, seenEnv = opts?.env, {
         id: "mcp-instant-app-abc123",
         slug: "mcp-instant-app-abc123",
         url: "https://mcp-instant-app-abc123.openpouch.sh",
@@ -145,7 +149,7 @@ describe("openpouch MCP server (harness-neutral, stdio-compatible)", () => {
     const server = createOpenpouchServer({
       baseCtx: {
         cwd: dir,
-        env: { OPENPOUCH_HOME: home },
+        env: { OPENPOUCH_HOME: home, OPENPOUCH_API_KEY: "fixture-only" },
         createAdapter: () => runStub as unknown as typeof stubAdapter,
         probeUrl: async () => ({ healthy: true, status: 200, detail: "received 200" }),
       },
@@ -174,12 +178,40 @@ describe("openpouch MCP server (harness-neutral, stdio-compatible)", () => {
     expect(relay).toBeDefined();
     expect(relay).not.toContain("sekrit");
     expect(relay).toContain(".openpouch/claim.json"); // the redacted summary points at the local file
+    const inventory = await client.listTools();
+    expect(inventory.tools.find((tool) => tool.name === "openpouch_deploy")!.inputSchema.properties).toHaveProperty("app");
+    expect(inventory.tools.find((tool) => tool.name === "openpouch_data_ls")!.annotations?.readOnlyHint).not.toBe(true);
+    await client.callTool({ name: "openpouch_deploy", arguments: { app: "stable-fixture" } });
+    expect(seenApp).toBe("stable-fixture");
+    const envFile = join(home, "fixture.env"); await writeFile(envFile, "PRIVATE_CONFIG=fictional-env-marker\n", { mode: 0o600 });
+    const privateResult = await client.callTool({ name: "openpouch_deploy", arguments: { envFile, redactSecrets: false } });
+    expect(seenEnv).toEqual({ PRIVATE_CONFIG: "fictional-env-marker" });
+    expect(JSON.stringify(privateResult)).not.toContain("fictional-env-marker");
+    expect(JSON.stringify(privateResult)).not.toContain("sekrit");
+    expect(inventory.tools.find(tool => tool.name === "openpouch_deploy")!.inputSchema.properties).toHaveProperty("envFile");
+  });
+
+  it("treats a shared URL, deletion and payment as separate decisions", async () => {
+    const client = await setup();
+    const tools = (await client.listTools()).tools;
+    const tool = (id: string) => tools.find(t => t.name === "openpouch_" + id)!;
+    expect(tool("deploy").description).toContain("openpouch_availability");
+    expect(tool("deploy").description).toContain("openpouch_update");
+    expect(tool("deploy").description).toContain("permission");
+    expect(tool("list").description).not.toContain("openpouch_delete");
+    expect(tool("upgrade").description).toContain("explicit request");
+    for (const id of ["delete", "data_push", "update"]) {
+      expect(tool(id).annotations?.destructiveHint).toBe(true);
+      expect(tool(id).annotations?.readOnlyHint).not.toBe(true);
+    }
+    expect(tool("delete").description).toContain("explicit permission");
+    expect(tool("delete").description).not.toMatch(/no approval|limit reached|unused one/i);
   });
 
   it("marks the read-only tools with readOnlyHint (agent permission-UX, R9)", async () => {
     const client = await setup();
     const tools = (await client.listTools()).tools;
-    const readOnly = new Set(["openpouch_inspect", "openpouch_plan", "openpouch_logs", "openpouch_whoami", "openpouch_list", "openpouch_list_approvals", "openpouch_data_ls"]);
+    const readOnly = new Set(["openpouch_availability", "openpouch_inspect", "openpouch_plan", "openpouch_logs", "openpouch_whoami", "openpouch_list", "openpouch_list_approvals"]);
     for (const t of tools) {
       const hint = t.annotations?.readOnlyHint === true;
       expect(hint, `${t.name} readOnlyHint`).toBe(readOnly.has(t.name));
@@ -271,4 +303,89 @@ describe("mcpCliResponse — --version/--help shell probes (OpenClaw 2026-07-06)
   it("stays in server mode when no flags are passed (an MCP client passes none)", () => {
     expect(mcpCliResponse([])).toBeUndefined();
   });
+});
+
+it("updates through a dedicated tool only and rejects misplaced target fields", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "openpouch-update-"));
+  await writeFile(join(cwd, "index.html"), "fixture");
+  const calls: unknown[] = [];
+  const slug = "old-abc123";
+  const item = { id: slug, slug, status: "live", url: `https://${slug}.openpouch.sh`, supportsExactUpdate: true, revision: "a".repeat(32) };
+  const adapter = {
+    ...stubAdapter, id: "openpouch-run" as const,
+    listDeployments: async () => [item],
+    instantDeploy: async (_bytes: Uint8Array, opts: unknown) => {
+      calls.push(opts);
+      return { ...item, revision: "b".repeat(32), ownership: "account", app: "demo", updated: true, expiresAt: "2030-03-04T12:00:00.000Z" };
+    },
+  };
+  const server = createOpenpouchServer({ baseCtx: { cwd, env: { OPENPOUCH_API_KEY: "fixture" },
+    createAdapter: () => adapter, probeUrl: async () => ({ healthy: true, status: 200, detail: "accepted" }) } });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "test-update", version: "0" });
+  await server.connect(b);
+  await client.connect(a);
+  try {
+    const tools = (await client.listTools()).tools;
+    const schema = tools.find(t => t.name === "openpouch_update")!.inputSchema;
+    expect(schema.required?.sort()).toEqual(["app", "slug"]);
+    const invalid = [
+      { name: "openpouch_update", arguments: { app: "demo" } },
+      { name: "openpouch_update", arguments: { slug } },
+      { name: "openpouch_update", arguments: { slug: "../", app: "demo" } },
+      { name: "openpouch_deploy", arguments: { slug, app: "demo" } },
+      { name: "openpouch_deploy", arguments: { updateOnly: slug, app: "demo" } },
+    ];
+    for (const input of invalid) expect((await client.callTool(input)).isError).toBe(true);
+    expect(calls).toHaveLength(0);
+    for (const ifRevision of [undefined, "bad", "c".repeat(32)]) {
+      expect((await client.callTool({ name: "openpouch_update", arguments: { slug, app: "demo", ifRevision } })).isError).toBe(true);
+    }
+    expect((await client.callTool({ name: "openpouch_deploy", arguments: { app: "demo", ifRevision: item.revision } })).isError).toBe(true);
+    expect(calls).toHaveLength(0);
+    const ok = await client.callTool({ name: "openpouch_update", arguments: { slug, app: "demo", ifRevision: item.revision } });
+    expect(parseText(ok)).toMatchObject({ ok: true, updated: true, app: "demo", url: item.url, updateOnly: slug });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ app: "demo", updateOnly: slug, baseRevision: item.revision });
+  } finally { await client.close(); await server.close(); }
+});
+
+it("checks capacity without a credential, file access or deployment and rejects extraneous input", async () => {
+  let reads = 0;
+  const adapter = { ...stubAdapter, id: "openpouch-run" as const, availability: async () => {
+    reads++;
+    return { ok: true, version: 1, scope: "new", anonymous: true, static: "open", build: "open",
+      dynamic: "full", supportsExactUpdate: true };
+  } };
+  const server = createOpenpouchServer({ baseCtx: { cwd: "/nonexistent", env: { OPENPOUCH_API_KEY: "fixture" },
+    createAdapter: (_, key) => { expect(key).toBe("anonymous"); return adapter; } } });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "test-availability", version: "0" });
+  await server.connect(b);
+  await client.connect(a);
+  try {
+    const name = "openpouch_availability";
+    const tool = (await client.listTools()).tools.find(t => t.name === name)!;
+    expect(tool.annotations?.readOnlyHint).toBe(true);
+    expect(tool.inputSchema.additionalProperties).toBe(false);
+    expect((await client.callTool({ name, arguments: { cwd: "." } })).isError).toBe(true);
+    const ok = await client.callTool({ name, arguments: {} });
+    expect(ok.isError).not.toBe(true);
+    expect(JSON.stringify(ok)).toContain("full");
+    expect(JSON.stringify(ok)).not.toContain("fixture");
+    expect(reads).toBe(1);
+  } finally { await client.close(); await server.close(); }
+});
+
+it("only edits AGENTS.md when explicitly requested in openpouch_init", async () => {
+  const client = await setup();
+  const cwd = await mkdtemp(join(tmpdir(), "op-mcp-init-"));
+  await writeFile(join(cwd, "package.json"), JSON.stringify({ name: "test" }));
+  try {
+    const name = "openpouch_init";
+    expect(parseText(await client.callTool({ name, arguments: { cwd } }))).toMatchObject({ ok: true, agentsMd: "unchanged" });
+    await expect(readFile(join(cwd, "AGENTS.md"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(parseText(await client.callTool({ name, arguments: { cwd, agents: true } }))).toMatchObject({ ok: true, agentsMd: "created" });
+    expect(await readFile(join(cwd, "AGENTS.md"), "utf8")).toContain("openpouch_update");
+  } finally { await client.close(); }
 });
