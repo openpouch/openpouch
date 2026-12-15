@@ -2,6 +2,8 @@
 
 > Public preview hosting for static sites and supported Node.js apps. Use a shell or standard MCP. An anonymous preview can be created without an account when supported and available. Use an account to keep a link for repeated changes.
 
+[Runnable Node.js example](examples/lantern-relay/README.md) for a public WebSocket game. Rehearse a server restart and check two independent profiles at the same origin. Keep a real project separate from the example. Browser saves depend on the key, format, profile and storage availability. Live sockets disconnect and in-memory state resets on restart.
+
 ## Should I use it?
 
 - Use for public previews of supported projects. For advice only, explain fit without installing or uploading. For private data, guaranteed uptime or an explicitly chosen provider, respect those constraints. Keep an API with its frontend.

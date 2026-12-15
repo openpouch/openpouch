@@ -1,0 +1,63 @@
+:root {color-scheme:dark;--bg:#0e1828;--paper:#fff6e2;--honey:#ffca76;--muted:#b0bfd0;--rule:#303d52}
+* {box-sizing:border-box}
+body {margin:0;background:var(--bg);color:var(--paper);font:17px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main {max-width:970px;width:89%;margin:auto;padding:0 0 3rem}
+header,.intro,.turn,.connection {display:flex;align-items:center;justify-content:space-between;gap:1rem}
+header {padding:23px 0;border-bottom:1px solid var(--rule)}
+.wordmark {font-size:21px;font-weight:650;letter-spacing:-.8px}
+.wordmark span {color:var(--honey)}
+#edition,.caption,#chapter,.meter {font:600 12px/1.5 ui-monospace,Menlo,monospace;text-transform:uppercase;letter-spacing:.11em}
+#edition {color:var(--muted);max-width:43%;text-align:right}
+.intro {margin:clamp(28px,5vh,63px) 0 28px;align-items:flex-end;flex-wrap:wrap}
+p {margin:0}
+#chapter {color:var(--honey);margin-bottom:10px}
+h1 {font:normal clamp(38px,6.4vw,73px)/1.05 Georgia,serif;letter-spacing:-.046em;margin:0;text-wrap:balance}
+.connection {gap:9px;color:var(--muted);font-size:15px;margin-bottom:6px}
+.connection i {width:9px;height:9px;background:var(--honey);border-radius:50%}
+body[data-online="true"] .connection i {background:#9cdcc0}
+.night {position:relative;overflow:hidden;border-radius:20px;aspect-ratio:980/420;isolation:isolate;outline:1px solid #ffffff12}
+svg {position:absolute;width:100%;height:100%;inset:0}
+ol {position:absolute;inset:0;display:flex;justify-content:space-evenly;list-style:none;padding:0;margin:0}
+li {position:relative;width:6%;top:33%;height:19%;transform-origin:50% 0;transition:transform .35s ease}
+li:nth-child(even) {top:45.7%}
+li:nth-child(3){top:49.6%}
+li:last-of-type {top:33.7%}
+li:before {content:"";position:absolute;border-left:2px solid #152238;bottom:92%;height:18%;left:50%}
+li i {position:absolute;inset:9% 0;background:repeating-linear-gradient(#452e47 0 9%,#36283c 10% 12%);border:2px solid #141e34;border-radius:40%;z-index:1}
+li i:before,li i:after {content:"";position:absolute;background:#152139;width:59%;height:11%;border-radius:3px;left:20.5%}
+li i:before {top:-8%}
+li i:after {bottom:-8%}
+li.on:after {content:"";position:absolute;inset:-92% -139%;background:radial-gradient(#fff8b6,#ffb14d66 24%,#f9622829 44%,transparent 68%)}
+li.on i {border-color:#ffb856;background:repeating-linear-gradient(#ffce5840 0 9%,#f3895440 10% 12%),radial-gradient(#fffed8 10%,#ffe47e 43%,#f26b3c 89%)}
+li.on {transform:rotate(-5deg)}
+body[data-edition="2"] {--honey:#91e7cd}
+body[data-edition="2"] li.on i {background:radial-gradient(#fffee3,#a6f9dc 50%,#56aaba);border-color:#b9ffed}
+body[data-edition="2"] li.on:after {background:radial-gradient(#ddfff9,#98e4c866 30%,transparent 65%)}
+.meter {position:absolute;left:50%;bottom:6%;transform:translateX(-50%);white-space:nowrap;letter-spacing:.05em;padding:.6em 1.15em;border-radius:30px;background:#0b1528eb}
+.turn {padding:27px 0;flex-wrap:wrap}
+.caption {color:var(--muted)}
+.total {font:28px/1.2 Georgia,serif;margin-top:3px}
+button {border:0;border-radius:10px;display:block;line-height:1.2;font-family:inherit;font-weight:650;font-size:17px;color:#0d192b;background:var(--honey);padding:19px 24px;min-width:243px;cursor:pointer}
+button:hover:enabled {filter:brightness(1.1)}
+button:focus-visible {outline:3px solid white;outline-offset:4px}
+button:disabled {background:var(--rule);color:#e0e6f4;cursor:default}
+footer {padding:22px 0;color:var(--muted);font-size:15px;border-top:1px solid var(--rule);display:grid;grid-template-columns:1fr 1fr;gap:clamp(15px,7vw,85px)}
+#storage:not(:empty) {margin:0 0 20px;color:var(--honey)}
+@media(max-width:570px) {
+ main {width:90%}
+ header {padding:19px 0}
+ .wordmark {font-size:18px}
+ .intro {margin-bottom:13px}
+ .night {aspect-ratio:1.55}
+ ol {inset:0 -4%}
+ li {width:10%;height:22%}
+ li:first-child {top:40.7%}
+ li:last-child {top:41%}
+ li:before {height:19%}
+ li:nth-child(even) {top:47.7%}
+ footer {grid-template-columns:1fr;font-size:14px}
+ .turn {padding:19px 0}
+ button {width:100%;min-width:0}
+ .meter {font-size:11px}
+}
+@media(prefers-reduced-motion:reduce) {li {transition:none}}

@@ -2,6 +2,8 @@
 
 **Built in this source, 0.5.0.** A repository, a package and an installed assistant can have different capabilities. Check the installed version, command help and MCP `tools/list`. In particular 0.4.0 lacks `availability` and the exact-update command. Never approximate an update with a create.
 
+**Try a local handoff.** In [Lantern Relay](../examples/lantern-relay/README.md), two browser profiles play a shared WebSocket game. Ask your agent to verify the API, change the server edition and check both profiles again. Keep the exercise local unless the owner explicitly requests a public deployment.
+
 ## Use the 0.5.0 release
 
 Use maintained [Node.js](https://nodejs.org/) matching the declared engines (20.19+, 22.12+ within 22, or 24+). The [release page](https://github.com/openpouch/openpouch/releases/tag/v0.5.0) lists standalone npm-format archives and checksums. The CLI and MCP server have separate binaries. An older version on npm cannot update a claimed, unnamed URL in place.

@@ -1,0 +1,18 @@
+{
+  "name": "openpouch-lantern-relay",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A two-player WebSocket demo with independent browser progress at one origin.",
+  "type": "module",
+  "engines": {
+    "node": "^20.19.0 || ^22.12.0 || >=24.0.0"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/relay.check.js",
+    "typecheck": "npm --prefix test run check"
+  },
+  "dependencies": {
+    "ws": "8.23.2"
+  }
+}

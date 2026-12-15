@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lantern Relay · A shared night walk</title>
+  <link rel="icon" href="/lantern.svg">
+  <link rel="stylesheet" href="/trail.css">
+  <script type="module" src="/trail.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <span class="wordmark"><span aria-hidden="true">✦</span> Lantern Relay</span>
+      <span id="edition">Checking edition</span>
+    </header>
+    <div class="intro">
+      <div>
+        <p id="chapter">One shared trail</p>
+        <h1>Light the way home.</h1>
+      </div>
+      <span class="connection"><i aria-hidden="true"></i><span id="connection" role="status">Connecting…</span></span>
+    </div>
+    <section class="night" aria-label="The lantern trail">
+      <svg viewBox="0 0 980 420" preserveAspectRatio="xMidYMid slice" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <defs>
+          <linearGradient id="sky" x2="0" y2="1">
+            <stop stop-color="#132346"/><stop offset=".52" stop-color="#32507a"/>
+            <stop offset=".85" stop-color="#f2a574"/><stop offset="1" stop-color="#f9d99b"/>
+          </linearGradient>
+          <linearGradient id="water" x2="0" y2="1">
+            <stop stop-color="#e4a77b"/><stop offset=".33" stop-color="#57708a"/><stop offset="1" stop-color="#182e46"/>
+          </linearGradient>
+          <radialGradient id="halo">
+            <stop stop-color="#ffebae" stop-opacity=".85"/><stop offset=".5" stop-color="#ffb430" stop-opacity=".23"/>
+            <stop offset="1" stop-color="#f64010" stop-opacity="0"/>
+          </radialGradient>
+          <g id="tree"><path d="M0 -85L-17 -38H-11L-26 -6H26L11 -38H17Z"/><path d="M-3 -17H3V0H-3Z"/></g>
+          <g id="star"><path fill="#fff3cd" d="M0 -6L1 -1L6 0L1 1L0 6L-1 1L-6 0L-1 -1Z"/></g>
+        </defs>
+        <rect width="980" height="420" fill="url(#sky)"/>
+        <circle cx="666" cy="79" r="95" fill="url(#halo)" opacity=".32"/>
+        <circle cx="666" cy="79" r="34" fill="#ffefc2"/>
+        <use href="#star" x="81" y="106"/><use href="#star" x="287" y="70"/><use href="#star" x="478" y="48"/>
+        <use href="#star" x="802" y="97"/><use href="#star" x="594" y="115"/><use href="#star" x="739" y="53"/>
+        <use href="#star" x="354" y="117"/><use href="#star" x="160" y="80"/>
+        <path d="M0 260L106 145L198 234L320 171L402 235L521 163L673 258L800 192L853 230L980 140V320H0Z" fill="#404e76"/>
+        <path d="M0 188L161 258L259 217L449 300L574 233L676 254L800 156L980 285V322H0Z" fill="#293d61"/>
+        <rect y="294" width="980" height="126" fill="url(#water)"/>
+        <path d="M624 306h87m-74 10h52m-77 9h70m-19 10h60m-97 19h76m-41 24h13m-69 20h109" stroke="#ffe3ad" stroke-width="4" stroke-linecap="round" opacity=".6"/>
+        <path d="M0 250Q140 261 323 349L530 407L600 420H0ZM980 224L825 282Q745 319 569 306L506 294L749 265L980 205Z" fill="#152b44"/>
+        <g fill="#152b44">
+          <use href="#tree" transform="translate(46 298) scale(2.6)"/><use href="#tree" transform="translate(134 324) scale(1.7)"/>
+          <use href="#tree" transform="translate(225 343) scale(1.2)"/><use href="#tree" transform="translate(880 277) scale(1.9)"/>
+          <use href="#tree" transform="translate(786 289) scale(.8)"/>
+        </g>
+        <path d="M0 369L174 335L382 384L660 421L980 289V420H0Z" fill="#0c1a2e"/>
+        <path d="M0 59Q475 336 980 67" stroke="#101c31" stroke-width="5" fill="none"/>
+      </svg>
+      <ol aria-hidden="true">
+        <li><i></i></li><li><i></i></li><li><i></i></li><li><i></i></li><li><i></i></li>
+      </ol>
+      <p class="meter" id="progress" aria-live="polite">Waiting for the room</p>
+    </section>
+    <section class="turn" aria-label="Your turn">
+      <div><p class="caption">In this browser</p><p class="total"><b id="score" aria-live="polite">0</b> <span id="unit">lights</span></p></div>
+      <button id="action" disabled>Connecting…</button>
+    </section>
+    <noscript>Enable JavaScript to join the live room.</noscript>
+    <p id="storage" role="status"></p>
+    <footer>
+      <p>Take turns with a friend. Open this same address in a second browser profile. Anyone with the link can join the room.</p>
+      <p>Only your own count stays in this browser when storage is available. The shared trail starts over when the server restarts.</p>
+    </footer>
+    <noscript>Enable JavaScript for the shared trail.</noscript>
+  </main>
+</body>
+</html>

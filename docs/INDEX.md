@@ -8,6 +8,7 @@ This is a curated source snapshot. See `../SOURCE-PROVENANCE.json` for its sourc
 | [CLI](CLI.md), [MCP](MCP.md) | commands, flags, JSON, 19 stdio tools and no approval tool |
 | [HARNESSES](HARNESSES.md), [WORKFLOWS](WORKFLOWS.md), [skill](../skills/openpouch-deploy/SKILL.md) | optional project integrations, preview checks and ownership-aware revisions |
 | [PREFLIGHT](PREFLIGHT.md) | offline project review, local script contract, plugin catalogs and safe recovery |
+| [Lantern Relay](../examples/lantern-relay/README.md) | local Node game, two browser profiles, server restart and an optional exact-link update |
 | [API](API.md), [DATA-MODEL](DATA-MODEL.md), [SCHEMAS](SCHEMAS.md) | core contract, repo files and JSON schemas |
 | [ARCHITECTURE](ARCHITECTURE.md), [INSTANT-LANE](INSTANT-LANE.md) | component boundaries, hosting/runtime/storage behavior |
 | [ACCOUNTS](ACCOUNTS.md) | accounts, keys, quota, recovery and billing behavior |

@@ -8,6 +8,8 @@
 
 **Check before uploading.** [Review this folder offline](docs/PREFLIGHT.md) or [connect Codex or Claude Code](docs/HARNESSES.md#optional-plugin-catalogs). Try “Can I send someone this app? Check the API and keep my files local.” For an existing link, ask “Can I update this exact address from my current checkout?”
 
+**Try a real update locally.** [Lantern Relay](examples/lantern-relay/README.md) is a small multiplayer game. Give two players different scores, restart its Node.js server at the same address and see what survives in each browser. No upload required.
+
 ![Recorded example of an anonymous preview on a host with available capacity](docs/assets/openpouch-hero-loop.gif)
 
 > Share only material intended for public access. Keep the private save link on the owner's device.
