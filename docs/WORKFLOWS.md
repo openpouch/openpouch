@@ -77,7 +77,7 @@ Check permission and the intended provider. If the user needs a specific existin
 - **Done when:** `openpouch verify` exits `0`.
 - **If it fails repeatedly:** report the `summary` and the failing check detail to your human — don't hand over a broken or still-`pending` URL.
 
-> This is the W3-DoD behaviour proven live (see [INDEX.md](INDEX.md) BUILT log, "Self-repair drill"). Default `preview` deploys are autonomous, so the whole loop runs without an approval.
+> Check the user's authorization and project policy before a write. An earlier successful repair does not authorize another deployment.
 
 ---
 
@@ -248,6 +248,8 @@ For a 409 explicitly reporting a concurrent operation, retry once it completes. 
 3. On a compatible CLI and server, upload the complete reviewed project once with `openpouch deploy . --app studio --update-only atelier-abc123 --json`, substituting the chosen name, actual slug and project folder. Use `openpouch_update` on MCP. Keep the same kind and mount. For a backend, include its entry point. Confirm any environment replacement explicitly.
 4. Require the original URL, `updated: true`, matching name and slug and a healthy result. Verify the page and actual application route from the user's side. Do not share links on degraded, pending or unknown outcomes. Later revisions should repeat the exact-target operation.
 5. On rejection check why. A busy response can be retried after the current operation finishes. Name, ownership, runtime or version mismatches need correction. If uncertain, inspect the account and check the existing application before another action. Never remove the target flag to bypass failure.
+
+A new copy of the portable skill can [compare a reviewed revision and the already captured update result](PREFLIGHT.md#check-an-update-at-the-original-address). Use the same reviewed base before and after the write. Independently confirm the **new** recorded revision and assigned name against a fresh owner list. Check the API and saved state in the original browser profile. A receipt alone cannot establish that the current version is correct.
 
 ## Full host or wrong folder
 

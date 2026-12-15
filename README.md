@@ -61,6 +61,8 @@ openpouch deploy . --app studio --update-only atelier-abc123 --redact-secrets --
 openpouch verify --json
 ```
 
+For a claimed preview, [check the starting version and the update result](docs/PREFLIGHT.md#check-an-update-at-the-original-address) from the original project. Confirm the new version on the owning account and test the app at the same address. Never repeat an upload to recover a missing result.
+
 A plain `--app` can create another URL. Keep `--update-only` when revising an existing link. A failed or uncertain result requires checking the original URL and owner list. A stable link does not preserve unmounted files.
 
 Prefer your own provider? openpouch can also drive Render or Vercel (BYO): `openpouch init` detects your project and maps the existing service, then `openpouch preview` / `openpouch prod` run the same governed pipeline (previews autonomous, production gated behind a human approval). The product itself, though, is openpouch's **own** hosting — see [docs/INDEX.md](docs/INDEX.md).

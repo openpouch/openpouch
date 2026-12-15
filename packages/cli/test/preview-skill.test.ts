@@ -41,7 +41,7 @@ function check(args: string[], input?: unknown) {
   const data = JSON.parse(result.stdout);
   expect(data).toMatchObject({ version: 1, uploaded: false, writes: false, network: false, permissionGranted: false });
   expect(result.status).toBe(data.ok ? 0 : 2);
-  if (!data.ok) expect(data.next).toBe("stop-before-upload");
+  if (!data.ok) expect(data.next).toBe(args.includes("--receipt")?"stop-and-review-current-state":"stop-before-upload");
   return data;
 }
 
@@ -76,6 +76,153 @@ describe("portable skill, no installation or uploads",()=>{
       ok:true,intent:"resume",nameSource:"proposed",confirmOriginalAddress:true,previousHealth:"healthy"
     });
     expect(transfers).toBe(1);
+  });
+
+
+  it("supports a reviewed pre-revision project only with an explicit target, a fresh owner read and the reviewed base", {timeout:30000},()=>{
+    write("deploy.manifest.json",{version:0,project:{name:"sensitive"},environments:{
+      preview:{provider:"openpouch-run",serviceId:slug,url}}});
+    const old = {...log,revision:undefined,cliVersion:"0.4.0",healthStatus:"healthy"};
+    history(old);
+    const args = [...keep,"--app","demo","--if-revision",rev];
+    expect(check(keep,list({...item,app:"demo"})).reason).toBe("review-original-source");
+    expect(check(args,list(item))).toMatchObject({ok:true,baseSource:"reviewed",next:"review-backup-and-confirm-update-only"});
+    expect(check(args,list({...item,revision:"d".repeat(32)})).reason).toBe("stale-checkout");
+    expect(check(args,list({...item,app:"another"})).reason).toBe("different-app-name");
+    expect(check(args,list({...item,supportsExactUpdate:false})).reason).toBe("exact-update-unavailable");
+    expect(check(args,list(item,item)).reason).toBe("no-unique-live-url");
+    expect(check(args,{...list(item),authenticated:false}).reason).toBe("check-owning-account");
+    expect(check(["--resume","--owner","--if-revision",rev],list(item)).ok).toBe(false);
+    expect(check(["--keep",url,"--if-revision",rev],list(item)).ok).toBe(false);
+    expect(check(["--new","--if-revision",rev],list(item)).ok).toBe(false);
+    expect(check([...args,"--if-revision",rev],list(item)).ok).toBe(false);
+    expect(check([...args.slice(0,-1),"sensitive"],list(item)).ok).toBe(false);
+    expect(check([...args.slice(0,-1),rev.toUpperCase()],list(item)).ok).toBe(false);
+    history({...old,revision:"a".repeat(32)});
+    expect(check(args,list(item)).reason).toBe("stale-checkout");
+    history({...old,revision:null});
+    expect(check(args,list(item)).reason).toBe("invalid-evidence");
+    history({...old,id:"another"});
+    expect(check(args,list(item)).reason).toBe("different-project");
+    history({...old,status:"pending"});
+    expect(check(args,list(item)).reason).toBe("verify-previous-result");
+    history({...old,kind:"dynamic"});
+    expect(check(args,list(item)).reason).toBe("different-app-kind");
+    history({...old,healthPath:"/api/health"});
+    expect(check(args,list(item)).reason).toBe("check-readiness-path");
+    history(old,{...log,deployedAt:"2020-01-02T03:04:05Z"});
+    expect(check(args,list(item)).reason).toBe("ambiguous-history");
+    history(old,{...old,deployedAt:"2020-01-02T03:04:05Z",id:"another",url:"https://another.openpouch.sh"});
+    expect(check(args,list(item)).reason).toBe("multiple-preview-links");
+    history(log);
+    expect(check(args,list(item))).toMatchObject({ok:true,baseSource:"recorded"});
+    expect(check([...args.slice(0,-1),"c".repeat(32)],list(item)).reason).toBe("stale-checkout");
+    rmSync(join(dir,"deploy.evidence.json"));
+    expect(check(args,list(item)).reason).toBe("confirm-original-link");
+    history(old);
+    rmSync(join(dir,"deploy.manifest.json"));
+    expect(check(args,list(item)).reason).toBe("confirm-original-link");
+  });
+
+  it("checks a real CLI exact update result against an older preview and a later account response", {timeout:30000},async()=>{
+    const initial = {...log,revision:undefined,cliVersion:"0.4.0",healthStatus:"healthy"};
+    const baseTime = new Date(Date.now()-60000).toISOString();
+    history({...initial,deployedAt:baseTime});
+    write("deploy.manifest.json",{version:0,project:{name:"demo"},env:[],environments:{
+      preview:{provider:"openpouch-run",serviceId:slug,url}}});
+    let transfers=0;
+    const updated={...item,app:"demo",revision:"c".repeat(32)};
+    const service={id:"openpouch-run",listServices:async()=>[],getService:async(id:string)=>({id,name:id}),
+      getRecentDeploys:async()=>[],getEnvVarNames:async()=>[],getLogs:async()=>[],
+      triggerDeploy:async()=>{throw Error("not used");},getDeploy:async(_s:string,id:string)=>({id,status:"live",createdAt:now}),
+      listDeployments:async()=>[transfers?updated:item],
+      instantDeploy:async(_archive:unknown,opts:{updateOnly?:string;baseRevision?:string})=>{
+        expect(opts.updateOnly).toBe(slug);
+        expect(opts.baseRevision).toBe(rev);
+        transfers++;
+        return {...updated,ownership:"account",updated:true};
+      }} satisfies ProviderAdapter & Record<string,unknown>;
+    const ctx:CliContext={cwd:dir,env:{OPENPOUCH_API_KEY:"fixture",OPENPOUCH_HOME:dir},
+      createAdapter:()=>service,probeUrl:async()=>({healthy:true,status:200,detail:"ok"})};
+    const args=["--keep",url,"--app","demo"];
+    const read=await run(["list","--json"],ctx);
+    expect(check([...args,"--owner","--if-revision",rev],read.output)).toMatchObject({ok:true,baseSource:"reviewed"});
+    expect(transfers).toBe(0);
+    const deployed=await run(["deploy",".","--app","demo","--update-only",slug,"--if-revision",rev,"--redact-secrets","--json"],ctx);
+    expect(deployed.exitCode).toBe(0);
+    expect(transfers).toBe(1);
+    expect(check([...args,"--receipt","--if-revision",rev],deployed.output)).toMatchObject({
+      ok:true,receiptMatches:true,next:"verify-live-behavior-and-owner",previousHealth:"healthy"});
+    expect(check([...args,"--owner"],read.output).reason).toBe("stale-checkout");
+    const again=await run(["list","--json"],ctx);
+    expect(check([...args,"--owner"],again.output)).toMatchObject({ok:true,nameSource:"account",baseSource:"recorded"});
+    expect(check([...args,"--owner"],list({...updated,app:undefined}))).toMatchObject({nameSource:"proposed"});
+    expect(transfers).toBe(1);
+  });
+
+  it("requires a different accepted revision at precisely the requested address and a healthy backend", {timeout:30000},()=>{
+    const after="c".repeat(32);
+    const pair = {version:0,project:{name:"sensitive"},environments:{
+      preview:{provider:"openpouch-run",serviceId:slug,url}},healthcheck:{path:"/api/health",expectStatus:200}};
+    const previous={...log,kind:"dynamic",deployedAt:"2020-01-02T03:04:05Z",healthPath:"/api/health"};
+    const latest={...previous,deployedAt:now,revision:after,healthStatus:"healthy",expiresAt:item.expiresAt};
+    const pathCheck={path:"/api/health",passed:true,httpStatus:200};
+    const deployment={id:slug,url,app:"sensitive",kind:"dynamic",status:"live",expiresAt:item.expiresAt};
+    const receipt={ok:true,authenticated:true,ownership:"account",updated:true,updateOnly:slug,urlStability:"stable",
+      app:"sensitive",url,pending:false,healthStatus:"healthy",revision:after,deployment,healthPathCheck:pathCheck};
+    const args=["--keep",url,"--app","sensitive","--receipt","--if-revision",rev];
+    write("package.json",{scripts:{start:"do-not-run"}});
+    write("deploy.manifest.json",pair);
+    history(latest,previous);
+    expect(check(args,receipt)).toMatchObject({ok:true,receiptMatches:true,lane:"dynamic",customCheck:true});
+    for(const change of [
+      {ok:false},{authenticated:false},{ownership:"anonymous"},{updated:false},{updated:"true"},
+      {updateOnly:undefined},{urlStability:"fresh-per-deploy"},{app:"other"},{url:url+"/"}, {pending:true},
+      {healthStatus:"degraded"},{healthStatus:"unverified"},{revision:rev},{revision:"d".repeat(32)},
+      {claimUrl:"sensitive"},{claimToken:"sensitive"},{apiKey:"sensitive"},{appNotSupportedByServer:true},{deployment:undefined},
+      {healthPathCheck:{...pathCheck,claimToken:"sensitive"}},
+      {nextStep:"sensitive"},{migratingFrom:["sensitive"]},
+      {healthPathCheck:undefined},{healthPathCheck:{...pathCheck,passed:false}},
+      {healthPathCheck:{...pathCheck,httpStatus:302}},{healthPathCheck:{...pathCheck,path:"/"}}
+    ]){
+      const result=check(args,{...receipt,...change});
+      expect(result.ok).toBe(false);
+      expect(result.receiptMatches).toBeUndefined();
+    }
+    for(const change of [{app:"other"},{id:"other"},{kind:"static"},{status:"pending"},{url:url+".invalid"},
+      {expiresAt:"2001-01-01T00:00:00Z"},{expiresAt:"2099-01-01T00:00:00Z"},
+      {mgmtToken:"sensitive"},{claimUrl:"sensitive"},{revision:"d".repeat(32)},{httpStatus:503}]){
+      expect(check(args,{...receipt,deployment:{...deployment,...change}}).ok).toBe(false);
+    }
+    for(const invalid of [[...args,"--owner"],[...args,"--capacity"],[...args,"--receipt"],args.slice(0,-2),
+      [...args.slice(0,2),...args.slice(4)],["--resume","--receipt","--app","sensitive","--if-revision",rev]]){
+      expect(check(invalid,receipt).ok).toBe(false);
+    }
+    history({...latest,smoke:[{name:"backend",passed:false}]},previous);
+    expect(check(args,receipt).reason).toBe("verify-live-result");
+    history({...latest,smoke:[{name:"backend",passed:true}]},previous);
+    expect(check(args,receipt).receiptMatches).toBe(true);
+    history(latest,{...previous,healthPath:"/original"});
+    expect(check(args,receipt).reason).toBe("check-readiness-path");
+    history(latest,{...previous,healthStatus:"sensitive"});
+    expect(check(args,receipt).reason).toBe("ambiguous-history");
+    history(latest,previous,{...previous,revision:after,deployedAt:"2020-01-01T02:03:04Z"});
+    expect(check(args,receipt).reason).toBe("ambiguous-history");
+    history(latest,{...previous,revision:"d".repeat(32)});
+    expect(check(args,receipt).reason).toBe("stale-checkout");
+    history(latest,{...previous,id:"other",url:"https://other.openpouch.sh"});
+    expect(check(args,receipt).reason).toBe("multiple-preview-links");
+    history(latest);
+    expect(check(args,receipt).ok).toBe(false);
+    history({...latest,healthStatus:"degraded"},previous);
+    expect(check(args,receipt).ok).toBe(false);
+    history({...latest,healthStatus:"healthy",revision:rev},previous);
+    expect(check(args,{...receipt,revision:rev}).ok).toBe(false);
+    history(latest,previous);
+    write("deploy.manifest.json",{...pair,healthcheck:{path:"/other"}});
+    expect(check(args,receipt).reason).toBe("check-readiness-path");
+    write("deploy.manifest.json",pair);
+    expect(check(args,JSON.stringify(receipt).replace('"ok":true','"ok":true,"ok":true')).reason).toBe("duplicate-field");
   });
 
   it("finds an exact link on a later visit without emitting the address, revision, path or proposed name",()=>{

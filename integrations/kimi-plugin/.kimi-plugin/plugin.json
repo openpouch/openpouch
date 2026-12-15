@@ -1,6 +1,6 @@
 {
   "name": "openpouch",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "description": "Deploy public previews of static sites and supported Node.js apps. Review the project before upload and verify the link after a change with compatible tools.",
   "keywords": [
     "deployment",

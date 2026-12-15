@@ -200,7 +200,8 @@ async function inspectTree(target) {
   }
   return lane;
 }
-async function handoff(keep, slug, resume) {
+async function handoff(keep, slug, resume, pinned) {
+  const strict = resume || pinned;
   const entries = (await readdir(root)).map(n=>n.toLowerCase());
   if (!keep && !resume && entries.some(n=>projectState.includes(n) && n!=="deploy.policy.json")) fail("existing-link-or-mapping");
   const policy = await localJSON(join(root,"deploy.policy.json"));
@@ -229,6 +230,7 @@ async function handoff(keep, slug, resume) {
     slug=hostedSlug(keep);
     check(slug, "confirm-original-link");
   }
+  if (strict) check(manifest, "confirm-original-link");
   if (manifest !== undefined) {
     const env = manifest.environments;
     check(manifest.version===0 && text(manifest.project?.name) && object(env) && Object.keys(env).length===1 && env.preview?.provider==="openpouch-run" &&
@@ -237,28 +239,30 @@ async function handoff(keep, slug, resume) {
   const evidence = await localJSON(join(root,"deploy.evidence.json"));
   check(!entries.includes("deploy.evidence.json") || evidence, "changed-metadata");
   if (!evidence) {
-    check(!resume, "confirm-original-link");
+    check(!strict, "confirm-original-link");
     return { keep, slug };
   }
   check(evidence.version===0 && Array.isArray(evidence.deployments) &&
     evidence.deployments.every(d=>object(d) && text(d.id) && ["preview","production","staging"].includes(d.environment) &&
       ["render","vercel","openpouch-run"].includes(d.provider) && utc(d.deployedAt) &&
       ["live","failed","rolled-back","superseded","pending"].includes(d.status)), "invalid-evidence");
-  const latest = evidence.deployments.find(d => d.environment === "preview");
+  const previews = evidence.deployments.filter(d => d.environment === "preview");
+  const [latest, prior] = previews;
   if (!latest) {
-    check(!resume, "confirm-original-link");
+    check(!strict, "confirm-original-link");
     return { keep, slug };
   }
   check(latest.id===slug && latest.url===keep && latest.provider==="openpouch-run", "different-project");
   check(latest.status==="live" && latest.healthStatus!=="pending", "verify-previous-result");
   check(latest.revision===undefined || revision(latest.revision), "invalid-evidence");
-  if (resume) {
+  if (strict) {
     check(["static","dynamic"].includes(latest.kind), "confirm-original-link");
-    check(revision(latest.revision), "review-original-source");
+    if (resume) check(revision(latest.revision), "review-original-source");
     // Hint at what needs review without disclosing paths or adapting commands.
     const expected=manifest.healthcheck?.path;
     if (expected!==undefined || latest.healthPath!==undefined || manifest.healthcheck!==undefined) {
-      check(text(expected) && expected===latest.healthPath && expected.length<=2048 &&
+      check(text(expected) && expected===latest.healthPath && expected.length<=2048 && plain(expected) &&
+        (manifest.healthcheck.expectStatus===undefined || manifest.healthcheck.expectStatus===200) &&
         /^\/(?![\/\\])[^\s#\\]*$/.test(expected), "check-readiness-path");
     }
     check(latest.healthStatus===undefined || ["healthy","degraded","unverified"].includes(latest.healthStatus),
@@ -275,14 +279,26 @@ async function handoff(keep, slug, resume) {
     // update already created another URL. Require an explicit decision.
     check(evidence.deployments.every(d=>d.environment!=="preview" ||
       (d.id===latest.id && d.provider===latest.provider && d.url===latest.url)), "multiple-preview-links");
+    if (pinned) {
+      // An older project can lack a revision. A newer entry without one
+      // must never hide an already recorded base for the same project.
+      const revisions=previews.filter(d=>d.revision!==undefined).map(d=>d.revision);
+      check(new Set(revisions).size===revisions.length, "ambiguous-history");
+      check(previews.every((d,i)=>d.kind===latest.kind &&
+        (d.revision===undefined || revision(d.revision)) &&
+        (d.healthStatus===undefined || ["healthy","degraded","unverified","pending"].includes(d.healthStatus)) &&
+        (d.expiresAt===undefined || utc(d.expiresAt)) &&
+        (i===0 || Date.parse(d.deployedAt)<Date.parse(previews[i-1].deployedAt)) &&
+        (d.revision!==undefined || i===previews.length-1)), "ambiguous-history");
+    }
     output.addressSource="manifest-and-evidence";
     output.previousHealth=["healthy","degraded","unverified"].includes(latest.healthStatus)?latest.healthStatus:"unknown";
     output.customCheck=!!manifest.healthcheck?.path || !!latest.healthPath;
     output.confirmOriginalAddress=true;
   }
-  return { keep, slug, local:latest };
+  return { keep, slug, local:latest, prior };
 }
-async function keepLink(url, slug, local, list, app, lane) {
+async function keepLink(url, slug, local, list, app, lane, reviewed) {
   check(list.authenticated===true && Array.isArray(list.deployments) && list.count===list.deployments.length &&
     list.deployments.every(d=>object(d) && text(d.id) && text(d.slug) && text(d.url)), "check-owning-account");
   const found=list.deployments.filter(d=>d.id===slug || d.slug===slug || d.url===url);
@@ -295,35 +311,72 @@ async function keepLink(url, slug, local, list, app, lane) {
   check(item.kind===kind && (local?.kind===undefined || local.kind===kind), "different-app-kind");
   check(item.app===undefined || validApp(item.app), "check-app-name");
   if (item.app && app!==undefined) check(item.app===app,"different-app-name");
-  if (output.intent==="resume") output.nameSource=item.app?"account":app?"proposed":"missing";
+  output.nameSource=item.app?"account":app?"proposed":"missing";
   const desired=item.app ?? app;
   if (desired!==undefined) check(!list.deployments.some(d=>d!==item && d.app===desired),"name-in-use");
-  if (!local?.revision) fail("review-original-source");
-  check(local.revision===item.revision,"stale-checkout");
+  if (reviewed===undefined && !local?.revision) fail("review-original-source");
+  check((reviewed===undefined || reviewed===item.revision) &&
+    (local?.revision===undefined || local.revision===item.revision),"stale-checkout");
+  if (local?.revision!==undefined || reviewed!==undefined) output.baseSource=local?.revision===undefined?"reviewed":"recorded";
   check(desired!==undefined,"choose-unused-name");
   output.next=output.intent==="resume"?"confirm-original-address-and-review-update-only":"review-backup-and-confirm-update-only";
+}
+// Compare an already captured exact-update result locally. Never start, retry
+// or authorize a deployment here. The owner read and live test are separate.
+function matchReceipt(result, url, slug, app, reviewed, local, prior) {
+  check(prior && prior.status==="live" && prior.healthStatus!=="pending","missing-prior-preview");
+  check(prior.revision===undefined || prior.revision===reviewed, "stale-checkout");
+  check(prior.healthPath===undefined || prior.healthPath===local.healthPath, "check-readiness-path");
+  check(result.authenticated===true && result.ownership==="account" && result.updated===true &&
+    !Object.keys(result).some(k=>/^(?:claim|mgmt)|token|secret|password|apiKey/i.test(k)) &&
+    result.updateOnly===slug && result.urlStability==="stable" && result.url===url && result.app===app &&
+    !["appNotSupportedByServer","error","nextStep","migratingFrom"].some(k=>Object.hasOwn(result,k)), "unexpected-update-result");
+  const live=result.deployment;
+  check(object(live) && live.id===slug && live.url===url && live.app===app && live.kind===local.kind &&
+    Object.keys(live).every(k=>["id","url","expiresAt","status","kind","app","framework","buildCommand",
+      "startCommand","httpStatus"].includes(k)) &&
+    live.status==="live" && utc(live.expiresAt) && live.expiresAt===local.expiresAt &&
+    Date.parse(live.expiresAt)>Date.now(), "unexpected-update-result");
+  check(revision(result.revision) && result.revision!==reviewed && result.revision===local.revision,
+    "unconfirmed-new-revision");
+  check(result.pending===false && local.healthStatus==="healthy" && result.healthStatus==="healthy" &&
+    (live.httpStatus===undefined || live.httpStatus===200) &&
+    (local.smoke===undefined || (Array.isArray(local.smoke) && local.smoke.every(s=>
+      object(s) && text(s.name) && s.passed===true))), "verify-live-result");
+  const extra=result.healthPathCheck;
+  if (local.healthPath && local.healthPath!=="/") {
+    check(object(extra) && Object.keys(extra).length===3 && extra.path===local.healthPath && extra.passed===true && extra.httpStatus===200,
+      "verify-live-result");
+  } else check(extra===undefined, "verify-live-result");
+  output.receiptMatches=true;
+  output.baseSource=prior.revision===undefined?"reviewed":"recorded";
+  output.next="verify-live-behavior-and-owner";
 }
 async function main() {
   root = process.cwd();
   const { values: v, tokens } = parseArgs({options:{
     new:{type:"boolean"}, resume:{type:"boolean"}, keep:{type:"string"}, dir:{type:"string",default:"."}, app:{type:"string"},
-    capacity:{type:"boolean"}, owner:{type:"boolean"},
+    capacity:{type:"boolean"}, owner:{type:"boolean"}, receipt:{type:"boolean"}, "if-revision":{type:"string"},
   },tokens:true,allowPositionals:false,strict:true});
   check(tokens.every(t=>t.kind==="option"), "choose-one-mode");
   check(tokens.length === new Set(tokens.map(t=>t.name)).size, "duplicate-option");
+  const reviewed=v["if-revision"];
   check([v.new, v.resume, v.keep!==undefined].filter(Boolean).length===1 && !(v.capacity && !v.new) && !(v.owner && v.new) &&
-      (v.app===undefined || (v.owner && validApp(v.app))), "choose-one-mode");
+      (v.app===undefined || ((v.owner || v.receipt) && validApp(v.app))) &&
+      (!v.receipt || (!v.owner && v.app!==undefined && reviewed!==undefined)) &&
+      (reviewed===undefined || (v.keep!==undefined && (v.owner || v.receipt) && revision(reviewed))), "choose-one-mode");
   const explicit=v.keep?.replace(/\/$/,"");
   const explicitSlug=hostedSlug(explicit);
   if (v.keep!==undefined) check(explicitSlug, "invalid-hosted-url");
   output.intent=v.new?"new":v.resume?"resume":"keep";
   const target=await targetPath(v.dir);
-  const { keep, slug, local }=await handoff(explicit,explicitSlug,v.resume);
+  const { keep, slug, local, prior }=await handoff(explicit,explicitSlug,v.resume,reviewed!==undefined);
   const lane=await inspectTree(target);
   if (keep) {
     if (local?.kind!==undefined) check(local.kind===(lane==="dynamic"?"dynamic":"static"), "different-app-kind");
-    if (!v.owner) output.next=v.resume?"confirm-original-address-and-check-owner":"check-owning-account";
-    else await keepLink(keep,slug,local,await stdinJSON(),v.app,lane);
+    if (v.receipt) matchReceipt(await stdinJSON(),keep,slug,v.app,reviewed,local,prior);
+    else if (!v.owner) output.next=v.resume?"confirm-original-address-and-check-owner":"check-owning-account";
+    else await keepLink(keep,slug,local,await stdinJSON(),v.app,lane,reviewed);
   } else if (v.capacity) {
     const state=await stdinJSON();
     check(state.version===1 && state.scope==="new" && typeof state.anonymous==="boolean" &&
@@ -340,6 +393,7 @@ try {
 } catch (e) {
   // Avoid printing untrusted input, cause text, paths, URLs, credentials or command output.
   const reasonCode=e instanceof CheckFailure?e.message:reason;
-  console.log(JSON.stringify({...output,ok:false,reason:reasonCode,next:"stop-before-upload"}));
+  const next=process.argv.slice(2).some(a=>a==="--receipt" || a.startsWith("--receipt="))?"stop-and-review-current-state":"stop-before-upload";
+  console.log(JSON.stringify({...output,ok:false,reason:reasonCode,next}));
   process.exitCode=2;
 }

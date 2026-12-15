@@ -54,14 +54,48 @@ openpouch list --json | node "$CHECK" --resume --owner
 For an unnamed preview repeat the read with `--app agreed-name` after confirming an unused name. Use `--dir dist` on both helper calls for a verified standalone static output only. Do not pipe account records to a model. Review the target address locally with the owner. Never copy a claim link, key, API response or other capability into a chat. A complete folder can still be the wrong project.
 
 1. The checker reads only a hosted preview from `deploy.manifest.json` and the first preview record in `deploy.evidence.json`. That record must have a live status, a matching identifier, origin, provider and kind, a recorded revision and no pending health state. A previously recorded custom health path must agree between those files. A prior degraded check can be the reason to repair the app. No health state establishes current readiness.
-2. Missing records, multiple preview addresses, a later record out of order or a tie for the latest time with conflicting identity or revision all stop automatic matching. Confirm the original address from the user or a trustworthy earlier handoff. Inspect the history and resolve it with the owner. Use `--keep` only for an explicitly confirmed target. For a folder with no reviewed revision, see the manual route below.
+2. Missing records, multiple preview addresses, a later record out of order or a tie for the latest time with conflicting identity or revision all stop automatic matching. Confirm the original address from the user or a trustworthy earlier handoff. Inspect the history and resolve it with the owner. Use `--keep` only for an explicitly confirmed target. For a folder with no recorded revision, see [the owner review below](#check-an-update-at-the-original-address).
 3. With `--owner`, the same checks as `--keep` apply. The selected name is never derived from a path, an approximate match or a private save token. The check does not change anything. Confirm the exact address separately and keep the original service intact until the authorized update is verified. Full new-preview capacity alone does not prevent an owned update.
+
+## Check an update at the original address
+
+**Built in the current skill.** This is a conservative comparison for a single hosted project. It needs both local records. The helper has no network access and cannot authenticate a response. Use a fresh, successful read from the trusted owner CLI, keep its output private and confirm the exact origin with the owner. For separate service mappings, conflicting records or missing files, stop and review the [full account workflow](WORKFLOWS.md#keep-the-link-after-a-client-review) with the owner.
+
+### Before an update
+
+Use `URL` for the user-confirmed root HTTPS URL, `APP` for the exact existing name or an agreed unused name, and `BASE` for the non-secret 32 lower-case hexadecimal characters identifying the **existing version**. If the project predates saved revisions, review the actual source of that version with its owner first. Confirm the list identifies precisely that version. A fresh ID on its own cannot establish which code is in the folder. Never set `BASE` from an unreviewed list or overwrite an old revision.
+
+```sh
+openpouch list --json | node "$CHECK" --keep "$URL" --owner --app "$APP" --if-revision "$BASE"
+```
+
+The supplied base must match the unique live account record and any recorded local revision. The script allows a missing revision only on the oldest preview. The preview history must have one provider, identifier, kind and address, strictly descending timestamps, distinct recorded revisions and valid optional expiry and health values. A policy block, ambiguity or disagreement requires review. This extra comparison is optional for projects with a matching recorded revision.
+
+Keep `BASE` across the review. Before a separately authorized update, confirm the verified backup, selected folder, name, actual API route and expected interruption. Follow [the exact-link workflow](WORKFLOWS.md#keep-the-link-after-a-client-review) with `--if-revision "$BASE"` or `ifRevision`. Keep the complete Node.js app. Apply the same `--dir dist` to all helper invocations only for a verified standalone static output.
+
+### After an update
+
+Use the **already captured** successful JSON from that exact CLI update or the decoded JSON text result of `openpouch_update`. `RESULT` is a private file outside the project. Prefer a protected temporary directory and file mode 0600. A lost or ambiguous response needs a fresh read and live verification. Never run another deployment to obtain this record. Check each command separately and stop on failure.
+
+```sh
+node "$CHECK" --keep "$URL" --app "$APP" --if-revision "$BASE" --receipt < "$RESULT"
+```
+
+Require `receiptMatches: true`. The immediately preceding preview must be live, non-pending and agree with the reviewed base if recorded. The result must report an authenticated account, `updated: true`, `updateOnly` equal to the exact slug, `urlStability: "stable"`, the same name and URL at both levels, a live deployment and a different revision matching the newest local record. Match kind and unexpired timestamp. Reject claim fields, migration or error indications, unknown deployment fields and indications of pending or degraded health. Require healthy local and reported results. Keep any prior readiness path. A recorded non-root path needs a matching successful check with HTTP 200. A recorded failed smoke check on the new version stops automatic confirmation.
+
+**Check again against the new version.** Compare a fresh list without the old `BASE`. Require `ok: true`, `nameSource: "account"` and `baseSource: "recorded"`. A name marked `proposed` means it has not been confirmed on the account. Stop if anything changed. Check the URL with the owner independently.
+
+```sh
+openpouch list --json | node "$CHECK" --keep "$URL" --app "$APP" --owner
+```
+
+A plausible file can be stale or forged. A receipt establishes only that the supplied records agree. The helper cannot identify the original source for a missing base, authenticate the owner, prove current state or grant permission. With permission, run `openpouch verify --json` against the actual project and confirm the expected root and backend responses. Test the changed behavior and persistence separately. The CLI verification can append smoke results. Keep records private. Never retry a write on unknown state.
 
 ## Inputs and result contract
 
-Choose one of `--new [--capacity]`, `--keep URL [--owner [--app NAME]]` and `--resume [--owner [--app NAME]]`, optionally with one `--dir DIR` (defaults to `.`). Use slash-separated children with no dot, empty, hidden, option-like, drive or parent components. Supply stdin only for the two pipe modes. The checker accepts the hosted HTTPS origin, optionally followed by one slash, with one lower-case DNS label other than `api` or `www`. App names are 1–40 lower-case alphanumerics or internal hyphens. Duplicate and unknown options fail.
+Choose one of `--new [--capacity]`, `--keep URL [--owner [--app NAME] [--if-revision BASE]]`, `--keep URL --app NAME --if-revision BASE --receipt` and `--resume [--owner [--app NAME]]`, optionally with one `--dir DIR` (defaults to `.`). Use slash-separated children with no dot, empty, hidden, option-like, drive or parent components. Supply a single JSON object on stdin only with `--capacity`, `--owner` or `--receipt`. The checker accepts the hosted HTTPS origin, optionally followed by one slash, with one lower-case DNS label other than `api` or `www`. App names are 1–40 lower-case alphanumerics or internal hyphens. Duplicate and unknown options fail.
 
-The checker prints one JSON object. Successful review exits 0. A blocked or invalid input exits 2 with `ok: false`, a short `reason` and `next: "stop-before-upload"`. On an invocation or runtime error with no valid result, stop as well.
+The checker prints one JSON object. Successful review exits 0. A blocked or invalid input exits 2 with `ok: false`, a short `reason` and `next: "stop-before-upload"` or `next: "stop-and-review-current-state"` for a receipt check. On an invocation or runtime error with no valid result, stop as well.
 
 | Field | Meaning |
 |---|---|
@@ -69,9 +103,11 @@ The checker prints one JSON object. Successful review exits 0. A blocked or inva
 | `uploaded`, `writes`, `network`, `permissionGranted` | Always false for the helper. The separate CLI read has its own network behavior. |
 | `intent`, `lane` | When known, `new`, `keep` or `resume` and `static`, `build` or `dynamic` |
 | `files`, `uncompressedBytes` | When available, regular files and their total size in bytes after local selection. No archive or compressed-size prediction. |
-| `addressSource`, `confirmOriginalAddress` | For a resolved `resume` candidate, `manifest-and-evidence` and `true`. The checker never prints the URL, revision or name. |
+| `addressSource`, `confirmOriginalAddress` | For a resolved `resume` or reviewed-base candidate, `manifest-and-evidence` and `true`. The checker never prints the URL, revision or name. |
 | `previousHealth`, `customCheck` | On a matched handoff, the recorded deployment health (`healthy`, `degraded`, `unverified` or `unknown`) and whether a custom path is recorded. Later smoke checks are separate. |
-| `nameSource` | When determined for `resume --owner`, `account`, `proposed` or `missing`. A missing name blocks the check. |
+| `nameSource` | When determined for `--owner`, `account`, `proposed` or `missing`. A missing name blocks the check. |
+| `baseSource` | For a matched owner revision or receipt, `recorded` in local history or `reviewed` when an explicit base fills the missing oldest revision. |
+| `receiptMatches` | Present and true only when the supplied update result matched. The next step is `verify-live-behavior-and-owner`. |
 | `next` | A check or human review step. It never authorizes an upload. |
 
 ### How the decision works
@@ -79,7 +115,7 @@ The checker prints one JSON object. Successful review exits 0. A blocked or inva
 1. Read the root and selected child components without following file links. Refuse nested deployments, sensitive workspace markers and obvious backend loss. Read only the metadata needed for the decision. Each JSON file and optional stdin must fit within 2 MiB and 64 nested objects or arrays. Duplicate member names, including equivalent escaped spellings, stop the check. Timestamps checked in evidence and for expiry require UTC with a valid calendar date, seconds and optionally 1–3 decimal places. Stop at depth 48 or more than 20,000 examined upload entries. Skip standard [local-only names and root build outputs](INSTANT-LANE.md#preview-file-selection). A linked or special upload member, ambiguous path, suspicious private/archive suffix or unreviewed hidden entry stops the check. A name check cannot find secrets in ordinary files. Review each selected file and generated bundle separately. Git ignore patterns do not define the upload.
 2. With a package, use a start script, an existing local main or a conventional server entry before a build-only script. Otherwise expect static output with a root `index.html`. The checker also stops on ambiguous source, hidden files or likely server code in static content. This deliberately conservative subset can reject legitimate projects. Inspect the reason and choose a complete target. Do not remove history, rename private files or strip a backend to make the check pass.
 3. For a new URL, stop on existing project state other than an allowing policy. In capacity mode require `ok`, version 1, scope `new`, boolean anonymous and exact support indicators, consistent lanes and the selected lane open. If anonymous access is off, check account requirements. Otherwise review public files and permission. This makes no reservation. The CLI and host still enforce policy, quota and storage.
-4. For a revision, require matching preview history when present, an allowed preview action, exactly one live, unexpired owned record, an exact URL, identifier and slug, supported exact updates, a compatible app kind and an unambiguous name. Match the first preview record's 32-character lower-case hexadecimal revision against the listed one. Require a backup and confirmation before the [exact update workflow](WORKFLOWS.md#keep-the-link-after-a-client-review). The CLI and server perform authoritative validation, including a second revision check. The helper cannot validate a backup, confirm an application works or guard against concurrent filesystem changes.
+4. For a revision, require matching preview history when present, an allowed preview action, exactly one live, unexpired owned record, an exact URL, identifier and slug, supported exact updates, a compatible app kind and an unambiguous name. Match the first preview record's 32-character lower-case hexadecimal revision against the listed one, with the reviewed-base option above for a missing value. Require a backup and confirmation before the [exact update workflow](WORKFLOWS.md#keep-the-link-after-a-client-review). The CLI and server perform authoritative validation, including a second revision check. The helper cannot validate a backup, confirm an application works or guard against concurrent filesystem changes.
 5. For a game, test a saved game with synthetic data before and after the change, at the same HTTPS origin. Check the API, reconnect a second client and confirm server persistence separately. A fixed address alone cannot preserve sessions, files or incompatible save formats. Report the checked behavior and actual expiry.
 
 ### Stop and recover
@@ -92,6 +128,7 @@ The checker prints one JSON object. Successful review exits 0. A blocked or inva
 | `confirm-original-link`, `ambiguous-history`, `multiple-preview-links` or `check-readiness-path` | Preserve local evidence. Confirm the original address and complete backend with the owner. Reconcile the exact health check before changing anything. |
 | `duplicate-field` or `input-too-deep` | Resolve duplicate keys or excessive depth at the source. Never discard an earlier record to force a match. |
 | `review-original-source` | Stop for owner review of the live source. Only after establishing the baseline use the documented manual `--if-revision` or MCP `ifRevision` route with the exact target. |
+| `unexpected-update-result`, `unconfirmed-new-revision`, `missing-prior-preview` or `verify-live-result` | Inspect the live destination and reconcile the latest two preview records and original output. Keep the prior backup. No automatic retry. |
 | `stale-checkout` or `verify-previous-result` | Reconcile source and history with the owner. Never change only a revision value. |
 | Unclear owner, expiry, name, compatibility, malformed metadata, private files or any other failure | Stop. Resolve it with the owner or support. Do not fall back to a create. |
 

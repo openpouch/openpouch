@@ -35,6 +35,7 @@
 
 - Read the local evidence and confirm the exact intended URL. Use `openpouch list --json` or `openpouch_list` on the owning account. Require exactly one live matching URL, slug and `supportsExactUpdate: true` on that record. Keep the existing name or choose an unused name for an unnamed link. The listed `revision` must match the latest local preview revision. With no recorded revision, review the current source with its owner first and provide `--if-revision <reviewed-id>` or MCP `ifRevision`. On a mismatch stop and reconcile the code. Never change only the ID to retry.
 - After permission and backup, run `openpouch deploy <dir> --app <name> --update-only <slug> --redact-secrets --json` or `openpouch_update` with the reviewed folder, name and slug. Confirm the same URL, name, `updated: true` and healthy behavior. An error, missing capability, uncertain result or conflict must end the attempt. A plain deploy or `--app` alone may create another URL.
+- [Check an older preview and an exact update result](docs/PREFLIGHT.md#check-an-update-at-the-original-address) locally. The skill helper accepts an explicitly reviewed base only with the confirmed address and records. Compare an already captured result with `--receipt` and check the new version in a fresh owner list. Never upload to obtain a receipt. Test the actual app.
 - For a provider-managed service use its existing policy and approval flow. Mapping an external service is different from moving files or traffic. Data pushes replace files.
 
 ## Docs

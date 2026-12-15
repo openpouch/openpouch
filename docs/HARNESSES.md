@@ -87,7 +87,9 @@ This repository publishes two opt-in catalogs. They are separate from central di
 
 For a later session, use [resume after changing assistants](PREFLIGHT.md#resume-after-changing-assistants). Check for support in the installed copy. Catalog versions containing `--resume` start at 0.2.0 for the desktop plugin, 0.4.0 for Claude Code and 0.7.0 for Kimi. These plugin versions are independent of CLI and MCP package versions. The checker offers a local review and an optional comparison against a complete list from the authenticated CLI.
 
-Claude Code plugin 0.4.1 and Kimi plugin 0.7.1 pin the 0.5.1 MCP archive. Check the launch URL and `tools/list` in the installed copy. Older catalogs can still launch an earlier version. The desktop plugin has no bundled server and remains at 0.2.0.
+For a claimed preview or an older project, [check the reviewed base and update result](PREFLIGHT.md#check-an-update-at-the-original-address). This optional skill path starts with desktop plugin 0.3.0, Claude Code plugin 0.5.0 and Kimi plugin 0.8.0. Only use `--receipt` with an already captured result. Do a separate owner read and verify the actual app after the change. The installed skill script implements the additional checks.
+
+Claude Code and Kimi continue to pin the 0.5.1 MCP archive, first pinned in plugin versions 0.4.1 and 0.7.1 respectively. Check the launch URL and `tools/list` in the installed copy. Older catalogs can still launch an earlier version. The desktop plugin has no bundled server.
 
 **Codex.** Use a client with `codex plugin` support. The [catalog](../.agents/plugins/marketplace.json) exposes a [skills-only desktop plugin](../plugins/openpouch/plugin.json). It contains no hook or MCP launcher. It includes a local Node.js checker. The OpenPouch CLI is separate.
 

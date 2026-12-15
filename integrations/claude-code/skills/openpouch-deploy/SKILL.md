@@ -1,6 +1,6 @@
 ---
 name: openpouch-deploy
-description: Check how to deploy or share a public web app without signup where available. Review a static site, Vite build or Node.js backend before uploading, resume an older OpenPouch project after a handoff, or update an owned game or preview at the same URL. Use for questions like “how do I deploy this?”, “share my app”, “Website online stellen” or “bestehenden Link behalten”. Respect the requested provider. Exclude private hosting and local-only builds.
+description: Check how to deploy or share a public web app without signup where available. Review a static site, Vite build or Node.js backend before uploading, resume an older OpenPouch project after a handoff, or update a claimed game or client demo at the same URL and verify the result. Use for questions like “how do I deploy this?”, “share my app”, “Website online stellen” or “bestehenden Link behalten”. Respect the requested provider. Exclude private hosting and local-only builds.
 ---
 
 # Share or revise a public web app
@@ -33,7 +33,7 @@ openpouch availability --json | node "$CHECK" --new --capacity
 openpouch list --json | node "$CHECK" --keep https://example-123.openpouch.sh --owner --app agreed-name
 ```
 
-For an already named app, omit `--app` in the check and retain the existing name for the update. A checker failure or exit 2 means stop before upload. A normal deploy can consume another slot even in the same folder. Report the reason, preserve all history and resolve it first. `review-original-source` requires the manual review in step 2 below. An older installation without the helper can use the checks below directly. The checker only understands hosted OpenPouch roots. No checker result grants permission.
+For a named app, keep its exact name. On the first owner read you can omit `--app` if a name is already assigned. An unsuccessful preflight or exit 2 means stop before upload. A normal deploy can consume another slot even in the same folder. Report the reason, preserve all history and resolve it first. `review-original-source` requires the manual review in step 2 below. An older installation without the helper can use the checks below directly. The checker only understands hosted OpenPouch roots. No checker result grants permission.
 
 ## New preview
 
@@ -44,6 +44,23 @@ Use the smallest complete target. For a built static site use `openpouch deploy 
 1. Confirm ownership using `openpouch list --json` or `openpouch_list` with the owner's local credentials. Match exactly one live record, full HTTPS URL and slug. Require `supportsExactUpdate: true` on that record, plus client support for `--update-only` or `openpouch_update`. If unsupported, missing or ambiguous, stop and refer the owner to OpenPouch support. Never retry as a new deployment.
 2. Confirm the selected project, its local preview mapping and the newest preview evidence match this URL. The listed `revision` must match the latest local preview revision. With no recorded revision, review the current source with its owner first and provide `--if-revision <reviewed-id>` or MCP `ifRevision`. On a mismatch stop and reconcile the code. Never change only the ID to retry. Preserve conflicting history and stop. Keep the listed app name. If it is unnamed, use an unused name agreed for this app. Back up files and check where state is actually stored. A stable origin helps browser storage. Server files and running sessions need separate protection. For games, check the save format, browser origin, any server persistence and a second client reconnect before calling the change successful. Expect a possible interruption.
 3. From the intended project run `openpouch deploy <dir> --app <name> --update-only <slug> --redact-secrets --json` with the real readiness path when applicable, or use `openpouch_update` with `dir`, `app` and `slug`. Full capacity for new previews alone does not rule out a replacement. Require `updated: true`, the intended name and the exact original URL. Never substitute a plain deploy or `--app` alone.
+
+### Check a reviewed base and the result
+
+Use this optional path only with a reviewed checker that supports `--receipt`. For an older project with missing revision metadata, first recover the original address and review the exact live source with its owner. Keep both local records. Set `URL` to the approved HTTPS origin, `APP` to the existing or agreed name, and `BASE` to the **pre-update** revision verified during that review. Never copy a fresh ID into a stale project as a fix. Run this read before any change.
+
+```sh
+openpouch list --json | node "$CHECK" --keep "$URL" --owner --app "$APP" --if-revision "$BASE"
+```
+
+The check grants no permission. For an authorized update in step 3 include `--if-revision "$BASE"` or MCP `ifRevision`. Keep the requested backend check. For a known successful exact update, compare its **already captured** private JSON locally. `RESULT` is the path to the saved CLI result or decoded MCP result outside the project. Never publish again to generate a receipt.
+
+```sh
+node "$CHECK" --keep "$URL" --app "$APP" --if-revision "$BASE" --receipt < "$RESULT"
+openpouch list --json | node "$CHECK" --keep "$URL" --app "$APP" --owner
+```
+
+Require `receiptMatches: true` and a fresh successful owner read with `nameSource: "account"` against the **new** recorded revision. A match proves local consistency only. Missing output, a mismatch or a failed check means inspect the live state with the owner before doing anything else. Never assume a failed response left the server unchanged.
 
 ## Verify and hand off
 

@@ -110,6 +110,13 @@ function verifyDiscovery() {
 function verifySkillCopies() {
   const skill = (p) => readFileSync(entry(p), "utf8").replace(/\r\n/g, "\n");
   const main = skill("skills/openpouch-deploy/SKILL.md");
+  const helper = skill("skills/openpouch-deploy/scripts/check.mjs");
+  for (const word of ["--keep", "--owner", "--resume", "--if-revision", "--receipt", "receiptMatches", "nameSource"]) {
+    if (!main.includes(word) || !skill("docs/PREFLIGHT.md").includes(word)) throw new Error("Missing skill contract " + word);
+  }
+  if (!helper.includes("receiptMatches") || !helper.includes("stop-and-review-current-state")) {
+    throw new Error("Missing local result checks");
+  }
   if (!main.startsWith("---\nname: openpouch-deploy\ndescription: ") ||
       !skill("skills/openpouch-deploy/agents/openai.yaml").includes("$openpouch-deploy")) {
     throw new Error("Missing portable skill metadata");
@@ -121,7 +128,7 @@ function verifySkillCopies() {
     ["integrations/kimi-plugin/skills/deploy", "deploy"],
     ["integrations/openclaw/openpouch-deploy", "openpouch-deploy"],
   ]) {
-    if (skill(file + "/scripts/check.mjs") !== skill("skills/openpouch-deploy/scripts/check.mjs") ||
+    if (skill(file + "/scripts/check.mjs") !== helper ||
         skill(file + "/SKILL.md") !== main.replace("name: openpouch-deploy", "name: " + name)) {
       throw new Error("Skill differs from canonical source at " + file);
     }
@@ -136,6 +143,7 @@ function verifyCatalogs() {
   const target = desktop.plugins[0];
   const settings = plugin.extensions?.["com.openai"];
   if (![desktop, claude].every(m => m.name === "openpouch-tools" && m.plugins.length === 1 && m.plugins[0].name === "openpouch")
+      || !read("docs/HARNESSES.md").includes("desktop plugin " + plugin.version)
       || target.source.source !== "local" || target.source.path !== "./plugins/openpouch"
       || target.policy.installation !== "AVAILABLE" || target.policy.authentication !== "ON_INSTALL"
       || claude.plugins[0].source !== "./integrations/claude-code-plugin"
