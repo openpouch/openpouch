@@ -54,6 +54,36 @@ function verifyDiscovery() {
       server.description.length > 100) {
     throw new Error("Missing or inconsistent server discovery metadata");
   }
+  // Update user-facing links only when the two tested downloads are live.
+  // A release candidate may temporarily pin the previous distribution here.
+  const published = server.version;
+  const root = "https://github.com/openpouch/openpouch/releases/";
+  const archiveBase = root + "download/v" + published + "/";
+  const current = "use-the-" + published.replaceAll(".", "") + "-release";
+  const setup = read("docs/HARNESSES.md");
+  for (const file of ["README.md", "llms.txt", "docs/CLI.md", "docs/MCP.md", "docs/HARNESSES.md",
+      "integrations/claude-code-plugin/README.md", "integrations/kimi-plugin/README.md",
+      "integrations/claude-code/README.md"]) {
+    const guide = read(file);
+    const targets = [...guide.matchAll(/https:\/\/github\.com\/openpouch\/openpouch\/releases\/download\/[A-Za-z0-9._/-]+/g)].map(r => r[0]);
+    const client = archiveBase + "openpouch-" + published + ".tgz";
+    const mcp = archiveBase + "openpouch-mcp-" + published + ".tgz";
+    const general = ["README.md", "llms.txt", "docs/HARNESSES.md"].includes(file);
+    if (targets.some(t => ![client, mcp, archiveBase + "SHA256SUMS"].includes(t)) ||
+        (general && (!targets.includes(client) || !guide.includes(root + "tag/v" + published + ")"))) ||
+        ((file.startsWith("integrations/") || file === "docs/HARNESSES.md") && !targets.includes(mcp)) ||
+        (!file.startsWith("integrations/") && file !== "docs/HARNESSES.md" && !guide.includes("HARNESSES.md#" + current + ")"))) {
+      throw new Error("Installer link mismatch in " + file);
+    }
+  }
+  const stamps = [...setup.matchAll(/^([a-f0-9]{64})  (openpouch(?:-mcp)?-[\d.]+\.tgz)$/gm)];
+  if (stamps.length !== 2 || new Set(stamps.map(r => r[1])).size !== 2 ||
+      ["openpouch", "openpouch-mcp"].some(name => !stamps.some(r => r[2] === name + "-" + published + ".tgz")) ||
+      !setup.includes("## Use the " + published + " release\n") ||
+      !setup.includes("## Use the 0.5.0 release\n") ||
+      !setup.includes("](#" + current + ")")) {
+    throw new Error("Check release hashes, version and legacy setup links");
+  }
   const texts = [server.description, cli.description, mcpPackage.description];
   for (const dir of ["claude-code", "claude-code-plugin", "kimi-plugin", "openclaw"]) {
     const guide = read("integrations/" + dir + "/README.md");
@@ -66,12 +96,9 @@ function verifyDiscovery() {
   for (const [dir, path] of [["claude-code-plugin", ".claude-plugin"], ["kimi-plugin", ".kimi-plugin"]]) {
     const plugin = metadata("integrations/" + dir + "/" + path + "/plugin.json");
     const launch = (dir === "kimi-plugin" ? plugin : metadata("integrations/" + dir + "/.mcp.json")).mcpServers.openpouch;
-    // These live installation links move only after both release archives have
-    // been verified from a clean download. Source can precede distribution.
-    const published = "0.5.0";
-    if (!read("docs/HARNESSES.md").includes("## Use the " + published + " release") ||
-        !read("README.md").includes("releases/tag/v" + published + ")")) throw new Error("Installer version drift");
-    const archive = "https://github.com/openpouch/openpouch/releases/download/v" + published + "/openpouch-mcp-" + published + ".tgz";
+    const archive = archiveBase + "openpouch-mcp-" + published + ".tgz";
+    const label = dir === "kimi-plugin" ? "Kimi plugin " : "Claude Code plugin ";
+    if (!setup.includes(label + plugin.version)) throw new Error("Mismatched plugin version for " + dir);
     if (launch.command !== "npx" || launch.args?.join(" ") !== "--yes --package=" + archive + " openpouch-mcp" ||
         !/public preview/i.test(plugin.description)) throw new Error("Check plugin package and description for " + dir);
     texts.push(plugin.description, plugin.interface?.shortDescription ?? "");

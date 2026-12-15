@@ -11,8 +11,9 @@
 
 ## Check the installed version
 
-- [Version 0.5.0 release](https://github.com/openpouch/openpouch/releases/tag/v0.5.0) with [installation, hashes and MCP configuration](docs/HARNESSES.md#use-the-050-release). With permission to run the CLI, check the host without uploading a file using `npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.5.0/openpouch-0.5.0.tgz openpouch availability --json`.
+- [Version 0.5.1 release](https://github.com/openpouch/openpouch/releases/tag/v0.5.1) with [installation, hashes and MCP configuration](docs/HARNESSES.md#use-the-051-release). With permission to run the CLI, check the host without uploading a file using `npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.5.1/openpouch-0.5.1.tgz openpouch availability --json`.
 
+- In 0.5.1, `deploy` and `openpouch_deploy` check capacity before packaging a new public preview. `error.preflight.uploaded` set to `false` means the project files stayed local. [Read the reason](docs/CLI.md#capacity-before-the-archive). An existing link on a full host may still qualify for an exact update. Never create a replacement to resolve a failed check.
 - This repository describes its source. Use `openpouch --version`, `openpouch help deploy` or `tools/list` first. The 0.4.0 packages predate the availability check and exact-update protocol.
 - The CLI provides JSON and stable exit codes. The MCP server exposes the supported commands as 19 tools over stdio in this source. Production approval, payments and control of the owner's inbox stay with the human.
 - [Project skill](skills/openpouch-deploy/SKILL.md) and [setup](docs/HARNESSES.md). Install only with the user's consent. No installation or upload for advice alone. Respect a specified provider.
