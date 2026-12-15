@@ -4,6 +4,12 @@
 
 **Try a local handoff.** In [Lantern Relay](../examples/lantern-relay/README.md), two browser profiles play a shared WebSocket game. Ask your agent to verify the API, change the server edition and check both profiles again. Keep the exercise local unless the owner explicitly requests a public deployment.
 
+## Ask before giving access
+
+[OpenPouch Preview Check](../integrations/preview-check/README.md) runs as a separate desktop extension or local stdio server. It only advertises `check_openpouch_preview_fit` (fixed choices, local) and `check_openpouch_availability` (one public capacity request on demand). No deployment commands, project reader or account integration are included. Its version is independent of the full deployment tools below. If you prefer to install nothing, use [the browser check](https://openpouch.dev/check-preview).
+
+With your client configured, try “I have a Node.js game with saved browser state. Would a new link lose access to that state? Keep this local.” Expect guidance about the original origin and owning account. A fresh public availability read is a separate action. A working connection and a successful recommendation are separate observations.
+
 ## Use the 0.5.1 release
 
 For a new preview, 0.5.1 checks capacity before making the archive. `error.preflight.uploaded` set to `false` confirms the project files stayed local. Check [the reason and the target](CLI.md#capacity-before-the-archive) before trying again. An owner may still update a saved URL when no new slots are free. Use the exact update flow for that address.
@@ -113,6 +119,29 @@ codex plugin marketplace remove openpouch-tools
 claude plugin uninstall openpouch@openpouch-tools
 claude plugin marketplace remove openpouch-tools
 ```
+
+## Review the public catalog directly
+
+You can also add a catalog from the public repository. Inspect the [reference code](https://github.com/openpouch/openpouch/tree/286ced9eb34ee055ed9f00aeb7c7bdd9b6a59fba) first. Use only the commands for the desired client and only if a similarly named source is absent. Check the installed paths and versions against that review. The previous section covers removal.
+
+**Codex with marketplace support.** Pin the reviewed revision. This installs the skill and local checker with no automatic MCP launcher.
+
+```sh
+codex plugin marketplace add https://github.com/openpouch/openpouch.git --ref 286ced9eb34ee055ed9f00aeb7c7bdd9b6a59fba
+codex plugin list --marketplace openpouch-tools --available --json
+codex plugin add openpouch@openpouch-tools
+codex plugin list --marketplace openpouch-tools --json
+```
+
+**Claude Code.** The direct source follows the default branch and the plugin includes an MCP launcher for the full client. Use an inspected local checkout instead if an immutable code revision is required. Review the launcher, command, package and access before enabling it.
+
+```sh
+claude plugin marketplace add https://github.com/openpouch/openpouch.git
+claude plugin install openpouch@openpouch-tools
+claude plugin list --json
+```
+
+See [Codex plugin catalogs](https://developers.openai.com/plugins/build/plugins) and [Claude Code plugin sources](https://code.claude.com/docs/en/discover-plugins) for client controls. Installing either does not add your project to a hosting account.
 
 ## Install the skill in one project
 

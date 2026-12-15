@@ -1,5 +1,7 @@
 # OpenPouch agent integrations
 
+**Advice only.** [OpenPouch Preview Check](preview-check/README.md) is an independent, read-only MCP server and desktop bundle. It exposes fixed local choices and a public capacity request. It cannot upload or inspect your project.
+
 Start with the [installation and verification guide](../docs/HARNESSES.md). The [canonical deployment skill](../skills/openpouch-deploy/SKILL.md) covers a new public preview, an exact-link revision and a handoff. Install in a trusted project only with permission. The skill includes a [local checker](../docs/PREFLIGHT.md) with no installation hook, credentials or automatic upload.
 
 | Package | Files |

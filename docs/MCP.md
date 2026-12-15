@@ -1,5 +1,7 @@
 # MCP server specification — tool by tool
 
+For advice without deployment capabilities, see the [separate Preview Check server](../integrations/preview-check/README.md). It can explain public preview fit or read public capacity on request. The deployment inventory below is specific to `@openpouch/mcp`.
+
 The 0.5.1 source offers **19 tools**, including `openpouch_availability` and `openpouch_update`. The 0.4.0 npm package predates both. Check `tools/list` on the actual installed binary. See `packages/mcp/src/server.ts` for the source contract.
 
 Use the [pinned 0.5.1 install and client configuration](HARNESSES.md#use-the-051-release). The standalone binary speaks MCP on stdio and stays quiet until a client connects. For a reviewed source checkout, `npm run build:release` builds `release/openpouch-mcp/openpouch-mcp.js`. Check `--version` and `--help` before enabling the client. Check the registry channel separately with `npm view @openpouch/mcp version`.

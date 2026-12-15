@@ -1,0 +1,54 @@
+{
+  "manifest_version": "0.3",
+  "name": "openpouch-preview-check",
+  "display_name": "OpenPouch Preview Check",
+  "version": "0.1.0",
+  "description": "Check public web preview fit locally. On request, read current OpenPouch capacity. No deployment, project files or account required.",
+  "author": {
+    "name": "OpenPouch",
+    "url": "https://openpouch.dev"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/openpouch/openpouch.git"
+  },
+  "homepage": "https://openpouch.dev/check-preview",
+  "documentation": "https://github.com/openpouch/openpouch/tree/main/integrations/preview-check",
+  "support": "https://github.com/openpouch/openpouch/issues",
+  "license": "Apache-2.0",
+  "privacy_policies": [
+    "https://openpouch.dev/privacy"
+  ],
+  "server": {
+    "type": "node",
+    "entry_point": "server/preview.mjs",
+    "mcp_config": {
+      "command": "node",
+      "args": [
+        "${__dirname}/server/preview.mjs"
+      ]
+    }
+  },
+  "tools": [
+    {
+      "name": "check_openpouch_preview_fit",
+      "description": "Review a public preview with fixed options. Works offline."
+    },
+    {
+      "name": "check_openpouch_availability",
+      "description": "Read new preview capacity once from the public endpoint. No arguments."
+    }
+  ],
+  "keywords": [
+    "web",
+    "preview",
+    "Node.js",
+    "static",
+    "deployment"
+  ],
+  "compatibility": {
+    "runtimes": {
+      "node": ">=20.19.0"
+    }
+  }
+}

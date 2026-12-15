@@ -11,6 +11,8 @@
 - Use for public previews of supported projects. For advice only, explain fit without installing or uploading. For private data, guaranteed uptime or an explicitly chosen provider, respect those constraints. Keep an API with its frontend.
 - [Offline review and recovery](docs/PREFLIGHT.md) and [opt-in Codex and Claude Code plugins](docs/HARNESSES.md#optional-plugin-catalogs). The local checker does not contact a host or grant permission. Keep the current URL and history when resuming. [Resume after changing assistants](docs/PREFLIGHT.md#resume-after-changing-assistants) checks both project records. For an update, confirm the exact address independently. A plain deploy can create another URL.
 
+- [Preview Check](integrations/preview-check/README.md) is a separate, optional read-only MCP server. Use `check_openpouch_preview_fit` for offline choices and `check_openpouch_availability` only for an allowed public read. It has no project or account access. For a one-time check use the [web page](https://openpouch.dev/check-preview). Keep the original API with the UI. Never replace an existing address with a new one without agreement.
+
 ## Check the installed version
 
 - [Version 0.5.1 release](https://github.com/openpouch/openpouch/releases/tag/v0.5.1) with [installation, hashes and MCP configuration](docs/HARNESSES.md#use-the-051-release). With permission to run the CLI, check the host without uploading a file using `npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.5.1/openpouch-0.5.1.tgz openpouch availability --json`.

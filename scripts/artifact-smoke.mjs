@@ -269,7 +269,59 @@ function mcp(path) {
     );
   });
 }
+// Check the actual independent server through stdio from a temporary empty
+// directory. No live request, no secrets and no access to the user's profile.
+function verifyPreviewBundle() {
+  const pkg="integrations/preview-check/";
+  const check = (v,reason) => {if(!v) throw new Error("Preview Check: "+reason);};
+  const gated = spawnSync(process.execPath,[entry(pkg+"build.mjs")],{cwd:home,env,timeout:30000});
+  check(gated.status===0,"build");
+  const spec=JSON.parse(gated.stdout.toString());
+  const manifest=JSON.parse(readFileSync(entry(pkg+"dist/manifest.json"),"utf8"));
+  check(spec.version===manifest.version && spec.builtins.join(",")==="node:process","manifest");
+  const instructions=readFileSync(entry(pkg+"README.md"),"utf8");
+  const sidecar=readFileSync(entry(pkg+"SHA256SUMS"),"utf8").trim();
+  check(instructions.includes(spec.sha256) && /^[a-f0-9]{64}  openpouch-preview-check-[0-9.]+\.mcpb$/.test(sidecar) &&
+    sidecar.endsWith("-"+spec.version+".mcpb") && instructions.includes(sidecar), "checksums");
+  const fit="check_openpouch_preview_fit";
+  const live="check_openpouch_availability";
+  const opts={goal:"keep",project:"realtime",need:"preview",access:"account",capacity:"full"};
+  const requests=[
+    {method:"initialize",id:1,params:{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"isolated-test",version:"1"}}},
+    {method:"notifications/initialized"},
+    {id:2,method:"tools/list",params:{}},
+    {id:3,method:"tools/call",params:{name:fit,arguments:opts}},
+    {id:4,method:"tools/call",params:{name:"openpouch_update",arguments:{}}},
+    {id:5,method:"tools/call",params:{name:fit,arguments:{...opts, goal:"new"}}},
+    {id:6,method:"tools/call",params:{name:fit,arguments:{...opts, need:"private"}}},
+  ];
+  const input=requests.map(r=>JSON.stringify({jsonrpc:"2.0",...r})+"\n").join("");
+  const child=spawnSync(process.execPath,[entry(pkg+"dist/server/preview.mjs")],{
+    env,cwd:home,input,encoding:"utf8",timeout:12000,
+  });
+  check(child.status===0&&!child.stderr,"start");
+  const responses=child.stdout.trim().split("\n").map(line=>JSON.parse(line));
+  const result=id=>responses.find(r=>r.id===id)?.result;
+  check(responses.length===6 && result(1)?.serverInfo.name===manifest.name &&
+    result(1).serverInfo.version===manifest.version,"identity");
+  const tools=result(2)?.tools;
+  check(tools?.length===2 && tools.every(t=>[fit,live].includes(t.name)&&t.annotations.readOnlyHint &&
+    !t.annotations.destructiveHint&&t.annotations.openWorldHint===(t.name===live)&&t.inputSchema.additionalProperties===false)&&
+    new Set(tools.map(t=>t.name)).size===2,"tool set");
+  for (const [id,decision] of [[3,"verify-owner"],[5,"wait"],[6,"use-another-environment"]]) {
+    const advice=result(id)?.structuredContent;
+    check(advice?.decision===decision && advice.uploadAuthorized===false,"advice");
+  }
+  check(result(4)?.isError===true,"full server must be absent");
+  // Both Ubuntu CI jobs have Python. Rebuild the exact archive in memory.
+  if (process.env.CI === "true" && process.platform === "linux") {
+    const checked = spawnSync("python3", ["-I", "-B", entry(pkg+"pack.py"), "--check"],
+      { cwd: home, env, timeout: 15000 });
+    check(checked.status === 0, "archive checksum");
+  }
+}
 try {
+  verifyPreviewBundle();
   verifyMetadataRules();
   verifyDiscovery();
   verifySkillCopies();
