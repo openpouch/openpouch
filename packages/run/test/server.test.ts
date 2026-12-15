@@ -529,3 +529,94 @@ describe("GET /api/availability", () => {
     expect(await read("expired.test.sh")).toBe(404);
   });
 });
+
+describe("first-party capacity read", () => {
+  const instance = { baseDomain: "openpouch.sh", publicBase: "https://openpouch.sh" };
+  const host = "openpouch.sh";
+  const origin = "https://openpouch.dev";
+  const path = "/api/availability";
+  function probe(base: string, url = path, headers: Record<string, string> = { host, origin }, method = "GET") {
+    return new Promise<{ status: number | undefined; body: string; cors?: string; vary?: string; cache?: string }>((resolve, reject) => {
+      httpRequest(base + url, { method, headers }, res => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", chunk => { body += chunk; });
+        res.on("error", reject);
+        res.on("end", () => {
+          try {
+            expect(res.headers["access-control-allow-credentials"]).toBeUndefined();
+            expect(res.headers["access-control-allow-methods"]).toBeUndefined();
+            expect(res.headers["access-control-allow-headers"]).toBeUndefined();
+            const cors = res.headers["access-control-allow-origin"];
+            const vary = res.headers.vary;
+            const cache = res.headers["cache-control"];
+            resolve({ status: res.statusCode, body, ...(cors && { cors }), ...(vary && { vary }), ...(cache && { cache }) });
+          } catch (e) { reject(e); }
+        });
+      }).on("error", reject).end();
+    });
+  }
+
+  it("offers the same anonymous snapshot solely to the first-party guide", async () => {
+    const { base, store } = await start(instance);
+    const ordinary = await probe(base, path, { host });
+    const read = await probe(base);
+    expect(ordinary.cors).toBeUndefined();
+    expect(read).toEqual({ ...ordinary, cors: origin, vary: "Origin", cache: "no-store", status: 200 });
+    expect(ordinary.vary).toBe("Origin");
+    expect(JSON.parse(read.body)).toEqual({ ok: true, version: 1, scope: "new", anonymous: true, static: "open",
+      build: "disabled", dynamic: "disabled", supportsExactUpdate: true });
+    expect(store.list()).toEqual([]);
+  });
+
+  it("keeps other origins, headers and methods outside the browser exception", async () => {
+    const { base } = await start(instance);
+    for (const other of ["null", "http://openpouch.dev", "https://www.openpouch.dev", "https://openpouch.dev.example", "https://demo.openpouch.sh"]) {
+      expect((await probe(base, path, { host, origin: other })).cors).toBeUndefined();
+    }
+    for (const key of ["authorization", "cookie", "proxy-authorization"]) {
+      const read = await probe(base, path, { host, origin, [key]: "test" });
+      expect(read.cors).toBeUndefined();
+      expect(read.status).toBe(200);
+    }
+    for (const method of ["HEAD", "OPTIONS", "POST"]) {
+      expect((await probe(base, path, { host, origin }, method)).cors).toBeUndefined();
+    }
+  });
+
+  it("leaves all other hosts and paths alone", async () => {
+    const { base } = await start(instance);
+    for (const target of ["localhost", "127.0.0.1", "api.openpouch.sh", "missing.openpouch.sh"]) {
+      expect((await probe(base, path, { host: target, origin })).cors).toBeUndefined();
+    }
+    for (const url of ["/", "/healthz", "/api/account", "/api/deployments", "/api/availability?test=1", "/api/availability/"]) {
+      expect((await probe(base, url)).cors).toBeUndefined();
+    }
+  });
+
+  it("never enables the hosted exception for independent configurations", async () => {
+    for (const config of [{}, { ...instance, publicBase: "https://preview.example" }, { ...instance, baseDomain: "other.example" }]) {
+      const { base } = await start(config);
+      expect((await probe(base)).cors).toBeUndefined();
+    }
+  });
+
+  it("reports closed lanes and credential requirements without weakening either", async () => {
+    const accounts = { ...configFromEnv({}).accounts, requireKey: true };
+    const { base } = await start({ ...instance, accounts, maxDeployments: 0 });
+    const read = await probe(base);
+    expect(read.cors).toEqual(origin);
+    expect(JSON.parse(read.body)).toMatchObject({ anonymous: false, static: "full", dynamic: "disabled" });
+    expect((await probe(base, "/api/deployments")).status).toBe(401);
+  });
+
+  it("never consumes a deployment allowance or reserves a slot", async () => {
+    const { base, store } = await start({ ...instance, maxDeployments: 1, ratePerHour: 1, ratePerDay: 1 });
+    const observations = await Promise.all(Array.from({ length: 5 }, () => probe(base)));
+    expect(observations.every(v => v.cors === origin && JSON.parse(v.body).static === "open")).toBe(true);
+    expect(store.list()).toHaveLength(0);
+    expect(await deploy(base, await makeTarball())).toBe(201);
+    expect(JSON.parse((await probe(base)).body).static).toBe("full");
+    expect(store.list()).toHaveLength(1);
+  });
+});

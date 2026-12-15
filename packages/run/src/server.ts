@@ -657,6 +657,18 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
       const files = blocked ?? pressure ?? (records.length < config.maxDeployments ? "open" : "full");
       const build = config.dynamicEnabled ? files : "disabled";
       const serverRoom = dynamicConstraint(servers) === undefined;
+      // Only the public, credential-free snapshot on the hosted apex is
+      // readable by our first-party preview guide. Never mirror an arbitrary
+      // Origin or set CORS at the server or proxy level.
+      if (config.baseDomain === "openpouch.sh" && config.publicBase === "https://openpouch.sh" &&
+          req.headers.host === "openpouch.sh" && req.url === "/api/availability") {
+        res.setHeader("Vary", "Origin");
+        if (req.headers.origin === "https://openpouch.dev" &&
+            req.headers.authorization === undefined && req.headers.cookie === undefined &&
+            req.headers["proxy-authorization"] === undefined) {
+          res.setHeader("Access-Control-Allow-Origin", "https://openpouch.dev");
+        }
+      }
       return sendJson(res, 200, {
         ok: true, version: 1, scope: "new", anonymous: !config.accounts.requireKey,
         static: files, build, dynamic: build === "open" && !serverRoom ? "full" : build,
