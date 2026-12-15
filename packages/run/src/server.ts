@@ -573,9 +573,9 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
       const dynamic = orchestrator.dynamicRecordForHost(req.headers.host);
       if (dynamic) {
         // D25: every dynamic request is activity — damped write, never blocks the proxy.
+        store.touchActivity(dynamic.id, Date.now()).catch(() => {});
         try {
           const port = await orchestrator.ensureRunning(dynamic, Date.now());
-          store.touchActivity(dynamic.id, Date.now()).catch(() => {});
           const refused = orchestrator.trackRefusal(dynamic, port);
           proxyRequest(req, res, port, {
             // Container went away mid-flight: same white-label 502 as a wake error.
@@ -1880,7 +1880,7 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
       // D25 order matters: ingest static-lane activity BEFORE judging inactivity,
       // so a visit that already happened can never lose to the reaper.
       if (staticActivity) {
-        for (const slug of await staticActivity.collect()) await store.touchActivity(slug, now);
+        for (const [slug, at] of await staticActivity.latest(now)) await store.observeStatic(slug, at, now);
       }
       const { removed, warned } = await store.sweep(now, { staticActivityMeasured: staticActivity?.measurementComplete ?? false });
       for (const r of removed) counters.bump("expiries", r.accountId ? "inactive90d" : r.claimed ? "claimed7d" : "anon", now);

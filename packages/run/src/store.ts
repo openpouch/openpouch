@@ -82,9 +82,9 @@ export interface DeploymentRecord {
   /** Dynamic only. Only imported code without a health path can retain the old listener contract. */
   readiness?: "http-200" | "legacy-http";
   /**
-   * Last observed inbound request to the app (ISO). Only tracked/meaningful for
-   * account-owned records (usage-based persistence, D25). Absent → treat
-   * createdAt as the activity floor; a measurement gap must never delete.
+   * Last recorded activity (ISO), including owner binding and code updates.
+   * This can be absent on a new account deployment. Use creation as the
+   * activity floor. Absence alone never proves a visit or an ownership change.
    */
   lastRequestAt?: string;
   /** Set when the inactivity warning mail went out; cleared by new activity. */
@@ -187,10 +187,10 @@ export class Store {
 
   /**
    * Load the registry. `now`, when given, runs the one-time usage-based
-   * persistence migration: every live account-owned record that predates the
-   * feature (no `lastRequestAt`) starts its activity clock AT THE ROLLOUT
-   * MOMENT — nobody loses an app because measuring began late (fail-safe,
-   * design §3.5). Idempotent: the field exists afterwards.
+   * persistence migration only for a registry that predates both readiness
+   * and revision markers. There an unmeasured owned app gets the rollout
+   * clock so a late meter cannot expire it. Current deployments can have
+   * no request yet. A server restart is not activity.
    */
   async init(now?: number): Promise<void> {
     await mkdir(this.dataDir, { recursive: true });
@@ -246,7 +246,8 @@ export class Store {
     this.records = records;
     this.initialized = true;
     if (now !== undefined) {
-      for (const r of this.records.values()) {
+      const legacy = isObject(parsed) && parsed.readinessVersion === undefined && parsed.revisionVersion === undefined;
+      if (legacy) for (const r of this.records.values()) {
         if (r.accountId !== undefined && r.status === "live" && r.lastRequestAt === undefined) {
           r.lastRequestAt = new Date(now).toISOString();
           r.expiresAt = new Date(now + this.inactivityMs).toISOString();
@@ -522,6 +523,21 @@ export class Store {
     if (persisted !== undefined && now - persisted < ACTIVITY_PERSIST_INTERVAL_MS) return;
     this.activityPersistedAt.set(id, now);
     await this.save();
+  }
+
+  /** A replay of old access logs must never become a new visit. Only static
+   * hosts use this feed. A newer grace period protects a measurement gap. */
+  async observeStatic(id: string, observedAt: number, now: number): Promise<void> {
+    const record = this.records.get(id);
+    if (!record || record.status !== "live" || record.kind !== "static" || record.shadowFor) return;
+    if (!Number.isSafeInteger(observedAt) || observedAt <= 0 || observedAt > now ||
+        observedAt < Date.parse(record.createdAt)) return;
+    const previous = record.lastRequestAt === undefined ? 0 : Date.parse(record.lastRequestAt);
+    const warning = record.inactivityWarnedAt === undefined ? 0 : Date.parse(record.inactivityWarnedAt);
+    const grace = record.activityGraceUntil === undefined ? 0 : Date.parse(record.activityGraceUntil);
+    if (![previous, warning, grace].every(Number.isFinite) || observedAt <= Math.max(previous, warning)) return;
+    if (record.accountId !== undefined && observedAt + this.inactivityMs <= grace) return;
+    await this.touchActivity(id, observedAt);
   }
 
   /**

@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { appendFile, mkdtemp, rename, writeFile } from "node:fs/promises";
+import { appendFile, mkdtemp, readFile, rename, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -572,6 +572,151 @@ describe("server: claim-page account paths (D25)", () => {
     // And the record survives day 90-from-creation because binding restarted its clock at B0.
     const swept = await run.sweep(B0 + 89 * DAY_MS);
     expect(swept).toEqual([]);
+  });
+});
+
+describe("restart and access log timing", () => {
+  const fresh = async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "op-meter-restart-"));
+    const accessLogPath = join(dataDir, "access.log");
+    await writeFile(accessLogPath, "");
+    const cfg = configFromEnv({});
+    const config = { ...cfg, baseDomain: "test.sh", dataDir, persistence: { ...cfg.persistence, accessLogPath } };
+    const run = await createRunServer(config);
+    const add = (kind: "static" | "dynamic") => run.store.create({ bytes: 1, fileCount: 1, now: T0, kind, accountId: "acct_a" });
+    const row = (slug: string, seconds: unknown) =>
+      JSON.stringify({ ts: seconds, request: { host: slug + ".test.sh" } }) + "\n";
+    return { dataDir, config, run, add, accessLogPath, row };
+  };
+
+  it.each(["static", "dynamic"] as const)("does not invent a visit on %s reboot or move an existing deadline", async (kind) => {
+    const f = await fresh();
+    const rec = await f.add(kind);
+    expect(rec.lastRequestAt).toBeUndefined();
+    const original = structuredClone(rec);
+    const raw = await readFile(join(f.dataDir, "registry.json"), "utf8");
+    const a = new Store({ dataDir: f.dataDir });
+    await a.init(T0 + DAY_MS);
+    const b = new Store({ dataDir: f.dataDir });
+    await b.init(T0 + 2 * DAY_MS);
+    expect(a.get(rec.id)).toEqual(original);
+    expect(b.get(rec.id)).toEqual(original);
+    expect(await readFile(join(f.dataDir, "registry.json"), "utf8") === raw).toBe(true);
+    expect((await b.sweep(T0 + 84 * DAY_MS)).warned.map(v => v.id)).toEqual([rec.id]);
+  });
+
+  it("keeps a custom readiness path and marks no visit when importing a readiness-only registry", async () => {
+    const f = await fresh();
+    const rec = await f.add("dynamic");
+    const row = { ...rec, healthPath: "/health", revision: undefined };
+    await writeFile(join(f.dataDir, "registry.json"), JSON.stringify({ version: 0, readinessVersion: 1, deployments: [row] }));
+    const store = new Store({ dataDir: f.dataDir });
+    await store.init(T0 + DAY_MS);
+    expect(store.get(rec.id)?.lastRequestAt).toBeUndefined();
+    expect(store.get(rec.id)).toMatchObject({ healthPath: "/health", readiness: "http-200", expiresAt: rec.expiresAt,
+      revision: expect.stringMatching(/^[0-9a-f]{32}$/) });
+  });
+
+  it("keeps original static request time across a restart, orders events by time and leaves proxy activity alone", async () => {
+    const f = await fresh();
+    const a = await f.add("static"), b = await f.add("dynamic");
+    const visit = T0 + 12_345;
+    await appendFile(f.accessLogPath, f.row(a.slug, visit / 1000) + f.row(a.slug, (T0 + 1200) / 1000)
+      + f.row(b.slug, visit / 1000));
+    const later = T0 + DAY_MS;
+    await f.run.sweep(later);
+    expect(a.lastRequestAt).toBe(new Date(visit).toISOString());
+    expect(a.activityGraceUntil).toBe(new Date(later + 90 * DAY_MS).toISOString());
+    expect(b.lastRequestAt).toBeUndefined();
+    const after = await createRunServer(f.config);
+    await after.sweep(later + DAY_MS);
+    expect(after.store.get(a.id)?.lastRequestAt).toBe(a.lastRequestAt);
+    expect(after.store.get(b.id)?.lastRequestAt).toBeUndefined();
+  });
+
+  it("reports host-only lines for legacy observers without treating the window as complete", async () => {
+    const f = await fresh();
+    const meter = new AccessLogActivity(f.accessLogPath, "test.sh");
+    await meter.collect();
+    await appendFile(f.accessLogPath, f.row("demo", undefined));
+    expect(await meter.collect()).toEqual(["demo"]);
+    expect(meter.measurementComplete).toBe(false);
+    await appendFile(f.accessLogPath, f.row("demo", undefined));
+    expect((await meter.latest(T0)).size).toBe(0);
+    expect(meter.measurementComplete).toBe(false);
+  });
+
+  it("keeps activity, warning, code identity and owner unchanged on ordinary boot", async () => {
+    const f = await fresh();
+    const a = await f.add("dynamic");
+    await f.run.store.touchActivity(a.id, T0 + DAY_MS);
+    await f.run.store.markInactivityWarned(a.id, a.expiresAt, T0 + 85 * DAY_MS);
+    const copy = structuredClone(a);
+    const restarted = new Store({ dataDir: f.dataDir });
+    await restarted.init(T0 + 86 * DAY_MS);
+    expect(restarted.get(a.id)).toEqual(copy);
+    expect((await restarted.sweep(T0 + 91 * DAY_MS)).removed).toEqual([]);
+  });
+
+  it("leaves anonymous fixed expiry and corrupt activity untouched during static ingestion", async () => {
+    const f = await fresh();
+    const a = await f.add("static");
+    const anonymous = await f.run.store.create({ bytes: 1, fileCount: 1, now: T0 });
+    const expires = anonymous.expiresAt;
+    await f.run.store.update(a.id, { lastRequestAt: "invalid" });
+    await appendFile(f.accessLogPath, f.row(a.slug, T0 / 1000 + 1) + f.row(anonymous.slug, T0 / 1000 + 1));
+    expect(await f.run.sweep(T0 + DAY_MS)).toEqual([]);
+    expect(a.lastRequestAt).toBe("invalid");
+    expect(anonymous.expiresAt).toBe(expires);
+    expect(await f.run.sweep(Date.parse(expires))).toEqual([anonymous.id]);
+  });
+
+  it.each([undefined, null, "wrong", -1, 0, T0, 1e100])("treats a missing, invalid or future Caddy timestamp as a gap %#", async (seconds) => {
+    const f = await fresh();
+    await f.run.sweep(T0);
+    const a = await f.add("static");
+    await appendFile(f.accessLogPath, f.row(a.slug, seconds));
+    expect(await f.run.sweep(T0 + 92 * DAY_MS)).toEqual([]);
+    expect(a.lastRequestAt).toBeUndefined();
+    expect(a.activityGraceUntil).toBe(new Date(T0 + 182 * DAY_MS).toISOString());
+  });
+
+  it("ignores visits from a previous occupant of the slug, from before a warning or older than the last visit", async () => {
+    const f = await fresh();
+    await f.run.sweep(T0);
+    const a = await f.add("static");
+    await appendFile(f.accessLogPath, f.row(a.slug, (T0 - 1000) / 1000));
+    await f.run.sweep(T0 + DAY_MS);
+    expect(a.lastRequestAt).toBeUndefined();
+    await f.run.store.touchActivity(a.id, T0 + 2000);
+    const warning = new Date(T0 + 84 * DAY_MS).toISOString();
+    await f.run.store.update(a.id, { inactivityWarnedAt: warning });
+    await appendFile(f.accessLogPath, f.row(a.slug, (T0 + 1000) / 1000) + f.row(a.slug, (T0 + 5000) / 1000));
+    await f.run.sweep(T0 + 85 * DAY_MS);
+    expect(a.inactivityWarnedAt).toBe(warning);
+    expect(a.lastRequestAt).toBe(new Date(T0 + 2000).toISOString());
+    const next = T0 + 85 * DAY_MS + 20;
+    await appendFile(f.accessLogPath, f.row(a.slug, next / 1000));
+    await f.run.sweep(next + 6000);
+    expect(a.inactivityWarnedAt).toBeUndefined();
+    expect(a.lastRequestAt).toBe(new Date(next).toISOString());
+  });
+
+  it("never shortens protected time on a late line and clears grace on a newer valid request", async () => {
+    const f = await fresh();
+    const a = await f.add("static");
+    await f.run.sweep(T0 + 4 * DAY_MS);
+    const grace = a.activityGraceUntil;
+    await appendFile(f.accessLogPath, f.row(a.slug, (T0 + DAY_MS) / 1000));
+    await f.run.sweep(T0 + 5 * DAY_MS);
+    expect(a.activityGraceUntil).toBe(grace);
+    expect(a.expiresAt).toBe(grace);
+    const arrived = T0 + 7 * DAY_MS;
+    await appendFile(f.accessLogPath, f.row(a.slug, arrived / 1000));
+    await f.run.sweep(arrived + 100);
+    expect(a.lastRequestAt).toBe(new Date(arrived).toISOString());
+    expect(a.activityGraceUntil).toBeUndefined();
+    expect(a.expiresAt).toBe(new Date(arrived + 90 * DAY_MS).toISOString());
   });
 });
 

@@ -14,9 +14,9 @@ import { open } from "node:fs/promises";
  * site down; the worst case is a warning mail that arrives although someone
  * did visit (healed on the next tick).
  *
- * Expected log shape: one JSON object per line with `request.host` (Caddy's
- * default JSON access log). Only hosts that are DIRECT subdomains of
- * `baseDomain` count; anything else (apex, api, foreign hosts) is ignored.
+ * Caddy JSON supplies Unix seconds in ts and the host in request.host.
+ * Preserve the event time even on restart. Only direct subdomains of
+ * baseDomain are eligible. Ignore apex and other domains.
  */
 export class AccessLogActivity {
   /** Byte offset of the first UNPROCESSED byte in the log file. */
@@ -35,8 +35,20 @@ export class AccessLogActivity {
   measurementComplete = false;
   private identity: string | undefined;
 
-  /** Slugs observed since the previous call; consult measurementComplete before expiry. */
+  /** Retain the original slug-only interface for observers. */
   async collect(): Promise<string[]> {
+    const hosts = new Set<string>();
+    await this.read(Date.now(), hosts);
+    return [...hosts];
+  }
+
+  /** Latest usable request per direct host, in Unix milliseconds. */
+  async latest(now: number): Promise<Map<string, number>> {
+    return this.read(now);
+  }
+
+  private async read(now: number, hosts?: Set<string>): Promise<Map<string, number>> {
+    const stamps = new Map<string, number>();
     this.measurementComplete = false;
     let chunk: Buffer;
     let complete = true;
@@ -64,41 +76,44 @@ export class AccessLogActivity {
         this.warnedUnreadable = true;
         this.log("activity: access log unavailable; static inactivity expiry is suspended");
       }
-      return [];
+      return stamps;
     }
     this.warnedUnreadable = false;
     if (chunk.length === 0) {
       this.measurementComplete = complete && size === this.offset;
-      return [];
+      return stamps;
     }
     // Count bytes before decoding, so a UTF-8 boundary cannot corrupt the offset.
     const newline = chunk.lastIndexOf(10);
     if (newline < 0) {
       if (chunk.length >= this.maxBytesPerTick) this.offset += chunk.length;
-      return [];
+      return stamps;
     }
     const text = chunk.subarray(0, newline + 1).toString("utf8");
     this.offset += newline + 1;
     complete = complete && this.offset === size;
     const suffix = `.${this.baseDomain.toLowerCase()}`;
-    const slugs = new Set<string>();
     for (const line of text.split("\n")) {
       if (!line.trim()) continue;
-      let host: string;
+      let host: string, at: number | undefined;
       try {
         const value: unknown = JSON.parse(line);
         if (!value || typeof value !== "object" || !("request" in value) ||
             !value.request || typeof value.request !== "object" || !("host" in value.request) ||
             typeof value.request.host !== "string") { complete = false; continue; }
         host = value.request.host;
+        if ("ts" in value && typeof value.ts === "number") at = Math.floor(value.ts * 1000);
       } catch { complete = false; continue; }
       const lower = host.toLowerCase().replace(/:\d+$/, "");
       if (!lower.endsWith(suffix)) continue;
       const slug = lower.slice(0, -suffix.length);
       if (!slug || slug.includes(".")) continue;
-      slugs.add(slug);
+      // Legacy callers can still report a host without claiming a timed visit.
+      hosts?.add(slug);
+      if (at === undefined || !Number.isSafeInteger(at) || at <= 0 || at > now) { complete = false; continue; }
+      stamps.set(slug, Math.max(at, stamps.get(slug) ?? 0));
     }
     this.measurementComplete = complete;
-    return [...slugs];
+    return stamps;
   }
 }
