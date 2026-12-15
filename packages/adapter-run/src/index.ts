@@ -206,6 +206,48 @@ function isCapacity(value: unknown): value is PreviewCapacity {
   return value === "open" || value === "full" || value === "busy" || value === "disabled" || value === "unavailable";
 }
 
+/** The service first checks global pressure, then builds, then server slots.
+ * A contradictory reply must never allow an upload. Project into a fresh object
+ * so clients never echo extra HTTP response fields. */
+export function checkedAvailability(value: unknown): Availability {
+  const data = value as Partial<Availability> | undefined;
+  if (data?.ok !== true || data.version !== 1 || data.scope !== "new" ||
+      typeof data.anonymous !== "boolean" || typeof data.supportsExactUpdate !== "boolean" ||
+      !isCapacity(data.static) || !isCapacity(data.build) || !isCapacity(data.dynamic) ||
+      (data.build !== data.static && data.build !== "disabled") ||
+      (data.dynamic !== data.build && !(data.build === "open" && data.dynamic === "full"))) {
+    throw new Error("availability unknown");
+  }
+  return { ok: true, version: 1, scope: "new", anonymous: data.anonymous,
+    static: data.static, build: data.build, dynamic: data.dynamic, supportsExactUpdate: data.supportsExactUpdate };
+}
+
+async function readAvailability(response: Response): Promise<Availability> {
+  const bytes = new Uint8Array(4096);
+  let length = 0;
+  for await (const chunk of streamBody(response)) {
+    if (chunk.length > bytes.length - length) throw new Error();
+    bytes.set(chunk, length);
+    length += chunk.length;
+  }
+  const raw = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, length));
+  const parsed: unknown = JSON.parse(raw);
+  // JSON.parse alone silently lets the last occurrence win. Scan the
+  // validated JSON and compare decoded property names in each object.
+  const scopes: Set<string>[] = [];
+  for (const [t] of raw.matchAll(/"(?:\\[\s\S]|[^"\\])*"\s*:?|[{}]/g)) {
+    if (t === "{") scopes.push(new Set());
+    else if (t === "}") scopes.pop();
+    else if (t.endsWith(":")) {
+      const field = JSON.parse(t.slice(0, -1)) as string;
+      const scope = scopes.at(-1);
+      if (!scope || scope.has(field)) throw new Error();
+      scope.add(field);
+    }
+  }
+  return checkedAvailability(parsed);
+}
+
 export interface RunAdapter extends ProviderAdapter {
   /** A point-in-time read for new previews. Never send an account credential. */
   availability(): Promise<Availability>;
@@ -334,16 +376,13 @@ export function createRunAdapter(config: RunAdapterConfig): RunAdapter {
         if (!["http:", "https:"].includes(endpoint.protocol) || endpoint.username || endpoint.password ||
             endpoint.search || endpoint.hash) throw new Error();
         const res = await doFetch(`${base}/api/availability`, {
-          method: "GET", credentials: "omit", redirect: "error", signal: AbortSignal.timeout(6000),
+          method: "GET", credentials: "omit", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(6000),
         });
-        if (res.status !== 200 || !res.ok) throw new Error();
-        const data = await res.json() as Partial<Availability>;
-        if (data?.ok === true && data.version === 1 && data.scope === "new" &&
-            typeof data.anonymous === "boolean" && typeof data.supportsExactUpdate === "boolean" &&
-            isCapacity(data.static) && isCapacity(data.build) && isCapacity(data.dynamic)) {
-          return { ok: true, version: 1, scope: "new", anonymous: data.anonymous,
-            static: data.static, build: data.build, dynamic: data.dynamic, supportsExactUpdate: data.supportsExactUpdate };
+        if (res.status !== 200 || !res.ok || res.redirected) {
+          await res.body?.cancel().catch(() => {});
+          throw new Error();
         }
+        return await readAvailability(res);
       } catch {
         // Ignore error bodies, foreign messages and the configured endpoint.
       }
@@ -382,7 +421,7 @@ export function createRunAdapter(config: RunAdapterConfig): RunAdapter {
       }
       const path = slug === undefined ? "/api/deployments" : `/api/deployments/${slug}/update`;
       const body = (await api(path, { method: "POST", headers, body: tarball as unknown as BodyInit,
-        ...(slug !== undefined ? { redirect: "error" } : {}) })) as InstantDeployResult;
+        redirect: "error" })) as InstantDeployResult;
       if (slug !== undefined && (typeof body?.revision !== "string" || !/^[a-f0-9]{32}$/.test(body.revision) ||
         body.revision === baseRevision || body.id !== slug || body.slug !== slug || body.updated !== true || body.app !== opts?.app ||
         body.ownership !== "account" || body.status !== "live" || body.claimToken !== undefined || body.claimUrl !== undefined ||
@@ -405,7 +444,7 @@ export function createRunAdapter(config: RunAdapterConfig): RunAdapter {
     },
 
     async listDeployments(): Promise<OwnedDeployment[]> {
-      const { deployments } = (await api("/api/deployments", { redirect: "error" })) as { deployments: OwnedDeployment[] };
+      const { deployments } = (await api("/api/deployments", { redirect: "error", signal: AbortSignal.timeout(6000) })) as { deployments: OwnedDeployment[] };
       return deployments;
     },
 

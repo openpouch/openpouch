@@ -135,6 +135,8 @@ describe("openpouch MCP server (harness-neutral, stdio-compatible)", () => {
         throw new Error("unsupported");
       },
       getDeploy: async (_s: string, id: string) => ({ id, status: "live" as const, createdAt: "2026-07-04T00:00:00.000Z" }),
+      availability: async () => ({ ok: true, version: 1, scope: "new", anonymous: true,
+        static: "open", build: "open", dynamic: "open", supportsExactUpdate: true }),
       instantDeploy: async (_tarball: Uint8Array, opts?: { projectHint?: string; env?: Record<string, string>; app?: string }) => (seenApp = opts?.app, seenEnv = opts?.env, {
         id: "mcp-instant-app-abc123",
         slug: "mcp-instant-app-abc123",
@@ -388,4 +390,30 @@ it("only edits AGENTS.md when explicitly requested in openpouch_init", async () 
     expect(parseText(await client.callTool({ name, arguments: { cwd, agents: true } }))).toMatchObject({ ok: true, agentsMd: "created" });
     expect(await readFile(join(cwd, "AGENTS.md"), "utf8")).toContain("openpouch_update");
   } finally { await client.close(); }
+});
+
+it("before the archive, openpouch_deploy reports the same typed capacity stop over MCP", async () => {
+  const cwd = await mkdtemp(join(tmpdir(),"op-preflight-"));
+  await writeFile(join(cwd,"package.json"), JSON.stringify({scripts:{start:"never execute"}}));
+  const events:string[]=[];
+  const server=createOpenpouchServer({baseCtx:{cwd,env:{OPENPOUCH_API_KEY:"fixture-only"},
+    createAdapter:(_,key)=>({...stubAdapter,id:"openpouch-run" as const,
+      availability:async()=>{
+        events.push(key==="anonymous"?"public":"wrong");
+        return {ok:true,version:1,scope:"new",anonymous:true,static:"open",build:"open",dynamic:"full",supportsExactUpdate:true};
+      },
+      instantDeploy:async()=>{events.push("upload");throw Error("unexpected");}
+    })}});
+  const [a,b]=InMemoryTransport.createLinkedPair();
+  const client=new Client({name:"preflight",version:"0"});
+  await server.connect(b);
+  await client.connect(a);
+  try {
+    const reply=await client.callTool({name:"openpouch_deploy",arguments:{cwd,dir:"."}});
+    expect(events).toEqual(["public"]);
+    expect(reply.isError).toBe(true);
+    const data=JSON.parse((reply.content as Array<{text:string}>).at(-1)!.text);
+    expect(data).toMatchObject({ok:false,error:{preflight:{lane:"dynamic",reason:"full",uploaded:false}}});
+    expect(JSON.stringify(reply)).not.toContain("fixture-only");
+  } finally {await client.close();await server.close();}
 });

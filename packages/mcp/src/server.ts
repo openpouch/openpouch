@@ -209,7 +209,7 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
     "openpouch_deploy",
     {
       description:
-        "Publish a public preview of a reviewed folder with permission. Check openpouch_availability for a new link. Anonymous access and capacity depend on the host. This tool can create a new URL or replace an existing named app. Use openpouch_list and openpouch_update to preserve an existing link. Check url, healthStatus and the actual feature before sharing. Keep keys, private claim material, runtime values and logs out of chat. The local .openpouch/claim.json pointer is private. Prefer envFile over inline values.",
+        "Publish a public preview of a reviewed folder with permission. For advice use openpouch_availability. Before a new upload this tool also checks capacity. If error.preflight.uploaded is false, no archive went to the host. Anonymous access depends on the host. This tool can create a new URL or replace an existing named app. Use openpouch_list and openpouch_update to preserve an existing link. Check url, healthStatus and the actual feature before sharing. Keep keys, private claim material, runtime values and logs out of chat. The local .openpouch/claim.json pointer is private. Prefer envFile over inline values.",
       annotations: { destructiveHint: true, readOnlyHint: false },
       inputSchema: instantInput.extend({
         app: name.optional().describe("Account-owned app name. If absent from the account, a new link is created."),

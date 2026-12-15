@@ -1,6 +1,6 @@
 # WORKFLOWS — the agent-legible recipes (PRD R9)
 
-**As of:** 2026-12-13 (0.5.0 source) · derived from the actual CLI/MCP code in this repo. On any conflict, the code + tests win and this doc must be fixed.
+**As of:** 2026-12-15 (0.5.1 client source) · derived from the actual CLI/MCP code in this repo. On any conflict, the code + tests win and this doc must be fixed.
 
 openpouch's surfaces (CLI, MCP, `AGENTS.md`, `llms.txt`) list *verbs*. This doc lists the **workflows** — the ordered sequences those verbs combine into — so an agent runs a recipe, not a guess. R9 ("agent-legibility") treats this as a standing requirement: every multi-step thing an agent should do has a named recipe here, written so any harness can follow it.
 
@@ -248,3 +248,7 @@ For a 409 explicitly reporting a concurrent operation, retry once it completes. 
 3. On a compatible CLI and server, upload the complete reviewed project once with `openpouch deploy . --app studio --update-only atelier-abc123 --json`, substituting the chosen name, actual slug and project folder. Use `openpouch_update` on MCP. Keep the same kind and mount. For a backend, include its entry point. Confirm any environment replacement explicitly.
 4. Require the original URL, `updated: true`, matching name and slug and a healthy result. Verify the page and actual application route from the user's side. Do not share links on degraded, pending or unknown outcomes. Later revisions should repeat the exact-target operation.
 5. On rejection check why. A busy response can be retried after the current operation finishes. Name, ownership, runtime or version mismatches need correction. If uncertain, inspect the account and check the existing application before another action. Never remove the target flag to bypass failure.
+
+## Full host or wrong folder
+
+Use the [client 0.5.1 checks](CLI.md#capacity-before-the-archive). A stop with `error.preflight.uploaded: false` leaves the files on the operator's machine. Preserve the last working link and project history. Reconfirm the intended address or a complete backend before another attempt. A separate `availability` call is safe for new-link advice. Never invoke a deployment as a probe.

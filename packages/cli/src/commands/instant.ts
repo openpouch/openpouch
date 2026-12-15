@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
-import { lstat, readdir, readFile, stat } from "node:fs/promises";
-import { basename, join, resolve } from "node:path";
-import type { RunAdapter } from "@openpouch/adapter-run";
+import { lstat, readdir, stat } from "node:fs/promises";
+import { basename, join, posix, resolve } from "node:path";
+import { checkedAvailability, type Availability, type PreviewCapacity, type RunAdapter } from "@openpouch/adapter-run";
 import {
   appendDeployment,
   defaultPolicy,
@@ -17,6 +17,7 @@ import {
   type Manifest,
 } from "@openpouch/core";
 import {
+  ANONYMOUS_KEY,
   EXIT,
   VERSION,
   errorResult,
@@ -112,6 +113,7 @@ function localContext(entries: string[], path: string): "workspace" | "skill" | 
 
 async function selectUpload(root: string, envFile?: string) {
   const members: string[] = [];
+  const metadata = new Map<string, string>();
   const dotenv: string[] = [];
   const exclude = envFile ? await lstat(envFile) : undefined;
   if (exclude && (!exclude.isFile() || exclude.nlink !== 1)) throw new Error("unsafe env file");
@@ -137,11 +139,12 @@ async function selectUpload(root: string, envFile?: string) {
       if (st.isDirectory()) { await walk(file); continue; }
       if (!st.isFile() || st.nlink !== 1) throw new Error("expected an unlinked regular file");
       if (exclude && st.dev === exclude.dev && st.ino === exclude.ino) continue;
+      metadata.set(file, [st.dev, st.ino, st.size, st.mode, st.mtimeMs, st.ctimeMs].join(":"));
       members.push(`./${file}`);
     }
   }
   await walk("");
-  return { members, dotenv };
+  return { members, dotenv, metadata };
 }
 
 /** Retain the independent nested-dotenv regression check for both tar implementations. */
@@ -204,9 +207,94 @@ async function gitCommitForDeploy(cwd: string): Promise<string | undefined> {
   return tracked !== undefined && tracked.length > 0 ? sha : undefined;
 }
 
+type PreviewLane = "static" | "build" | "dynamic";
+type StopReason = Exclude<PreviewCapacity, "open"> | "account-required" | "different-kind" | "unknown" | "check-owner" | "files-changed";
+
+/** Match the Linux host's classification order using only members selected
+ * for the tarball. Never run npm or probe paths from package.json. */
+async function predictLane(dir: string, members: readonly string[]): Promise<PreviewLane> {
+  const has = (name: string) => members.includes("./" + name);
+  if (!has("package.json")) return "static";
+  const raw = await readProjectFile(join(dir, "package.json"));
+  if (raw === undefined) throw new Error();
+  const pkg = JSON.parse(raw) as { scripts?: Record<string, unknown>; main?: unknown };
+  if (!pkg || typeof pkg !== "object" || Array.isArray(pkg)) throw new Error();
+  const present = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0;
+  if (present(pkg.scripts?.["start"])) return "dynamic";
+  if (present(pkg.main)) {
+    const entry = posix.normalize(pkg.main.trim());
+    if (!posix.isAbsolute(entry) && entry !== ".." && !entry.startsWith("../") && has(entry)) return "dynamic";
+  }
+  if (["server.js","app.js","index.js","main.js","server.mjs","index.mjs","app.mjs"].some(has)) return "dynamic";
+  return present(pkg.scripts?.["build"]) ? "build" : "static";
+}
+
+function beforeUpload(lane: PreviewLane, reason: StopReason): CommandResult {
+  const label = { static: "static sites", build: "static builds", dynamic: "Node.js apps" }[lane];
+  const message = {
+    full: "There is currently no room for new " + label + ".",
+    disabled: "This host has disabled new " + label + ".",
+    unavailable: "This host cannot accept new " + label + " right now.",
+    busy: "This host is busy. Check again later.",
+    unknown: "The host could not confirm capacity for new " + label + ".",
+    "account-required": "This host requires an account for a new preview.",
+    "files-changed": "The selected files changed or became unreadable during the capacity check.",
+    "different-kind": "The selected folder would change the type of the existing app.",
+    "check-owner": "I could not confirm an existing app with this name on the account."
+  }[reason];
+  const keep = reason === "files-changed" ? "Wait for local changes to finish and review the folder again." :
+    reason === "different-kind" ? "Check the original project and folder. Keep --app and --update-only." :
+    reason === "check-owner" || reason === "account-required" ? "Check the owning account and the intended address before trying again." :
+    "Check openpouch availability later. For an existing link, verify ownership and use --update-only.";
+  const fix = keep + (lane === "dynamic" ? " Keep the backend with the app." : "");
+  const category = reason === "account-required" ? "auth" : reason === "different-kind" || reason === "files-changed" ? "usage" : "provider";
+  return summarized(category === "auth" ? EXIT.AUTH : category === "usage" ? EXIT.USAGE : EXIT.PROVIDER,
+    { ok: false, error: { category, message, fix, preflight: { lane, reason, uploaded: false } } },
+    message + " No project files were uploaded. " + fix, ["openpouch deploy"]);
+}
+
+/** Only an ordinary creation or name-based deployment uses this snapshot.
+ * An update at a specific URL has its own independent account/revision guard. */
+async function checkNewPreview(ctx: CliContext, adapter: Partial<RunAdapter>, lane: PreviewLane,
+  authenticated: boolean, app: string | undefined): Promise<CommandResult | undefined> {
+  let state: Availability;
+  try {
+    const reader = makeAdapter(ctx, "openpouch-run", ANONYMOUS_KEY) as RunAdapter;
+    state = checkedAvailability(await reader.availability());
+  } catch {
+    return beforeUpload(lane, "unknown");
+  }
+  if (!authenticated && !state.anonymous) return beforeUpload(lane, "account-required");
+  const capacity = state[lane];
+  if (capacity === "open") return;
+  if (capacity === "full" && app && authenticated) {
+    // At a full new-app ceiling an ordinary replacement may still fit.
+    // Preserve the name-based API. Never infer a name from a folder or URL.
+    try {
+      if (!adapter.listDeployments) return beforeUpload(lane, "check-owner");
+      const owned = await adapter.listDeployments();
+      const matches = owned.filter(item => item.app === app);
+      const item = matches[0];
+      if (matches.length > 1) return beforeUpload(lane, "check-owner");
+      if (item && item.status === "live" && Date.parse(item.expiresAt) > Date.now()) {
+        if (typeof item.slug !== "string" || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(item.slug) ||
+            item.id !== item.slug || typeof item.url !== "string" || !item.url.startsWith("https://" + item.slug + ".") ||
+            new URL(item.url).origin !== item.url || owned.some(other => other !== item &&
+              (other.id === item.id || other.slug === item.slug || other.url === item.url))) {
+          return beforeUpload(lane, "check-owner");
+        }
+        if (item.kind === (lane === "dynamic" ? "dynamic" : "static")) return;
+      }
+    } catch {
+      return beforeUpload(lane, "check-owner");
+    }
+  }
+  return beforeUpload(lane, capacity);
+}
+
 async function projectHint(cwd: string): Promise<string> {
   try {
-    const pkg = JSON.parse(await readFile(join(cwd, "package.json"), "utf8")) as { name?: string };
+    const pkg = JSON.parse((await readProjectFile(join(cwd, "package.json"))) ?? "{}") as { name?: string };
     if (pkg.name) return pkg.name.replace(/^@[^/]+\//, "");
   } catch {
     // no package.json — fall back to the directory name
@@ -221,7 +309,7 @@ async function projectHint(cwd: string): Promise<string> {
  * index.html but a build script + a src/ dir. Also reports build-output dirs
  * (`dist`/`build`/`out`) sitting alongside, to suggest the right target.
  */
-async function unbuiltFrontendHint(dir: string): Promise<{ buildDirs: string[]; isUnbuilt: boolean }> {
+async function unbuiltFrontendHint(dir: string, lane: PreviewLane): Promise<{ buildDirs: string[]; isUnbuilt: boolean }> {
   const buildDirs: string[] = [];
   for (const c of ["dist", "build", "out"]) {
     try {
@@ -230,43 +318,11 @@ async function unbuiltFrontendHint(dir: string): Promise<{ buildDirs: string[]; 
       // not present
     }
   }
-  let pkg: { scripts?: Record<string, string>; main?: string } | undefined;
-  try {
-    pkg = JSON.parse(await readFile(join(dir, "package.json"), "utf8")) as typeof pkg;
-  } catch {
-    pkg = undefined;
-  }
-  // A SERVER ENTRY (a `start` script, an existing `main`, or a conventional entry
-  // file) means this is a dynamic / full-stack app — NOT a dead static tree. run-d
-  // runs the server and builds the frontend on deploy, so `openpouch deploy` ships
-  // the whole app. Do NOT steer it to `deploy dist`, which would drop the backend
-  // (the Express+Vite case OpenClaw hit). Mirror run-d's server-entry precedence so
-  // the CLI and the box agree on what "dynamic" means.
-  let hasServerEntry = typeof pkg?.scripts?.["start"] === "string";
-  if (!hasServerEntry && typeof pkg?.main === "string" && pkg.main.trim() !== "") {
-    try {
-      hasServerEntry = (await stat(join(dir, pkg.main))).isFile();
-    } catch {
-      hasServerEntry = false;
-    }
-  }
-  if (!hasServerEntry) {
-    for (const f of ["server.js", "app.js", "index.js", "main.js", "server.mjs", "index.mjs", "app.mjs"]) {
-      try {
-        if ((await stat(join(dir, f))).isFile()) {
-          hasServerEntry = true;
-          break;
-        }
-      } catch {
-        // not present
-      }
-    }
-  }
-  if (hasServerEntry) return { buildDirs, isUnbuilt: false };
+  if (lane === "dynamic") return { buildDirs, isUnbuilt: false };
 
   let html: string | undefined;
   try {
-    html = await readFile(join(dir, "index.html"), "utf8");
+    html = await readProjectFile(join(dir, "index.html"));
   } catch {
     html = undefined;
   }
@@ -274,7 +330,7 @@ async function unbuiltFrontendHint(dir: string): Promise<{ buildDirs: string[]; 
   const devEntry = html !== undefined && (/src=["']\/?src\//.test(html) || /\.(jsx|tsx|ts|vue|svelte)["']/.test(html));
   // Signal B: no index.html at all, but a build script + a src/ directory (unbuilt SPA).
   let noEntrySpa = false;
-  if (html === undefined && pkg?.scripts?.["build"]) {
+  if (html === undefined && lane === "build") {
     try {
       noEntrySpa = (await stat(join(dir, "src"))).isDirectory();
     } catch {
@@ -435,6 +491,7 @@ export async function instantCommand(
   // secrets or sending code. The server repeats all checks under its lease.
   const checkLink = "Check openpouch list --json and the original link. Keep --update-only. Never retry as a create.";
   let expectedUrl: string | undefined;
+  let expectedKind: "static" | "dynamic" | undefined;
   let baseRevision: string | undefined;
   const conflictHint = "Keep --update-only and all history. Review the latest source with the owner and reconcile changes. Never retry by changing only the revision.";
   if (target !== undefined) {
@@ -457,6 +514,7 @@ export async function instantCommand(
           "No files were uploaded. Keep --update-only. Use a compatible server and check the owning account.");
       }
       expectedUrl = item.url;
+      expectedKind = item.kind;
       baseRevision = item.revision;
     } catch (e) {
       if (isProviderApiError(e) && e.category === "auth") return errorResult(EXIT.AUTH, "auth", e.message, checkLink);
@@ -570,11 +628,42 @@ export async function instantCommand(
     // An ordinary instant deploy may still create a fresh preview.
   }
 
+  const exclude = envOpts?.envFile ? resolve(ctx.cwd, envOpts.envFile) : undefined;
+  let selection: Awaited<ReturnType<typeof selectUpload>>;
+  try {
+    selection = await selectUpload(targetDir, exclude);
+  } catch {
+    return errorResult(EXIT.USAGE, "usage", "cannot safely select files for this upload",
+      "Check access and keep agent workspaces, private skills, secrets and links outside the upload. Use a separate public directory with regular files and unambiguous paths.");
+  }
+
+  const { members } = selection;
+  // Use the very same list as tar so a local-only tree never consumes a deployment.
+  if (!members.length) {
+    return errorResult(
+      EXIT.USAGE,
+      "usage",
+      "the directory contains no files to deploy",
+      target !== undefined ? "Check the folder, keep --app and --update-only, and retry with the right project." : "Point the deploy at a folder with content — an index.html (static site) or a package.json project — e.g. `openpouch deploy dist` or `openpouch deploy .`.",
+    );
+  }
+
+  let lane: PreviewLane;
+  try {
+    lane = await predictLane(targetDir, members);
+  } catch {
+    return errorResult(EXIT.USAGE, "usage", "package.json is not valid JSON object metadata or is unreadable",
+      "Fix the JSON syntax in package.json and check that it is a readable, regular file containing an object.");
+  }
+  if (target !== undefined && expectedKind && expectedKind !== (lane === "dynamic" ? "dynamic" : "static")) {
+    return beforeUpload(lane, "different-kind");
+  }
+
   // Detect-and-surface: deploying the current folder (no explicit path) should not
   // silently ship an unbuilt frontend source tree — that yields exit 0 but a dead
   // page (index.html references /src/…, assets 404/410). Point at the build output.
   if (!explicitDir) {
-    const { buildDirs, isUnbuilt } = await unbuiltFrontendHint(targetDir);
+    const { buildDirs, isUnbuilt } = await unbuiltFrontendHint(targetDir, lane);
     if (isUnbuilt) {
       if (target !== undefined) return errorResult(EXIT.USAGE, "usage", "verify the intended build folder for this link",
         "Choose the original full project for a server, or the built output for a static site. Specify that folder and keep --app and --update-only.");
@@ -589,44 +678,21 @@ export async function instantCommand(
     }
   }
 
-  let members: string[];
-  try {
-    members = (await selectUpload(targetDir, envOpts?.envFile ? resolve(ctx.cwd, envOpts.envFile) : undefined)).members;
-  } catch {
-    return errorResult(EXIT.USAGE, "usage", "cannot safely select files for this upload",
-      "Check access and keep agent workspaces, private skills, secrets and links outside the upload. Use a separate public directory with regular files and unambiguous paths.");
-  }
-
-  // Preflight (OpenClaw suite run 2026-07-05): stop LOCALLY, as a usage error,
-  // before spending an upload + a quota slot on input that can never deploy.
-  // (1) A present-but-unparseable package.json would otherwise be classified
-  //     fail-safe as "static" and shipped as a degraded preview.
-  let pkgRaw: string | undefined;
-  try {
-    pkgRaw = await readFile(join(targetDir, "package.json"), "utf8");
-  } catch {
-    // absent is fine — plain static site
-  }
-  if (pkgRaw !== undefined) {
+  if (target === undefined) {
+    const stop = await checkNewPreview(ctx, adapter, lane, authenticated, appName);
+    if (stop) return stop;
+    // The status and optional account reads add a wait between file
+    // selection and tar. Refuse changes during that wait. This is a
+    // consistency check on a trusted, quiet folder, not a filesystem lock.
     try {
-      JSON.parse(pkgRaw);
-    } catch (e) {
-      return errorResult(
-        EXIT.USAGE,
-        "usage",
-        "package.json is not valid JSON",
-        "Fix the JSON syntax in package.json (or remove the file if this is a plain static site), then rerun the deploy.",
-      );
+      const current = await selectUpload(targetDir, exclude);
+      if (current.metadata.size !== selection.metadata.size ||
+          [...current.metadata].some(([file, mark]) => selection.metadata.get(file) !== mark)) {
+        throw new Error();
+      }
+    } catch {
+      return beforeUpload(lane, "files-changed");
     }
-  }
-  // Use the very same list as tar so a local-only tree never consumes a deployment.
-  if (!members.length) {
-    return errorResult(
-      EXIT.USAGE,
-      "usage",
-      "the directory contains no files to deploy",
-      target !== undefined ? "Check the folder, keep --app and --update-only, and retry with the right project." : "Point the deploy at a folder with content — an index.html (static site) or a package.json project — e.g. `openpouch deploy dist` or `openpouch deploy .`.",
-    );
   }
 
   let tarball: Buffer;

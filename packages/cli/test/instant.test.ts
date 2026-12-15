@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { link, symlink, mkdtemp, readFile, realpath, writeFile, mkdir } from "node:fs/promises";
+import { lstat, link, symlink, unlink, mkdtemp, readFile, realpath, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { defaultPolicy, type ProviderAdapter } from "@openpouch/core";
@@ -24,6 +24,8 @@ function mockRunAdapter() {
   };
   return {
     ...base,
+    availability: async () => ({ ok: true, version: 1, scope: "new", anonymous: true,
+      static: "open", build: "open", dynamic: "open", supportsExactUpdate: true }),
     instantDeploy: async (_tarball: Uint8Array, opts?: { projectHint?: string }) => ({
       id: `${opts?.projectHint ?? "joey"}-zzz999`,
       slug: `${opts?.projectHint ?? "joey"}-zzz999`,
@@ -1434,5 +1436,169 @@ describe("guard the project before an upload", () => {
     expect(result.exitCode).toBe(0);
     expect(result.json.nextCommands).toMatchObject({ verify: "openpouch verify --json" });
     expect(await readFile(join(cwd, "DEPLOYMENT.md"), "utf8")).not.toContain("--health-path /check?");
+  });
+});
+
+describe("before the archive", () => {
+  const capacity = { ok: true, version: 1, scope: "new", anonymous: true, static: "open",
+    build: "open", dynamic: "full", supportsExactUpdate: true };
+  const existing = { id: "studio-123", slug: "studio-123", url: "https://studio-123.openpouch.sh",
+    app: "studio", status: "live", kind: "dynamic", expiresAt: "2099-01-01T00:00:00.000Z",
+    supportsExactUpdate: true, revision: "a".repeat(32) };
+  async function fixture(snapshot: unknown = capacity, rows: unknown = []) {
+    const cwd = await tmpProject("private-fixture");
+    const home = await mkdtemp(join(tmpdir(), "op-guard-home-"));
+    await writeFile(join(cwd, "package.json"), JSON.stringify({ scripts: { start: "never run this" } }));
+    const events: string[] = [];
+    const published = { ...existing, ownership: "account", updated: true, revision: "b".repeat(32) };
+    const ctx: CliContext = { cwd, env: { OPENPOUCH_HOME: home, OPENPOUCH_API_KEY: "local-only" },
+      probeUrl: healthyProbe, createAdapter: (_, key) => ({
+        ...mockRunAdapter(),
+        availability: async () => {
+          events.push(key === "anonymous" ? "public" : "private");
+          if (snapshot === "throw") throw new Error("never-echo");
+          return snapshot;
+        },
+        listDeployments: async () => {
+          events.push(key === "local-only" ? "owner" : "wrong-owner");
+          if (rows === "throw") throw new Error("never-echo");
+          return rows;
+        },
+        instantDeploy: async (_tar: Uint8Array, opts?: { updateOnly?: string }) => {
+          events.push(opts?.updateOnly ? "exact" : "ordinary");
+          return published;
+        },
+      }) };
+    return { events, ctx, cwd, home };
+  }
+  async function unchanged(cwd: string, home: string) {
+    for (const name of ["deploy.manifest.json", "deploy.policy.json", "deploy.evidence.json", "DEPLOYMENT.md", ".openpouch"]) {
+      await expect(lstat(join(cwd,name))).rejects.toMatchObject({code:"ENOENT"});
+    }
+    await expect(lstat(join(home,".openpouch"))).rejects.toMatchObject({code:"ENOENT"});
+  }
+  it.each(["full", "busy", "unavailable", "disabled"] as const)("stops a %s server before upload and leaves personal files alone", async state => {
+    const snapshot = state === "full" ? capacity : { ...capacity, static: state === "disabled" ? "open" : state, build: state, dynamic: state };
+    const { ctx, events, cwd, home } = await fixture(snapshot);
+    const out = await run(["deploy",".","--json","--var","GREETING=never-echo"], ctx);
+    expect(events).toEqual(["public"]);
+    expect(out.exitCode).toBe(5);
+    expect(JSON.parse(out.output)).toMatchObject({ ok: false, error: {
+      category: "provider", preflight: { lane: "dynamic", reason: state, uploaded: false }
+    }});
+    expect(JSON.parse(out.output).summary).toContain("No project files were uploaded");
+    expect(out.output).not.toMatch(/never-echo|local-only|private-fixture|deploy dist/);
+    await unchanged(cwd,home);
+  });
+
+  it.each([
+    { scripts:{ start:"  ", build:"vite build" } }, { main:"dist/server.js", scripts:{ build:"vite build" } },
+    { main:"../server.js", scripts:{ build:"vite build" } }, { scripts:{ build:"vite build" } }
+  ])("separates build output from a persistent server %#", async pkg => {
+    const { ctx, events, cwd } = await fixture();
+    await mkdir(join(cwd,"dist"));
+    await writeFile(join(cwd,"dist","server.js"),"not selected");
+    await writeFile(join(cwd,"package.json"), JSON.stringify(pkg));
+    expect((await instantCommand(ctx,".")).exitCode).toBe(0);
+    expect(events).toEqual(["public","ordinary"]);
+  });
+  it.each(["main","app.mjs","server.js","index.mjs","index.js","app.js","main.js","server.mjs"])("uses a selected %s as a server entry", async entry => {
+    const { ctx, events, cwd } = await fixture();
+    const main = entry === "main" ? "./lib/../lib/start.mjs" : undefined;
+    if (main) await mkdir(join(cwd,"lib"));
+    await writeFile(join(cwd,main || entry),"entry");
+    await writeFile(join(cwd,"package.json"), JSON.stringify({ main, scripts:{build:"vite build"} }));
+    expect((await instantCommand(ctx,".")).json.error).toMatchObject({ preflight:{ lane:"dynamic",reason:"full" } });
+    expect(events).toEqual(["public"]);
+  });
+  it("uses the selected target, checks a static build independently and never executes project scripts",async()=>{
+    const { ctx, cwd, events } = await fixture({...capacity,build:"disabled",dynamic:"disabled"});
+    await mkdir(join(cwd,"dist"));
+    await writeFile(join(cwd,"dist","index.html"),"static");
+    await writeFile(join(cwd,"package.json"), JSON.stringify({ scripts:{build:"never run this"} }));
+    expect((await instantCommand(ctx,".")).json.error).toMatchObject({ preflight:{lane:"build", reason:"disabled"} });
+    expect((await instantCommand(ctx,"dist")).exitCode).toBe(0);
+    expect(events).toEqual(["public","public","ordinary"]);
+  });
+  it("respects anonymous access without querying account data",async()=>{
+    const { ctx, events, cwd, home } = await fixture({ ...capacity, anonymous:false, dynamic:"open" });
+    delete ctx.env.OPENPOUCH_API_KEY;
+    const out = await instantCommand(ctx);
+    expect(out.exitCode).toBe(4);
+    expect(out.json.error).toMatchObject({ category:"auth",preflight:{lane:"dynamic",reason:"account-required",uploaded:false} });
+    expect(events).toEqual(["public"]);
+    await unchanged(cwd,home);
+    ctx.env.OPENPOUCH_API_KEY="local-only";
+    expect((await instantCommand(ctx)).exitCode).toBe(0);
+    expect(events).toEqual(["public","public","ordinary"]);
+  });
+  it.each(["throw",null,{...capacity,ok:false},{...capacity,version:2},{...capacity,static:"full",dynamic:"open"},
+    {...capacity,scope:"legacy"},{...capacity,dynamic:"never-echo"},{...capacity,anonymous:"yes"}])("treats a missing or inconsistent snapshot as unknown %#",async snapshot=>{
+    const {ctx, events, cwd, home}=await fixture(snapshot);
+    const out = await instantCommand(ctx);
+    expect(events).toEqual(["public"]);
+    expect(out.json.error).toMatchObject({ preflight:{lane:"dynamic",reason:"unknown",uploaded:false} });
+    expect(JSON.stringify(out)).not.toContain("never-echo");
+    await unchanged(cwd,home);
+  });
+  it("leaves an exact update independent of new slots, including first naming",async()=>{
+    const { ctx,events }=await fixture("throw",[{...existing,app:undefined}]);
+    expect((await instantCommand(ctx,".",{app:"studio",updateOnly:existing.slug,ifRevision:existing.revision})).exitCode).toBe(0);
+    expect(events).toEqual(["owner","exact"]);
+  });
+  it("stops a wrong-folder exact update before dropping the backend",async()=>{
+    const {ctx,events,cwd,home}=await fixture("throw",[existing]);
+    await mkdir(join(cwd,"dist"));
+    await writeFile(join(cwd,"dist","index.html"),"only a page");
+    expect((await instantCommand(ctx,"dist",{app:"studio",updateOnly:existing.slug,ifRevision:existing.revision})).json.error)
+      .toMatchObject({category:"usage",preflight:{lane:"static",reason:"different-kind",uploaded:false}});
+    expect(events).toEqual(["owner"]);
+    await unchanged(cwd,home);
+  });
+  it("preserves ordinary name-based redeploys when that account has a live server and new places are full",async()=>{
+    const {ctx,events}=await fixture(capacity,[existing]);
+    expect((await instantCommand(ctx,".",{app:"studio"})).exitCode).toBe(0);
+    expect(events).toEqual(["public","owner","ordinary"]);
+  });
+  it.each([[],[existing,existing],[{...existing,status:"expired"}],[{...existing,expiresAt:"2000-01-01T00:00:00Z"}],
+    [{...existing,app:"elsewhere"}],[{...existing,kind:"static"}],[{...existing,id:"unrelated"}],
+    [{...existing,url:"https://other.invalid"}],"throw",null])("avoids a new named upload at capacity with no eligible replacement %#",async rows=>{
+    const {ctx,events,cwd,home}=await fixture(capacity,rows);
+    const out=await instantCommand(ctx,".",{app:"studio"});
+    expect(events).toEqual(["public","owner"]);
+    expect(out.json.error).toMatchObject({preflight:{lane:"dynamic",uploaded:false}});
+    expect(JSON.stringify(out)).not.toContain("never-echo");
+    await unchanged(cwd,home);
+  });
+  it.each(["null","[]","false","42","\"no\""])("refuses invalid package metadata before a service read %#",async raw=>{
+    const {ctx,cwd,events}=await fixture();
+    await writeFile(join(cwd,"package.json"),raw);
+    expect((await instantCommand(ctx)).exitCode).toBe(2);
+    expect(events).toEqual([]);
+  });
+  it.each(["links","new-file","edit","removed"] as const)("rechecks the selected tree after a service read (%s)", async mode=>{
+    const {ctx,cwd,home}=await fixture();
+    let transfers=0;
+    ctx.createAdapter=()=>({
+      ...mockRunAdapter(),availability:async()=>{
+        if (mode==="links") await symlink("index.html",join(cwd,"linked"));
+        if (mode==="new-file") await writeFile(join(cwd,"extra.txt"),"extra");
+        if (mode==="edit") await writeFile(join(cwd,"package.json"),"{}");
+        if (mode==="removed") await unlink(join(cwd,"index.html"));
+        return {...capacity,dynamic:"open"};
+      },
+      instantDeploy:async()=>{ transfers++; throw Error("unexpected"); }
+    });
+    const result=await instantCommand(ctx,".");
+    expect(result.exitCode).toBe(2);
+    expect(result.json.error).toMatchObject({preflight:{lane:"dynamic",reason:"files-changed",uploaded:false}});
+    expect(transfers).toBe(0);
+    await unchanged(cwd,home);
+  });
+  it("does the local file checks before the public read",async()=>{
+    const {ctx,cwd,events}=await fixture();
+    await symlink("index.html",join(cwd,"unsafe"));
+    expect((await instantCommand(ctx)).exitCode).toBe(2);
+    expect(events).toEqual([]);
   });
 });

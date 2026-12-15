@@ -66,7 +66,12 @@ function verifyDiscovery() {
   for (const [dir, path] of [["claude-code-plugin", ".claude-plugin"], ["kimi-plugin", ".kimi-plugin"]]) {
     const plugin = metadata("integrations/" + dir + "/" + path + "/plugin.json");
     const launch = (dir === "kimi-plugin" ? plugin : metadata("integrations/" + dir + "/.mcp.json")).mcpServers.openpouch;
-    const archive = "https://github.com/openpouch/openpouch/releases/download/v" + server.version + "/openpouch-mcp-" + server.version + ".tgz";
+    // These live installation links move only after both release archives have
+    // been verified from a clean download. Source can precede distribution.
+    const published = "0.5.0";
+    if (!read("docs/HARNESSES.md").includes("## Use the " + published + " release") ||
+        !read("README.md").includes("releases/tag/v" + published + ")")) throw new Error("Installer version drift");
+    const archive = "https://github.com/openpouch/openpouch/releases/download/v" + published + "/openpouch-mcp-" + published + ".tgz";
     if (launch.command !== "npx" || launch.args?.join(" ") !== "--yes --package=" + archive + " openpouch-mcp" ||
         !/public preview/i.test(plugin.description)) throw new Error("Check plugin package and description for " + dir);
     texts.push(plugin.description, plugin.interface?.shortDescription ?? "");

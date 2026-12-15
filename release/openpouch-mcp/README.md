@@ -2,6 +2,8 @@
 
 The **openpouch MCP server** — the same governed deploy capabilities as the `openpouch` CLI, exposed as standard [Model Context Protocol](https://modelcontextprotocol.io) tools over stdio. Works with **any** MCP-capable harness (Claude Code, Codex, Cursor, Windsurf, …) — harness neutrality is a design rule.
 
+As of 0.5.1, `openpouch_deploy` checks new preview capacity before sending an archive. A stop with `error.preflight.uploaded: false` means no project files went to the service. A full server can still allow an update to an owned app. Keep the server with the app and use `openpouch_update` for an exact URL.
+
 > Most agents don't need this — the `openpouch` CLI (`npx openpouch deploy`) works in any shell. Use the MCP server when you want the typed tool surface in an MCP client.
 
 ## What it gives an agent

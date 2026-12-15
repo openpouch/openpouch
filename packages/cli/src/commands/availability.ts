@@ -1,11 +1,11 @@
-import type { RunAdapter } from "@openpouch/adapter-run";
+import { checkedAvailability, type RunAdapter } from "@openpouch/adapter-run";
 import { ANONYMOUS_KEY, EXIT, errorResult, makeAdapter, summarized, type CliContext, type CommandResult } from "../shared.js";
 
 /** A separate read so agents can decide before touching a project or uploading. */
 export async function availabilityCommand(ctx: CliContext): Promise<CommandResult> {
   try {
     const adapter = makeAdapter(ctx, "openpouch-run", ANONYMOUS_KEY) as RunAdapter;
-    const data = await adapter.availability();
+    const data = checkedAvailability(await adapter.availability());
     const lines = [
       `New previews — static: ${data.static}, static build: ${data.build}, Node.js: ${data.dynamic}.`,
       data.anonymous ? "No account required for a new preview." : "This host requires an account key.",

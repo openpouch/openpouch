@@ -25,6 +25,16 @@
           "type": "string",
           "description": "Present only when there is exactly ONE unambiguous, directly-runnable next command (no placeholders)."
         },
+        "preflight": {
+          "type": "object",
+          "description": "A deployment that stopped before archive submission. A status or ownership read may have occurred. Absence of this field makes no assertion about server state.",
+          "required": ["lane", "reason", "uploaded"],
+          "properties": {
+            "lane": { "enum": ["static", "build", "dynamic"] },
+            "reason": { "enum": ["busy", "disabled", "full", "unavailable", "unknown", "account-required", "different-kind", "check-owner", "files-changed"] },
+            "uploaded": { "const": false }
+          }
+        },
         "failureLogs": {
           "type": "array",
           "items": { "type": "string" },

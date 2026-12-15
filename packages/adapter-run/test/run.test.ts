@@ -6,6 +6,7 @@ function mockFetch(handler: (url: string, init?: RequestInit) => { status?: numb
   const impl = (async (url: string, init?: RequestInit) => {
     calls.push({ url, init });
     const { status = 200, body } = handler(url, init);
+    if (url.endsWith("/api/availability")) return Response.json(body, { status });
     return {
       ok: status >= 200 && status < 300,
       status,
@@ -339,5 +340,33 @@ describe("public availability", () => {
       await expect(createRunAdapter({ apiBase, fetchImpl: mock.impl }).availability()).rejects.toThrow("availability unknown");
     }
     expect(mock.calls).toHaveLength(0);
+  });
+});
+
+describe("before the archive, snapshot transport",()=>{
+  const ready={ok:true,version:1,scope:"new",anonymous:true,static:"open",build:"open",dynamic:"open",supportsExactUpdate:true};
+  it.each([
+    JSON.stringify({...ready,static:"full"}),JSON.stringify({...ready,build:"disabled"}),
+    JSON.stringify({...ready,build:"busy",dynamic:"busy"}),JSON.stringify({...ready,dynamic:"disabled"}),
+    '{"dynamic":"full",'+JSON.stringify(ready).slice(1),
+    '{"dyna\\u006dic":"full",'+JSON.stringify(ready).slice(1),
+    JSON.stringify({...ready,extra:"x".repeat(8192)})
+  ])("rejects contradictory, ambiguous and oversized replies %#",async raw=>{
+    const provider=createRunAdapter({apiBase:"https://test.invalid",fetchImpl:async()=>new Response(raw)});
+    await expect(provider.availability()).rejects.toThrow("availability unknown");
+  });
+  it("uses a bounded uncached read without ambient authority and never follows an ordinary upload redirect",async()=>{
+    const seen:RequestInit[]=[];
+    const provider=createRunAdapter({apiBase:"https://test.invalid",apiKey:"local-only",fetchImpl:async(_,init)=>{
+      seen.push(init!);
+      return Response.json(ready);
+    }});
+    expect(await provider.availability()).toEqual(ready);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({cache:"no-store",method:"GET",credentials:"omit",redirect:"error"});
+    expect(seen[0]!.headers).toBeUndefined();
+    expect(seen[0]!.body).toBeUndefined();
+    await provider.instantDeploy(new Uint8Array([0]));
+    expect(seen[1]).toMatchObject({method:"POST",redirect:"error"});
   });
 });

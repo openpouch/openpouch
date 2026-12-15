@@ -1,6 +1,6 @@
 # Architecture
 
-Architecture of version 0.5.0. Availability, account, checkout and runtime settings depend on the target service. Check the running service separately.
+Architecture of the 0.5.0 service and 0.5.1 clients. Availability, account, checkout and runtime settings depend on the target service. Check the running service separately.
 
 The CLI and MCP server run locally. Both call the same command handlers; MCP exposes 19 tools and deliberately no approve tool. The core package defines strict manifest/policy/evidence schemas, policy decisions, signing payloads and the provider interface. Three adapters connect to Render, Vercel and openpouch-run. The instant lane's server, run-d, is included in this repository; the optional governed lane controls the user's own provider service.
 
@@ -54,3 +54,7 @@ Managed team features, remote identity-backed approvals and multi-writer state a
 The targeting path is separate throughout. The CLI uses `--update-only`, MCP exposes `openpouch_update`, and the adapter uses a distinct POST route with redirects rejected. Both clients call the same account-list preflight and require an exact acceptance before writing project evidence. The server repeats ownership and name checks under the mutation lease. See [API](API.md#exact-link-updates). Owner listings carry code revisions. The client matches local or independently reviewed history, and the server repeats the comparison under the lease. A stale handoff cannot use the exact route to overwrite a newer revision.
 
 Upgraded client traffic updates idle/LRU state for the matching container generation. A checkout pause controls creation of new provider links independently of webhook verification. The hosting limits check is a local snapshot. No new service, external telemetry or data schema version is required.
+
+## Decision before submission
+
+Both the CLI and MCP call the instant command. In client 0.5.1 the command derives the lane from the reviewed local members, checks the host without sending account credentials and checks for file changes after the read. A full lane with an explicit app name may require an owner list read. Exact updates instead use the account, identity, kind and revision guard. The server independently decides admission under its existing lease. See [the full decision procedure](CLI.md#capacity-before-the-archive).

@@ -1,6 +1,6 @@
 {
   "name": "@openpouch/mcp",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "mcpName": "io.github.openpouch/openpouch",
   "description": "MCP server for public web previews. Check hosting capacity, deploy static sites and Node.js apps, verify health and revise an owned OpenPouch URL.",
   "license": "Apache-2.0",

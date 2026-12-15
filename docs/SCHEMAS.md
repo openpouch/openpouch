@@ -32,3 +32,7 @@ The current `deploy` schema adds server-confirmed `storage` and expands `dataDur
 ## Existing links
 
 `list.schema.json` includes the optional account-scoped `app` on each record. `deploy.schema.json` covers both deployment and exact update. An exact accepted update adds `updateOnly` containing the slug. The command checks its equality with `deployment.id` and compares the preflight URL, name and ownership at runtime. JSON schema validates shape and the label alphabet. It cannot verify remote state.
+
+## Local submission stop in client 0.5.1
+
+The optional `error.preflight` in [error.schema.json](schemas/error.schema.json) identifies the selected lane, a reason and `uploaded: false`. It applies to the [checks before the archive](CLI.md#capacity-before-the-archive). Its absence on an error leaves the delivery status unspecified. Do not retry a write on that basis.

@@ -67,6 +67,8 @@ function mockRunAdapter() {
   return {
     ...base,
     envIntrospection: "unavailable" as const,
+    availability: async () => ({ ok: true, version: 1, scope: "new", anonymous: true,
+      static: "open", build: "open", dynamic: "open", supportsExactUpdate: true }),
     instantDeploy: async (_t: Uint8Array, opts?: { projectHint?: string }) => ({
       id: `${opts?.projectHint ?? "joey"}-sch111`,
       slug: `${opts?.projectHint ?? "joey"}-sch111`,
@@ -271,4 +273,19 @@ describe("published JSON Schemas validate real command results (docs/schemas/, B
     expect(anonDelete.exitCode).toBeGreaterThan(0);
     validate("error", anonDelete.json);
   });
+});
+
+it("before the archive, the shared error schema constrains lane, reason and the no-upload flag", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "op-schema-preflight-"));
+  await writeFile(join(cwd, "index.html"), "fixture");
+  const stop = await instantCommand({ cwd, env: { OPENPOUCH_HOME: await emptyHome() }, createAdapter: () => ({
+    ...mockRunAdapter(), availability: async () => ({ ok: true, version: 1, scope: "new", anonymous: true,
+      static: "busy", build: "busy", dynamic: "busy", supportsExactUpdate: true }),
+  }) });
+  expect(stop.exitCode).toBe(5);
+  validate("error", stop.json);
+  const error = stop.json.error as { preflight: Record<string, unknown> };
+  for (const change of [{ lane:"unknown" }, { reason:"invalid" }, { uploaded:true }, { uploaded:undefined }]) {
+    expect(schema("error")({ ...stop.json, error:{ ...error, preflight:{ ...error.preflight, ...change } } })).toBe(false);
+  }
 });
