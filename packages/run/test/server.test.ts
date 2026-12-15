@@ -4,6 +4,7 @@ import { createServer, request as httpRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Ajv2020 } from "ajv/dist/2020.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BuildScriptSpec, ContainerEngine, CreateSpec } from "../src/engine.js";
 import { NullRouter } from "../src/router.js";
@@ -480,6 +481,28 @@ it("does not accept runtime env for a static publication or echo its value", asy
 });
 
 describe("GET /api/availability", () => {
+  it("returns an uncached snapshot matching the public OpenAPI GET", async () => {
+    const desc = JSON.parse(await readFile(new URL("../../../openapi.json", import.meta.url), "utf8"));
+    const path = Object.keys(desc.paths)[0];
+    expect(path).toBe("/api/availability");
+    const ok = desc.paths[path!].get.responses["200"];
+    const check = new Ajv2020().compile(ok.content["application/json"].schema);
+    const { base } = await start({ maxDeployments: 1 });
+    const read = async () => {
+      const res = await fetch(base + path, { redirect: "error", credentials: "omit" });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toMatch(/^application\/json\b/);
+      expect(res.headers.get("cache-control")).toBe(ok.headers["Cache-Control"].schema.const);
+      const data = await res.json();
+      expect(check(data)).toBe(true);
+      expect(Object.keys(data).sort()).toEqual([...ok.content["application/json"].schema.required].sort());
+      return data;
+    };
+    expect(await read()).toMatchObject({ static: "open" });
+    expect(await deploy(base, await makeTarball())).toBe(201);
+    expect(await read()).toMatchObject({ static: "full" });
+  });
+
   it("reports new previews only, costs no upload allowance and discloses no deployment details", async () => {
     const { base, store } = await start({ maxDeployments: 1, ratePerHour: 1, ratePerDay: 1 });
     const read = () => fetch(base + "/api/availability");

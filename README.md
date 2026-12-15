@@ -16,7 +16,9 @@
 
 **Version 0.5.1** · [Download the CLI and MCP server](https://github.com/openpouch/openpouch/releases/tag/v0.5.1) · [Verify and install](docs/HARNESSES.md#use-the-051-release)
 
-Check availability before sending a project. This command downloads the pinned CLI and asks about current capacity without uploading files.
+**Is there room right now?** [Read the live JSON](https://openpouch.sh/api/availability) without installing anything. For a new guest link, look for `anonymous: true` and `open` in the right field. Choose `static` for ready files, `build` for a build that produces static files or `dynamic` for an app that runs a Node.js server. A full Node.js lane is a reason to wait, even if the frontend works alone. [OpenAPI](openapi.json) · [Decision rules](docs/API.md#public-preview-capacity)
+
+To check from a terminal, this command downloads the pinned CLI and asks about capacity without uploading files.
 
 ```sh
 npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.5.1/openpouch-0.5.1.tgz openpouch availability --json

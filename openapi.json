@@ -1,0 +1,188 @@
+{
+  "openapi": "3.1.0",
+  "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
+  "info": {
+    "title": "OpenPouch public preview availability",
+    "version": "1.0.0",
+    "description": "Check room for a new public preview before sending a project. No account, input or upload is needed to read this snapshot. Only an open lane suggests possible capacity. A guest also needs anonymous=true. A read grants no permission, checks no account and reserves no space. For an existing URL, review ownership instead of creating a replacement."
+  },
+  "servers": [
+    {
+      "url": "https://openpouch.sh"
+    }
+  ],
+  "externalDocs": {
+    "description": "Choose a lane and understand the limits",
+    "url": "https://openpouch.dev/check-preview#api"
+  },
+  "security": [],
+  "paths": {
+    "/api/availability": {
+      "get": {
+        "operationId": "getOpenPouchPreviewAvailability",
+        "summary": "Check capacity for a new static, build-only or Node.js preview",
+        "description": "Make a fresh GET without credentials, redirects, project data or parameters. If a valid response is unavailable, capacity is unknown. A full lane for new previews leaves the outcome of an update to an owned URL undecided.",
+        "responses": {
+          "200": {
+            "description": "A point-in-time answer. Only open suggests room. For full, busy, disabled or unavailable stop before uploading. Keep any existing URL.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Request fresh data when needed.",
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "A successful read can report full capacity. Additional properties may appear. Ignore them and validate the eight fields below.",
+                  "required": [
+                    "ok",
+                    "version",
+                    "scope",
+                    "anonymous",
+                    "static",
+                    "build",
+                    "dynamic",
+                    "supportsExactUpdate"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "const": true,
+                      "description": "The read succeeded. Check the required lane separately."
+                    },
+                    "version": {
+                      "type": "integer",
+                      "const": 1,
+                      "description": "Availability protocol version, independent of client versions."
+                    },
+                    "scope": {
+                      "type": "string",
+                      "const": "new",
+                      "description": "Only the creation of a public preview is assessed."
+                    },
+                    "anonymous": {
+                      "type": "boolean",
+                      "description": "A guest may request a new preview if true and the selected lane is open. Other limits still apply."
+                    },
+                    "static": {
+                      "type": "string",
+                      "enum": [
+                        "open",
+                        "full",
+                        "busy",
+                        "disabled",
+                        "unavailable"
+                      ],
+                      "description": "Ready-to-serve files. Use this for a built frontend only when it needs no local backend."
+                    },
+                    "build": {
+                      "type": "string",
+                      "enum": [
+                        "open",
+                        "full",
+                        "busy",
+                        "disabled",
+                        "unavailable"
+                      ],
+                      "description": "A server-side build producing static output. This does not run an application server."
+                    },
+                    "dynamic": {
+                      "type": "string",
+                      "enum": [
+                        "open",
+                        "full",
+                        "busy",
+                        "disabled",
+                        "unavailable"
+                      ],
+                      "description": "A Node.js app, including its frontend and WebSocket server when needed. Preserve the backend if full."
+                    },
+                    "supportsExactUpdate": {
+                      "type": "boolean",
+                      "description": "Protocol capability only. For an existing link verify the exact URL, support on the owner's record, app name and revision separately."
+                    }
+                  },
+                  "oneOf": [
+                    {
+                      "properties": {
+                        "static": {
+                          "const": "open"
+                        },
+                        "build": {
+                          "const": "open"
+                        },
+                        "dynamic": {
+                          "enum": [
+                            "open",
+                            "full"
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "properties": {
+                        "static": {
+                          "const": "full"
+                        },
+                        "build": {
+                          "const": "full"
+                        },
+                        "dynamic": {
+                          "const": "full"
+                        }
+                      }
+                    },
+                    {
+                      "properties": {
+                        "static": {
+                          "const": "busy"
+                        },
+                        "build": {
+                          "const": "busy"
+                        },
+                        "dynamic": {
+                          "const": "busy"
+                        }
+                      }
+                    },
+                    {
+                      "properties": {
+                        "build": {
+                          "const": "disabled"
+                        },
+                        "dynamic": {
+                          "const": "disabled"
+                        }
+                      }
+                    },
+                    {
+                      "properties": {
+                        "static": {
+                          "const": "unavailable"
+                        },
+                        "build": {
+                          "const": "unavailable"
+                        },
+                        "dynamic": {
+                          "const": "unavailable"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Capacity unknown. Stop before uploading. Keep any existing URL."
+          }
+        }
+      }
+    }
+  }
+}

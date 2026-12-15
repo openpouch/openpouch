@@ -1,8 +1,8 @@
 # JSON Schemas — the machine-readable contract
 
-**As of:** 2026-07-05 (0.2.15) · **Location:** [`docs/schemas/`](schemas/) · **Live URLs:** `https://openpouch.dev/docs/schemas/<name>.schema.json`
+**Reviewed** 2026-12-15 (0.5.1) · **Location:** [`docs/schemas/`](schemas/) · **Live URLs:** `https://openpouch.dev/docs/schemas/<name>.schema.json`
 
-Agents read contracts literally (field lesson from the 2026-07-05 agent-test-suite runs) — so the output shapes are published as formal JSON Schemas (draft 2020-12) instead of prose only. Every core result and the universal error shape:
+Use these JSON Schema 2020-12 contracts for the results below. The availability contract is embedded in OpenAPI. Check the command documentation for other operations.
 
 | Schema | Produced by | Notes |
 |---|---|---|
@@ -15,6 +15,12 @@ Agents read contracts literally (field lesson from the 2026-07-05 agent-test-sui
 | [`list.schema.json`](schemas/list.schema.json) | `openpouch list --json` · MCP `openpouch_list` | account's own deployments, secret-free |
 | [`delete.schema.json`](schemas/delete.schema.json) | `openpouch delete <slug> --json` · MCP `openpouch_delete` | anonymous callers get the error shape (auth) by design |
 | [`error.schema.json`](schemas/error.schema.json) | every command on failure | 10-category enum, `fix` always present, optional `suggestedCommand`/`failureLogs` |
+
+## Availability response
+
+The [OpenAPI document](../openapi.json) embeds the response schema at `paths["/api/availability"].get.responses["200"].content["application/json"].schema`. Use that single definition for the eight required fields on the wire and the projected results of CLI and MCP. A successful CLI result also includes `summary`. An error follows [the error schema](schemas/error.schema.json). Check [the decision rules](API.md#public-preview-capacity) before acting. A valid result can report no available space.
+
+`build` follows `static` or is `disabled`. When `build` is `disabled`, `dynamic` must also be `disabled`. Otherwise `dynamic` tracks `build`, except that it can be `full` while `build` is `open`. Version 1 accepts five known strings per field before these cross-field checks. A schema validator works on parsed data. Reject oversized responses, duplicate keys and invalid UTF-8 while reading. Unknown additive fields must never influence the decision.
 
 ## The contract rules
 

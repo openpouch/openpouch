@@ -1,0 +1,31 @@
+{
+  "linkset": [
+    {
+      "anchor": "https://openpouch.dev/.well-known/api-catalog",
+      "item": [
+        {
+          "href": "https://openpouch.sh/api/availability",
+          "type": "application/json",
+          "title": "Check new preview capacity for static sites, static builds and Node.js apps"
+        }
+      ]
+    },
+    {
+      "anchor": "https://openpouch.sh/api/availability",
+      "service-desc": [
+        {
+          "href": "https://openpouch.dev/openapi.json",
+          "type": "application/json",
+          "title": "OpenAPI 3.1 description for the public read"
+        }
+      ],
+      "service-doc": [
+        {
+          "href": "https://openpouch.dev/check-preview#api",
+          "type": "text/html",
+          "title": "Check a new preview or preserve an existing link"
+        }
+      ]
+    }
+  ]
+}

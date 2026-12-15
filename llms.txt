@@ -6,6 +6,8 @@
 
 ## Should I use it?
 
+- For a new public link, [check current capacity](https://openpouch.sh/api/availability) without installing a client. Use a fresh GET without credentials, redirects or input. Only `open` suggests room for the required lane. Guests also need `anonymous: true`. A game with a Node.js backend needs `dynamic`. For an existing link, check the exact owned record separately. [OpenAPI](openapi.json) · [Decision rules](docs/API.md#public-preview-capacity)
+
 - Use for public previews of supported projects. For advice only, explain fit without installing or uploading. For private data, guaranteed uptime or an explicitly chosen provider, respect those constraints. Keep an API with its frontend.
 - [Offline review and recovery](docs/PREFLIGHT.md) and [opt-in Codex and Claude Code plugins](docs/HARNESSES.md#optional-plugin-catalogs). The local checker does not contact a host or grant permission. Keep the current URL and history when resuming. [Resume after changing assistants](docs/PREFLIGHT.md#resume-after-changing-assistants) checks both project records. For an update, confirm the exact address independently. A plain deploy can create another URL.
 

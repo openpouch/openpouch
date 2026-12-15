@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import type { ProviderAdapter } from "@openpouch/core";
 import { describe, expect, it, vi } from "vitest";
+import { checkedAvailability } from "@openpouch/adapter-run";
+import { availabilityCommand } from "../src/commands/availability.js";
 import { deleteCommand } from "../src/commands/delete.js";
 import { upgradeCommand } from "../src/commands/upgrade.js";
 import { inspectCommand } from "../src/commands/inspect.js";
@@ -125,6 +127,92 @@ async function tmpProject(name: string) {
 }
 
 const emptyHome = () => mkdtemp(join(tmpdir(), "opschema-home-"));
+
+describe("public preview availability description", () => {
+  const api = JSON.parse(readFileSync(new URL("../../../openapi.json", import.meta.url), "utf8"));
+  const catalog = JSON.parse(readFileSync(new URL("../../../docs/api-catalog.json", import.meta.url), "utf8"));
+  const operation = api.paths["/api/availability"].get;
+  const response = operation.responses["200"];
+  const shape = response.content["application/json"].schema;
+  const isSnapshot = ajv.compile(shape);
+  const fields = ["ok", "version", "scope", "anonymous", "static", "build", "dynamic", "supportsExactUpdate"];
+
+  it("only describes an unauthenticated first-party read with no inputs", () => {
+    expect(api.openapi).toBe("3.1.0");
+    expect(api.jsonSchemaDialect).toBe("https://json-schema.org/draft/2020-12/schema");
+    expect(api.servers).toEqual([{ url: "https://openpouch.sh" }]);
+    expect(api.security).toEqual([]);
+    expect(Object.keys(api).sort()).toEqual(["externalDocs", "info", "jsonSchemaDialect", "openapi", "paths", "security", "servers"]);
+    expect(Object.keys(api.paths)).toEqual(["/api/availability"]);
+    expect(Object.keys(api.paths["/api/availability"])).toEqual(["get"]);
+    expect(Object.keys(operation).sort()).toEqual(["description", "operationId", "responses", "summary"]);
+    expect(operation.operationId).toBe("getOpenPouchPreviewAvailability");
+    expect(Object.keys(operation.responses)).toEqual(["200", "default"]);
+    expect(Object.keys(response.content)).toEqual(["application/json"]);
+    expect(response.headers["Cache-Control"].schema.const).toBe("no-store");
+    expect(Object.keys(shape.properties)).toEqual(fields);
+    expect(shape.required).toEqual(fields);
+    expect(JSON.stringify(api)).not.toContain('"$ref"');
+  });
+
+  it("links a single live endpoint to machine and human descriptions with the same scope", () => {
+    const dev = "https://openpouch.dev";
+    const endpoint = api.servers[0].url + Object.keys(api.paths)[0];
+    const [index, entry] = catalog.linkset;
+    expect(Object.keys(catalog)).toEqual(["linkset"]);
+    expect(catalog.linkset).toHaveLength(2);
+    expect(index.anchor).toBe(dev + "/.well-known/api-catalog");
+    expect(index.item).toEqual([{ href: endpoint, title: expect.any(String), type: "application/json" }]);
+    expect(entry.anchor).toBe(endpoint);
+    expect(api.externalDocs.url).toBe(dev + "/check-preview#api");
+    expect(entry["service-doc"]).toEqual([{ href: api.externalDocs.url, type: "text/html", title: expect.any(String) }]);
+    expect(entry["service-desc"]).toEqual([{ href: dev + "/openapi.json", type: "application/json", title: expect.any(String) }]);
+    expect(Object.keys(index).sort()).toEqual(["anchor", "item"]);
+    expect(Object.keys(entry).sort()).toEqual(["anchor", "service-desc", "service-doc"]);
+  });
+
+  it("checks all lane combinations and both flags against the real adapter's validator", () => {
+    const states = ["open", "full", "disabled", "busy", "unavailable", "unknown"];
+    let valid = 0;
+    for (const files of states) for (const build of states) for (const dynamic of states) {
+      for (const anonymous of [false, true]) for (const supportsExactUpdate of [false, true]) {
+        const sample = { ok: true, version: 1, scope: "new", anonymous, static: files, build, dynamic, supportsExactUpdate };
+        let actual: boolean;
+        try { checkedAvailability(sample); actual = true; } catch { actual = false; }
+        expect(isSnapshot(sample)).toBe(actual);
+        if (actual) valid++;
+      }
+    }
+    expect(valid).toBe(40);
+  });
+
+  it("accepts additive CLI output and refuses missing fields or confused versions", async () => {
+    const ctx: CliContext = { cwd: ".", env: {}, createAdapter: () => mockRunAdapter() };
+    const result = await availabilityCommand(ctx);
+    expect(result.exitCode).toBe(0);
+    expect(result.json.summary).toEqual(expect.any(String));
+    expect(isSnapshot(result.json)).toBe(true);
+    const raw = checkedAvailability(result.json);
+    expect(isSnapshot(raw)).toBe(true);
+    for (const k of fields) {
+      const copy: Record<string, unknown> = { ...raw };
+      delete copy[k];
+      expect(isSnapshot(copy)).toBe(false);
+      expect(isSnapshot({ ...raw, [k]: null })).toBe(false);
+    }
+    for (const patch of [{ ok: false }, { version: 2 }, { scope: "existing" }, { anonymous: "true" },
+      { supportsExactUpdate: 1 }, { build: "busy" }, { dynamic: "disabled" }]) {
+      expect(isSnapshot({ ...raw, ...patch })).toBe(false);
+    }
+    expect(isSnapshot({ ...raw, future: true })).toBe(true);
+    const failed = await availabilityCommand({
+      ...ctx, createAdapter: () => ({ ...mockRunAdapter(), availability: async () => ({ version: 2 }) }),
+    });
+    expect(failed.exitCode).toBe(5);
+    expect(isSnapshot(failed.json)).toBe(false);
+    validate("error", failed.json);
+  });
+});
 
 describe("published JSON Schemas validate real command results (docs/schemas/, B1)", () => {
   it("deploy result (healthy static, default claim tiering) matches deploy.schema.json", async () => {

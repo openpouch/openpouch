@@ -1,6 +1,6 @@
 # API reference — `@openpouch/core`
 
-**Derived from:** `packages/core/src/index.ts` exports · **As of:** 2026-07-02 · Package is `private: true` (bundled into `openpouch`, not published standalone), ESM. Source entry `src/index.ts`; the package `exports["."]` resolves to the compiled `./dist/index.js` (types `./dist/index.d.ts`) — so a consumer imports the built output, not `src`.
+**Derived from:** `packages/core/src/index.ts` exports · **Core reference dated** 2026-07-02 · Package is `private: true` (bundled into `openpouch`, not published standalone), ESM. Source entry `src/index.ts`; the package `exports["."]` resolves to the compiled `./dist/index.js` (types `./dist/index.d.ts`) — so a consumer imports the built output, not `src`.
 
 ## Manifest (`manifest.ts`)
 
@@ -138,6 +138,23 @@ An app-host 502 or interrupted stream is different from a deployment response. T
 ### Checkout availability
 
 A configured provider can keep processing authenticated webhooks while new link creation is paused. New checkout can also return 503 when operation is unsafe or the requested plan plus existing commitments exceeds known hosting limits. No URL is returned on refusal. A link is neither a charge nor a reservation. The paying human completes checkout separately.
+
+## Public preview capacity
+
+**Built and tested with the 0.5.1 clients.** A first look at a new public preview requires no installation, login, project folder or upload. A browser navigation may include normal browser cookies. Use a clean unauthenticated request for automation.
+
+```sh
+curl -q --fail --silent --show-error --max-time 6 https://openpouch.sh/api/availability
+```
+
+`GET /api/availability` returns a JSON snapshot. The [OpenAPI 3.1 file](../openapi.json) describes just this read. The [catalog](api-catalog.json) points to the exact endpoint, its description and the human guide. Use a trusted client and verify the HTTPS host, method and path. Send no cookies, credentials, query, project path, referrer or request body. Do not follow redirects, forward a session or infer other API operations. For cross-origin browser reads see [the first-party rule](INSTANT-LANE.md). The published schema describes a network read. Reading the schema or catalog makes no call to the API.
+
+1. Require HTTP 200, JSON, `ok: true`, `version: 1`, `scope: "new"`, the two booleans and all three consistent lanes. A successful read carries `Cache-Control: no-store`. Fetch a fresh answer when needed. A timeout, malformed reply, unexpected version, redirect, repeated key, missing field or invalid combination means capacity is unknown. A client following the CLI uses a six-second timeout and a maximum of 4,096 UTF-8 bytes. The local browser checker uses a tighter limit. Do not retry with a project upload.
+2. Select the field that matches the actual project. Use `static` for files ready to serve, `build` for a hosted build that outputs static files or `dynamic` for a Node.js server, including APIs and WebSockets. A built frontend connected to a local backend still needs that backend. Avoid a broken static fallback.
+3. Only `open` suggests room. A guest also needs `anonymous: true`. For `full` or `busy` wait before trying a new preview. For `disabled` or `unavailable` stop and explain the limitation. Account limits, project inspection and explicit permission still apply. The snapshot cannot reserve space. No live sample is embedded in the description.
+4. An existing address is a separate task, even at full capacity. `supportsExactUpdate` describes protocol capability. Confirm the [exact owned row](CLI.md), its support flag, the agreed name and reviewed revision before an authorized replacement. Stop if anything is unclear. Never create a substitute link as a retry.
+
+The [response contract](SCHEMAS.md#availability-response) also checks successful `openpouch availability --json` and `openpouch_availability` output. This read-only integration does not expose a deployment operation.
 
 ## Project files and public availability
 
