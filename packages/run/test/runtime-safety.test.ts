@@ -1,7 +1,7 @@
 import { mkdtemp, mkdir, readFile, stat, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Orchestrator } from "../src/orchestrator.js";
 import { PortPool } from "../src/ports.js";
 import { RuntimeEnv } from "../src/runtime-env.js";
@@ -126,6 +126,192 @@ describe("runtime boundaries", () => {
     await orch.deployDynamic(rec, plan, store.siteDir(rec.slug));
     engine.stop = async () => { throw new Error("fixture stop failure"); };
     await expect(orch.stopContainer(rec, 2)).rejects.toThrow("fixture stop failure");
+    expect(rec.runtimeStatus).toBe("running");
+  });
+});
+
+
+describe("connection failure hints", () => {
+  const err = (code = "ECONNREFUSED") => Object.assign(new Error("synthetic"), { code });
+  async function app() {
+    const { store, engine, orch } = await setup();
+    const rec = await store.create({ bytes: 1, fileCount: 1, now: Date.now(), kind: "dynamic" });
+    await orch.deployDynamic(rec, plan, store.siteDir(rec.slug));
+    const signal = orch.trackRefusal(rec, rec.hostPort!);
+    const state = vi.spyOn(engine, "state");
+    const start = vi.spyOn(engine, "start");
+    return { store, engine, orch, rec, signal, state, start };
+  }
+
+  it("does not consult the engine for ordinary traffic or timeout hints", async () => {
+    const { orch, rec, signal, state, start } = await app();
+    signal(); signal(err("ETIMEDOUT")); signal(new Error("ECONNREFUSED"));
+    orch.trackRefusal(rec, rec.hostPort! + 1)(err());
+    expect(await orch.ensureRunning(rec, Date.now())).toBe(rec.hostPort);
+    expect(state).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("keeps a still-running server in place on reset, even under a burst of hints", async () => {
+    const { orch, rec, signal, state, start } = await app();
+    signal(err("ECONNRESET"));
+    await Promise.all(Array.from({ length: 10 }, async () => {
+      signal(err());
+      expect(await orch.ensureRunning(rec, Date.now())).toBe(rec.hostPort);
+    }));
+    signal(err());
+    await orch.ensureRunning(rec, Date.now());
+    expect(state).toHaveBeenCalledTimes(1);
+    expect(start).not.toHaveBeenCalled();
+    expect(rec.runtimeStatus).toBe("running");
+  });
+
+  it.each(["missing", "unknown"])("does not recreate, stop or restart a %s runtime on traffic", async (why) => {
+    const { engine, orch, rec, signal, state, start } = await app();
+    const calls = [...engine.calls];
+    if (why === "missing") state.mockResolvedValue("missing");
+    else state.mockRejectedValue(new Error("private diagnostic detail"));
+    signal(err());
+    await expect(orch.ensureRunning(rec, Date.now())).rejects.toThrow("unavailable");
+    await expect(orch.ensureRunning(rec, Date.now())).rejects.toThrow("unavailable");
+    expect(state).toHaveBeenCalledTimes(1);
+    expect(engine.calls).toEqual(calls);
+    expect(start).not.toHaveBeenCalled();
+    expect(rec.runtimeStatus).toBe("running");
+    expect(JSON.stringify(rec.events)).not.toContain("private diagnostic");
+  });
+
+  it("discards delayed errors after the same ID and port are reused", async () => {
+    const { orch, rec, signal, state, start } = await app();
+    await orch.stopContainer(rec, Date.now());
+    await orch.ensureRunning(rec, Date.now());
+    signal(err());
+    expect(await orch.ensureRunning(rec, Date.now())).toBe(rec.hostPort);
+    expect(state).not.toHaveBeenCalled();
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not let a stale revision or a maintenance request mark the live replacement", async () => {
+    const { store, orch, rec, signal, state } = await app();
+    await store.update(rec.slug, { revision: "f".repeat(32) });
+    signal(err());
+    const next = orch.trackRefusal(rec, rec.hostPort!);
+    orch.setMaintenance([rec.slug], true);
+    next(err());
+    orch.setMaintenance([rec.slug], false);
+    await orch.ensureRunning(rec, Date.now());
+    expect(state).not.toHaveBeenCalled();
+  });
+
+  it.each(["maintenance", "revision"])("rechecks %s after the state read", async (reason) => {
+    const { store, orch, rec, signal, state, start } = await app();
+    state.mockImplementation(async () => {
+      if (reason === "maintenance") orch.setMaintenance([rec.slug], true);
+      else await store.update(rec.slug, { revision: "d".repeat(32) });
+      return "stopped";
+    });
+    signal(err());
+    await expect(orch.ensureRunning(rec, Date.now())).rejects.toThrow(/changed|maintenance/);
+    expect(start).not.toHaveBeenCalled();
+    expect(rec.runtimeStatus).toBe("running");
+  });
+
+  it("checks again after the cooldown and never blocks a subsequent idle wake", async () => {
+    const { engine, orch, rec, signal, state, start } = await app();
+    signal(err());
+    state.mockRejectedValueOnce(new Error("synthetic read failure"));
+    await expect(orch.ensureRunning(rec, Date.now())).rejects.toThrow("unavailable");
+    engine.states.set(rec.containerId!, "stopped");
+    const now = Date.now();
+    await expect(orch.ensureRunning(rec, now + 29_000)).rejects.toThrow("unavailable");
+    expect(await orch.ensureRunning(rec, now + 30_001)).toBe(rec.hostPort);
+    expect(state).toHaveBeenCalledTimes(2);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(await orch.idleSweep(now + 31_000)).toEqual([rec.slug]);
+    expect(await orch.ensureRunning(rec, now + 31_001)).toBe(rec.hostPort);
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+
+  it("fails closed with a bounded wait even if a wrapper never returns", async () => {
+    const { orch, rec, signal, state, start } = await app();
+    state.mockImplementation(() => new Promise<never>(() => {}));
+    vi.useFakeTimers();
+    try {
+      signal(err());
+      const rejected = expect(orch.ensureRunning(rec, Date.now())).rejects.toThrow("unavailable");
+      await vi.advanceTimersByTimeAsync(3501);
+      await rejected;
+      await expect(orch.ensureRunning(rec, Date.now())).rejects.toThrow("unavailable");
+      expect(state).toHaveBeenCalledTimes(1);
+      expect(start).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("does not proxy a captured record after replacement even at the same port", async () => {
+    const { store, orch, rec, state, start } = await app();
+    await store.restoreRecord(structuredClone(rec));
+    await expect(orch.ensureRunning(rec, Date.now())).rejects.toThrow("changed");
+    expect(state).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("cancels a wake if maintenance starts before the health probe", async () => {
+    const { engine, orch, rec, signal } = await app();
+    engine.states.set(rec.containerId!, "stopped");
+    signal(err());
+    const start = engine.start.bind(engine);
+    engine.start = async (id) => {
+      await start(id);
+      orch.setMaintenance([rec.slug], true);
+    };
+    await expect(orch.ensureRunning(rec, Date.now())).rejects.toThrow("maintenance");
+    expect(await engine.state(rec.containerId!)).toBe("stopped");
+    expect(rec.runtimeStatus).toBe("stopped");
+    orch.setMaintenance([rec.slug], false);
+    engine.start = start;
+    await expect(orch.ensureRunning(rec, Date.now())).resolves.toBe(rec.hostPort);
+  });
+
+  it("retains an uncertain writer until a confirmed stop and protects its reserved slot", async () => {
+    let ready = true;
+    const { store, engine, orch } = await setup(1, async () => ready);
+    const rec = await store.create({ bytes: 1, fileCount: 1, now: 1, kind: "dynamic", alwaysOn: true });
+    await orch.deployDynamic(rec, plan, store.siteDir(rec.slug));
+    ready = false;
+    engine.states.set(rec.containerId!, "stopped");
+    orch.trackRefusal(rec, rec.hostPort!)(err());
+    const stop = vi.spyOn(engine, "stop").mockRejectedValue(new Error("synthetic stop failure"));
+    await expect(orch.ensureRunning(rec, Date.now())).rejects.toThrow("operator recovery");
+    await expect(orch.ensureRunning(rec, Date.now() + 60_000)).rejects.toThrow("operator recovery");
+    await expect(orch.ensureRunning(rec, Date.now(), "resume")).rejects.toThrow("operator recovery");
+    await expect(orch.stopContainer(rec, Date.now())).rejects.toThrow("synthetic stop failure");
+    const other = await store.create({ bytes: 1, fileCount: 1, now: 1, kind: "dynamic" });
+    await expect(orch.deployDynamic(other, plan, store.siteDir(other.slug))).rejects.toThrow("capacity reserved");
+    stop.mockRestore();
+    await orch.stopContainer(rec, Date.now());
+    expect(engine.states.get(rec.containerId!)).toBe("stopped");
+    ready = true;
+    expect(await orch.ensureRunning(rec, Date.now(), "resume")).toBe(rec.hostPort);
+  });
+
+  it("bounds restart attempts after an unready container and still permits operator recovery", async () => {
+    let ready = true;
+    const { store, engine, orch } = await setup(1, async () => ready);
+    const rec = await store.create({ bytes: 1, fileCount: 1, now: 1, kind: "dynamic" });
+    await orch.deployDynamic(rec, plan, store.siteDir(rec.slug));
+    const start = vi.spyOn(engine, "start");
+    engine.states.set(rec.containerId!, "stopped");
+    orch.trackRefusal(rec, rec.hostPort!)(err());
+    ready = false;
+    const results = await Promise.allSettled(Array.from({ length: 8 }, () => orch.ensureRunning(rec, Date.now())));
+    expect(results.every(v => v.status === "rejected")).toBe(true);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(rec.runtimeStatus).toBe("stopped");
+    expect(await engine.state(rec.containerId!)).toBe("stopped");
+    ready = true;
+    await expect(orch.ensureRunning(rec, Date.now())).rejects.toThrow(/cooling/);
+    await orch.ensureRunning(rec, Date.now(), "resume");
+    expect(start).toHaveBeenCalledTimes(2);
     expect(rec.runtimeStatus).toBe("running");
   });
 });

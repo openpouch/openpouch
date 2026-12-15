@@ -193,6 +193,16 @@ describe("op-docker wrapper (B1 privilege boundary)", () => {
     expect(existsSync(capture)).toBe(false);
   });
 
+  it.each(["paused", "restarting", "removing", "dead", "unrecognized", ""])("refuses to infer a restartable container from %s", async (status) => {
+    await writeFile(fakeDocker, "#!/bin/bash\necho '" + status + "'\n");
+    await expect(run(["state", "demo"])).rejects.toThrow("container state unavailable");
+  });
+
+  it.each(["created", "exited"])("accepts %s as stopped", async (status) => {
+    await writeFile(fakeDocker, "#!/bin/bash\necho '" + status + "'\n");
+    expect((await run(["state", "demo"])).stdout.trim()).toBe("stopped");
+  });
+
   it("state maps docker status to running/stopped/missing", async () => {
     const { stdout } = await run(["state", "demo"]);
     expect(stdout.trim()).toBe("running"); // fake inspect prints "running"

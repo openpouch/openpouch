@@ -183,7 +183,11 @@ case "$verb" in
   state)   # state <slug> → running | stopped | missing
     [ "$#" -eq 1 ] || die "usage: state <slug>"; valid_slug "$1"
     if status="$("$DOCKER_BIN" inspect -f '{{.State.Status}}' "op-app-$1" 2>&1)"; then
-      [ "$status" = "running" ] && echo running || echo stopped
+      case "$status" in
+        running) echo running ;;
+        exited|created) echo stopped ;;
+        *) die "container state unavailable" ;;
+      esac
     else
       case "$status" in
         *"No such object"*|*"No such container"*|*"no such object"*|*"no such container"*) echo missing ;;

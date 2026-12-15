@@ -97,7 +97,16 @@ claude plugin marketplace remove openpouch-tools
 
 ## Install the skill in one project
 
-Use a reviewed checkout **containing** `skills/openpouch-deploy/SKILL.md`. Review the target commit first. The v0.5.0 tag predates the local helper and the two catalogs. Choose a target project, obtain permission for the local edit, check for existing guidance and avoid overwriting it. From that project, install only the named skill for the chosen client. For example, with an approved version of the skills CLI:
+**Install from GitHub.** Review [the current source](https://github.com/openpouch/openpouch/tree/main/skills/openpouch-deploy) and the installer before continuing. In an approved target project, list the available skills first. The second command copies only the deployment skill for Codex. Both commands contact external distribution services and opt out of installer telemetry. They do not publish your app.
+
+```sh
+DISABLE_TELEMETRY=1 npx skills@1.10.1 add openpouch/openpouch --list
+DISABLE_TELEMETRY=1 npx skills@1.10.1 add openpouch/openpouch --skill openpouch-deploy --agent codex --copy
+```
+
+GitHub's default branch can change between review and installation. Check the installed files and lockfile before enabling the skill. For a fixed revision, use the reviewed local checkout below instead. For a new preview, run `node .agents/skills/openpouch-deploy/scripts/check.mjs --new` from the project root after reviewing the copy. Follow the [offline guide](PREFLIGHT.md#check-from-the-project-root) to check an existing link or a build folder. If another client stores the skill elsewhere, use its selected folder.
+
+**Install from a local checkout.** Use a reviewed checkout **containing** `skills/openpouch-deploy/SKILL.md`. Review the target commit first. The v0.5.0 tag predates the local helper and the two catalogs. Choose a target project, obtain permission for the local edit, check for existing guidance and avoid overwriting it. From that project, install only the named skill for the chosen client. For example, with an approved version of the skills CLI:
 
 ```sh
 DISABLE_TELEMETRY=1 npx skills@1.10.1 add /path/to/reviewed/openpouch --list

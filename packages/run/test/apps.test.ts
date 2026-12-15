@@ -596,10 +596,12 @@ describe("named volume identity", () => {
 });
 
 
-async function paidFixture() {
+async function paidFixture(measurement: Pick<RunServerDeps, "counters" | "availableBytes"> = {}, single = false) {
   const mailer = new CapturingMailer(); const engine = makeFake(); const cfg = configFromEnv({});
-  const fixture = await start({ mailer, engine, router: new NullRouter() },
-    { dynamicEnabled: true, dynamic: { ...cfg.dynamic, portMin: 24800, portMax: 24899, healthTimeoutMs: 1 } });
+  const fixture = await start({ mailer, engine, ...measurement, router: new NullRouter() },
+    { dynamicEnabled: true, ...(single ? { maxDynamicDeployments: 1 } : {}),
+      dynamic: { ...cfg.dynamic, portMin: 24800, portMax: single ? 24800 : 24899,
+        ...(single ? { maxRunningDynamic: 1 } : {}), healthTimeoutMs: 1 } });
   const key = await signupKey(fixture.base, mailer);
   const account = fixture.run.accounts.resolveKey(key, Date.now())!.account;
   await fixture.run.accounts.setTier(account.id, "pro");
@@ -660,6 +662,33 @@ describe("transactional app and data operations", () => {
     expect(await readFile(join(f.volume, "marker.txt"), "utf8")).toBe("original-data");
     expect((await stat(f.volume)).ino).toBe(inode);
     expect((await httpGetHost(f.port, `${f.record.slug}.test.sh`)).body).toBe("original-data");
+  });
+
+  it("isolates a rejected volume and its backup after a failed validation stop", async () => {
+    const f = await paidFixture();
+    const before = f.record.revision;
+    f.engine.responseStatus = (_spec, _path, marker) => marker === "reject-data" ? 500 : 200;
+    const stop = f.engine.stop.bind(f.engine);
+    let stops = 0;
+    f.engine.stop = async (id) => {
+      if (++stops > 1) throw new Error("synthetic stop failure");
+      await stop(id);
+    };
+    const incoming = await mkdtemp(join(tmpdir(), "op-rejected-data-"));
+    await writeFile(join(incoming, "marker.txt"), "reject-data");
+    const headers = { authorization: `Bearer ${f.key}` };
+    const response = await fetch(f.base + "/api/apps/shop/data", { method: "PUT", headers,
+      body: await tarballBuffer(incoming) as unknown as BodyInit });
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ rolledBack: false, recoveryRequired: true });
+    expect(f.record.revision).toBe(before);
+    expect(await readFile(join(f.volume, "marker.txt"), "utf8")).toBe("reject-data");
+    const [tx] = await readdir(join(f.dir, "transactions"));
+    expect(await readFile(join(f.dir, "transactions", tx!, "previous-volume", "marker.txt"), "utf8")).toBe("original-data");
+    expect((await httpGetHost(f.port, f.record.slug + ".test.sh")).status).toBe(502);
+    expect((await fetch(f.base + "/api/apps/shop/data", { headers })).status).toBe(503);
+    expect(await (await fetch(f.base + "/api/availability")).json()).toMatchObject({ dynamic: "unavailable" });
+    await expect(createRunServer({ ...configFromEnv({}), dataDir: f.dir })).rejects.toThrow("Interrupted operation");
   });
 
   it("never writes data after Docker refuses the stop", async () => {
@@ -1245,5 +1274,193 @@ describe("code revision guard", () => {
     }, body: await staticTarball("should-not-exist") as unknown as BodyInit });
     expect(result.status).toBe(400);
     expect(run.store.list()).toHaveLength(0);
+  });
+});
+
+describe("recovery after a refused connection", () => {
+  async function example() {
+    const engine = makeFake(), cfg = configFromEnv({});
+    const counters = new Counters({ dataDir: await mkdtemp(join(tmpdir(), "op-wake-")) });
+    const f = await start({ engine, counters, router: new NullRouter() },
+      { dynamicEnabled: true, dynamic: { ...cfg.dynamic, portMin: 24352, portMax: 24353, healthTimeoutMs: 200 } });
+    const response = await deployApp(f.base, await dynamicTarball("same-server"));
+    expect(response.status).toBe(201);
+    const { slug } = await response.json() as { slug: string };
+    const record = f.run.store.get(slug)!;
+    const host = slug + ".test.sh";
+    const seen: string[] = [];
+    engine.responseStatus = (_spec, path) => { seen.push(path); return 200; };
+    const state = vi.spyOn(engine, "state");
+    return { ...f, engine, state, host, seen, record, counters };
+  }
+
+  it("never replays a refused POST and wakes the same stopped server on fresh traffic", async () => {
+    const f = await example();
+    const { slug, containerId, revision, hostPort } = f.record;
+    expect((await httpGetHost(f.port, f.host)).body).toBe("same-server");
+    expect(f.state).not.toHaveBeenCalled();
+    await f.engine.stop(containerId!);
+    expect(f.record.runtimeStatus).toBe("running"); // unexpected exit, registry still warm
+    const result = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const req = httpRequest({ host: "127.0.0.1", port: f.port, path: "/move", method: "POST",
+        headers: { host: f.host } }, (res) => {
+        let body = "";
+        res.on("data", (chunk: Buffer) => { body += String(chunk); });
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));
+      });
+      req.on("error", reject);
+      req.end("one move");
+    });
+    expect(result.status).toBe(502);
+    expect(result.body).not.toMatch(/ECONNREFUSED|127\.0\.0\.1|one move/);
+    expect(f.state).not.toHaveBeenCalled();
+    expect(f.engine.calls.filter(v => v.startsWith("start:"))).toHaveLength(1);
+    const next = await Promise.all(Array.from({ length: 5 }, () => httpGetHost(f.port, f.host)));
+    expect(next.map((v) => v.status)).toEqual([200, 200, 200, 200, 200]);
+    expect(next.every((v) => v.body === "same-server")).toBe(true);
+    expect(f.seen).not.toContain("/move");
+    expect(f.state).toHaveBeenCalledTimes(1);
+    expect(f.engine.calls.filter(v => v.startsWith("start:"))).toHaveLength(2);
+    expect(f.run.store.get(slug)).toMatchObject({ containerId, revision, hostPort, runtimeStatus: "running" });
+    expect(total(f.counters, "runtimeExit", "stopped")).toBe(1);
+    expect(total(f.counters, "runtimeExit", "recovered")).toBe(1);
+    expect(total(f.counters, "wakes")).toBe(0);
+  });
+
+  it("uses a failed WebSocket handshake as a hint without resending the handshake", async () => {
+    const f = await example();
+    await f.engine.stop(f.record.containerId!);
+    // Let the idle socket from the initial health probe leave the HTTP pool.
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise<void>((resolve, reject) => {
+      const req = httpRequest({ host: "127.0.0.1", port: f.port, path: "/room",
+        headers: { host: f.host, Connection: "Upgrade", Upgrade: "websocket" } });
+      req.on("response", () => reject(new Error("unexpected handshake response")));
+      req.on("upgrade", (_res, sock) => { sock.destroy(); reject(new Error("unexpected upgrade")); });
+      req.on("error", () => resolve());
+      req.end();
+    });
+    expect(f.state).not.toHaveBeenCalled();
+    expect((await httpGetHost(f.port, f.host)).body).toBe("same-server");
+    expect(f.state).toHaveBeenCalledTimes(1);
+    expect(f.seen).not.toContain("/room");
+  });
+
+  it("passes through a real application error without waking or restarting its server", async () => {
+    const f = await example();
+    f.engine.responseStatus = () => 502;
+    expect((await httpGetHost(f.port, f.host)).status).toBe(502);
+    f.engine.responseStatus = () => 200;
+    expect((await httpGetHost(f.port, f.host)).body).toBe("same-server");
+    expect(f.state).not.toHaveBeenCalled();
+  });
+});
+
+
+function total(counters: Counters, field: string, reason?: string): number {
+  return Object.values(counters.snapshot()).reduce((sum, day) => {
+    const bucket = day[field];
+    if (reason === undefined) return sum + (typeof bucket === "number" ? bucket : 0);
+    return sum + (typeof bucket === "object" ? bucket[reason] ?? 0 : 0);
+  }, 0);
+}
+
+describe("terminal admission refusals", () => {
+  it.each(["global", "dynamic", "ports", "pinned"])("checks %s capacity before reserving another slug", async (reason) => {
+    const cfg = configFromEnv({}), engine = makeFake(), mailer = new CapturingMailer();
+    const counters = new Counters({ dataDir: await mkdtemp(join(tmpdir(), "op-full-")) });
+    const f = await start({ engine, counters, router: new NullRouter(), mailer },
+      { dynamicEnabled: true, maxDeployments: reason === "global" ? 1 : 2, maxDynamicDeployments: reason === "dynamic" ? 1 : 2,
+        dynamic: { ...cfg.dynamic, portMin: 24352, portMax: reason === "ports" ? 24352 : 24353, maxRunningDynamic: 1 } });
+    const key = await signupKey(f.base, mailer);
+    const tar = await dynamicTarball("keep-backend");
+    const first = await deployApp(f.base, tar, { key, app: "studio" });
+    expect(first.status).toBe(201);
+    const { slug } = await first.json() as { slug: string };
+    if (reason === "pinned") await f.run.store.update(slug, { alwaysOn: true });
+    const availability = await (await fetch(f.base + "/api/availability")).json();
+    expect(availability).toMatchObject({ dynamic: "full", static: reason === "global" ? "full" : "open" });
+    expect(total(counters, "admissionRefused", reason)).toBe(0);
+    const refusal = await deployApp(f.base, tar);
+    expect(refusal.status).toBe(503);
+    expect(await refusal.json()).toMatchObject({ fix: expect.stringMatching(/Keep/) });
+    expect(f.run.store.list()).toHaveLength(1);
+    expect(total(counters, "deploys", "dynamic")).toBe(1);
+    expect(total(counters, "publishedFirst", "dynamic")).toBe(1);
+    expect(total(counters, "rejectedFirst", "dynamic")).toBe(0);
+    expect(total(counters, "admissionRefused", reason)).toBe(1);
+    expect(engine.createSpecs).toHaveLength(1);
+    expect(await readdir(join(f.dir, "staging"))).toEqual([]);
+    expect((await httpGetHost(f.port, slug + ".test.sh")).body).toBe("keep-backend");
+    if (reason !== "pinned") {
+      const update = await updateOnly(f.base, slug, await dynamicTarball("updated"), key, "studio");
+      expect(update.status).toBe(201);
+      expect((await httpGetHost(f.port, slug + ".test.sh")).body).toBe("updated");
+      expect(total(counters, "admissionRefused", reason)).toBe(1);
+    }
+    await counters.flush();
+  });
+
+  it("lets a protected app reuse its own last port and running place on an exact update", async () => {
+    const f = await paidFixture({}, true);
+    await f.run.store.update(f.record.id, { alwaysOn: true });
+    const { slug, revision, hostPort } = f.record;
+    expect(await (await fetch(f.base + "/api/availability")).json()).toMatchObject({ dynamic: "full" });
+    const res = await updateOnly(f.base, slug, await dynamicTarball("v2"), f.key, "shop");
+    expect(res.status).toBe(201);
+    expect(await res.json()).toMatchObject({ updated: true, slug });
+    const record = f.run.store.get(slug)!;
+    expect(record.revision).not.toBe(revision);
+    expect(record).toMatchObject({ alwaysOn: true, runtimeStatus: "running", hostPort });
+    expect((await httpGetHost(f.port, slug + ".test.sh")).body).toBe("original-data");
+  });
+
+  it("counts data writes once, independently of deployments, checks and account reads", async () => {
+    const counters = new Counters({ dataDir: await mkdtemp(join(tmpdir(), "op-full-")) });
+    let calls = 0;
+    const f = await paidFixture({ counters, availableBytes: async () => {
+      if (++calls === 1) throw new Error("missing reading");
+      return calls === 3 ? 2n ** 40n : 0n;
+    } });
+    f.run.config.minFreeBytes = 1;
+    const { revision, containerId } = f.record;
+    const headers = { authorization: `Bearer ${f.key}` };
+    for (let i = 0; i < 3; i++) {
+      const denied = await fetch(f.base + "/api/apps/shop/data", { method: "PUT", headers, body: "test" });
+      expect(denied.status).toBe(503);
+      expect(await denied.text()).not.toContain("missing reading");
+    }
+    expect(calls).toBe(4);
+    expect((await fetch(f.base + "/api/deployments", { headers })).status).toBe(200);
+    expect((await fetch(f.base + "/api/availability")).status).toBe(200);
+    expect(total(counters, "admissionRefused", "dataStorageUnknown")).toBe(1);
+    expect(total(counters, "admissionRefused", "dataStorage")).toBe(2);
+    expect(total(counters, "admissionRefused", "deployStorage")).toBe(0);
+    expect(total(counters, "data", "push")).toBe(0);
+    expect(f.run.store.get(f.record.id)).toMatchObject({ revision, containerId, runtimeStatus: "running" });
+    expect(await readFile(join(f.volume, "marker.txt"), "utf8")).toBe("original-data");
+    expect(f.engine.calls.some(s => s.startsWith("stop:"))).toBe(false);
+    await counters.flush();
+  });
+
+  it("separates unavailable storage readings, enforced limits and read-only checks", async () => {
+    let calls = 0;
+    const counters = new Counters({ dataDir: await mkdtemp(join(tmpdir(), "op-pressure-")) });
+    const f = await start({ counters, availableBytes: async () => {
+      calls++;
+      if (calls < 3) throw new Error("unavailable");
+      return calls === 4 ? 2n ** 40n : 0n;
+    } }, { minFreeBytes: 1 });
+    const tar = await staticTarball("unchanged");
+    expect((await fetch(f.base + "/api/availability")).status).toBe(200);
+    expect((await deployApp(f.base, tar)).status).toBe(503);
+    expect((await deployApp(f.base, tar)).status).toBe(503);
+    expect((await deployApp(f.base, tar)).status).toBe(503);
+    expect(total(counters, "admissionRefused", "deployStorageUnknown")).toBe(1);
+    expect(total(counters, "admissionRefused", "deployStorage")).toBe(2);
+    expect(total(counters, "deploys", "static")).toBe(0);
+    expect(calls).toBe(5);
+    expect(f.run.store.list()).toHaveLength(0);
+    await counters.flush();
   });
 });

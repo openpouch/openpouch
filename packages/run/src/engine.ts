@@ -249,12 +249,15 @@ export class DockerEngine implements ContainerEngine {
   }
 
   async state(id: string): Promise<ContainerState> {
-    const res = await runDocker(["inspect", "-f", "{{.State.Status}}", id]);
+    const res = await runDocker(["inspect", "-f", "{{.State.Status}}", id], { timeoutMs: 3000 });
     if (res.code !== 0) {
       if (/No such (?:object|container)/i.test(res.stderr)) return "missing";
       throw new Error("docker state unavailable");
     }
-    return res.stdout.trim() === "running" ? "running" : "stopped";
+    const status = res.stdout.trim();
+    if (status === "running") return "running";
+    if (status === "exited" || status === "created") return "stopped";
+    throw new Error("docker state unavailable");
   }
 
   async environment(id: string): Promise<Record<string, string>> {

@@ -435,7 +435,10 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
       return room < (floor > data ? floor : data) ? "full" : null;
     } catch { return "unavailable"; }
   }
-  function storageRefused(res: ServerResponse) {
+  // Only terminal refusals. Availability reads, authentication failures, plan
+  // limits and failed starts have different meanings. Never count them here.
+  function storageRefused(res: ServerResponse, scope: "deploy" | "data", pressure: "full" | "unavailable") {
+    counters.bump("admissionRefused", scope + (pressure === "full" ? "Storage" : "StorageUnknown"));
     return sendJson(res, 503, { ok: false, error: "storage capacity temporarily unavailable",
       fix: "Keep your current URL and backup. Check availability later or contact support." });
   }
@@ -512,6 +515,7 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
       config: { baseDomain: config.baseDomain, idleMs: d.idleMs, healthTimeoutMs: d.healthTimeoutMs, maxRunningDynamic: d.maxRunningDynamic },
       log: deps.log,
       onWake: () => counters.bump("wakes"),
+      onExitCheck: (outcome) => counters.bump("runtimeExit", outcome),
     });
   }
 
@@ -551,7 +555,10 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
         if (!containerId) { socket.destroy(); return; }
         const { slug } = dynamic;
         const activity = orchestrator.trackUpgrade(slug, containerId, port);
-        proxyUpgrade(req, socket, head, port, { onClientActivity: () => activity(Date.now()) });
+        proxyUpgrade(req, socket, head, port, {
+          onClientActivity: () => activity(Date.now()),
+          onUnavailable: orchestrator.trackRefusal(dynamic, port),
+        });
       } catch {
         socket.destroy();
       }
@@ -569,9 +576,11 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
         try {
           const port = await orchestrator.ensureRunning(dynamic, Date.now());
           store.touchActivity(dynamic.id, Date.now()).catch(() => {});
+          const refused = orchestrator.trackRefusal(dynamic, port);
           proxyRequest(req, res, port, {
             // Container went away mid-flight: same white-label 502 as a wake error.
             onUnavailable: (r, err) => {
+              refused(err);
               deps.log?.(`502 ${req.headers.host ?? "?"}: ${err?.message ?? "upstream not responding"}`);
               send502Unavailable(r);
             },
@@ -642,15 +651,12 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
       const pressure = await capacity();
       const records = store.list();
       const servers = records.filter(r => r.kind === "dynamic");
-      const d = config.dynamic;
       // A stopped server still occupies a deployment slot and a port. A build
       // producing static files does not need a persistent server seat.
       const blocked = mutations.recoveryRequired ? "unavailable" : mutations.inProgress ? "busy" : null;
       const files = blocked ?? pressure ?? (records.length < config.maxDeployments ? "open" : "full");
       const build = config.dynamicEnabled ? files : "disabled";
-      const serverRoom = servers.length < config.maxDynamicDeployments &&
-        servers.length < d.portMax - d.portMin + 1 &&
-        servers.filter(r => r.alwaysOn).length < d.maxRunningDynamic;
+      const serverRoom = dynamicConstraint(servers) === undefined;
       return sendJson(res, 200, {
         ok: true, version: 1, scope: "new", anonymous: !config.accounts.requireKey,
         static: files, build, dynamic: build === "open" && !serverRoom ? "full" : build,
@@ -762,10 +768,12 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
         const tier = resolveTier(config.accounts.tiers, auth.account.tier);
         if (tier.volumeMaxBytes <= 0) return sendJson(res, 403, { ok: false, error: "this account no longer has volume write capacity", fix: "Check the owning account with openpouch whoami. Existing data remains readable. Arrange an authorized backup before any changes." });
         const volumeWork = 2n * BigInt(tier.volumeMaxBytes);
-        if (await capacity(volumeWork)) return storageRefused(res);
+        const entryPressure = await capacity(volumeWork);
+        if (entryPressure) return storageRefused(res, "data", entryPressure);
         body = await readBody(req, config.maxBytes);
         if (body.length === 0) return sendJson(res, 400, { ok: false, error: "empty data archive" });
-        if (await capacity(volumeWork)) return storageRefused(res);
+        const finalPressure = await capacity(volumeWork);
+        if (finalPressure) return storageRefused(res, "data", finalPressure);
       }
       const group = maintenanceGroup(record);
       if (body && !group.wasRunning) {
@@ -828,9 +836,12 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
         await group.resume(changed);
         await store.appendEvent(record.id, body ? `data push (${body.length} bytes compressed) — committed after health check` : isList ? "data inventory (cold snapshot)" : "data pull (cold snapshot)", Date.now());
         await transaction.commit();
-      } catch {
+      } catch (error) {
         let recovered = false;
         try {
+          // A failed health probe followed by an unconfirmed stop may
+          // leave a writer on the new volume. Keep the backup isolated.
+          if (error instanceof UnsafeRuntimeError) throw error;
           if (changed) await group.enter();
           if (changed && backupReady) await restoreVolume(backup, volumeDir);
           if (entered) await group.resume();
@@ -1275,6 +1286,16 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
     return sendJson(res, 404, { ok: false, error: "no such route" });
   }
 
+  /** Same inclusive port and protected-runtime limits as the public read.
+   * The original app releases its own slot and port during a replacement. */
+  function dynamicConstraint(others: DeploymentRecord[]): "dynamic" | "ports" | "pinned" | undefined {
+    if (others.length >= config.maxDynamicDeployments) return "dynamic";
+    const d = config.dynamic;
+    if (others.length >= d.portMax - d.portMin + 1) return "ports";
+    if (others.filter(r => r.alwaysOn).length >= d.maxRunningDynamic) return "pinned";
+    return undefined;
+  }
+
   async function createDeployment(req: IncomingMessage, res: ServerResponse, targetSlug?: string): Promise<void> {
     const now = Date.now();
     const ip = clientIp(req);
@@ -1307,7 +1328,8 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
         fix: "Create one: POST /api/accounts (email) or GET /api/auth/github/start, then send Authorization: Bearer <key>.",
       });
     }
-    if (await capacity()) return storageRefused(res);
+    const entryPressure = await capacity();
+    if (entryPressure) return storageRefused(res, "deploy", entryPressure);
     if (!auth && !limiter.allow(ip, now)) {
       return sendJson(res, 429, { ok: false, error: "rate limit exceeded — try later" });
     }
@@ -1389,10 +1411,13 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
     // Accounted for like the dynamic and per-owner limits below. A replacement
     // takes no new persistent slot. Its temporary build still needs disk space.
     if (store.list().length - (existingApp ? 1 : 0) >= config.maxDeployments) {
-      return sendJson(res, 503, { ok: false, error: "instant lane at capacity — try again later" });
+      counters.bump("admissionRefused", "global");
+      return sendJson(res, 503, { ok: false, error: "instant lane at capacity — try again later",
+        fix: "Keep existing links. Check availability before another upload. For an owned revision verify the exact target and current version." });
     }
 
-    if (await capacity()) return storageRefused(res);
+    const finalPressure = await capacity();
+    if (finalPressure) return storageRefused(res, "deploy", finalPressure);
     // Extract into a temp dir first, then atomically move to the slug dir.
     const tmpDir = join(store.stagingDir, `upload-${randomBytes(8).toString("hex")}`);
     await mkdir(tmpDir, { recursive: true });
@@ -1487,10 +1512,12 @@ export async function createRunServer(config: RunConfig, deps: RunServerDeps = {
 
     // Dynamic deployments get their own, lower ceiling (each can pull a large
     // node_modules). An update replacing an already-dynamic app is net zero.
-    const dynamicLive = store.list().filter((r) => r.kind === "dynamic").length - (existingApp?.kind === "dynamic" ? 1 : 0);
-    if (isDynamic && dynamicLive >= config.maxDynamicDeployments) {
+    const blocked = isDynamic && dynamicConstraint(store.list().filter(r => r.kind === "dynamic" && r.id !== existingApp?.id));
+    if (blocked) {
       await rm(tmpDir, { recursive: true, force: true });
-      return sendJson(res, 503, { ok: false, error: "dynamic lane at capacity — try again later" });
+      counters.bump("admissionRefused", blocked);
+      return sendJson(res, 503, { ok: false, error: "dynamic lane at capacity — try again later",
+        fix: "Keep the server with its frontend. Check availability later. Do not retry as a static site or create a substitute URL." });
     }
 
     // A static-build upload is served as files once built → its record kind is "static".

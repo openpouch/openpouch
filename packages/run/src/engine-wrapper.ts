@@ -107,7 +107,7 @@ export class WrapperEngine implements ContainerEngine {
   }
 
   async state(id: string): Promise<ContainerState> {
-    const res = await this.run("state", [id]);
+    const res = await this.run("state", [id], { timeoutMs: 3000 });
     if (res.code !== 0) throw new Error("op-docker state unavailable");
     const s = res.stdout.trim();
     if (s !== "running" && s !== "stopped" && s !== "missing") throw new Error("invalid op-docker state response");

@@ -129,6 +129,12 @@ The owner list and successful deploy responses include `revision`, an opaque cod
 
 A timeout, redirect or invalid reply does not establish whether the server committed. Check the original link and account list. Do not retry as a create. `POST /api/deployments` remains the separate create-or-update route.
 
+### Capacity and connection failures
+
+A 503 on upload can mean a full record, port or protected runtime limit, low workspace, an unavailable space check or operator recovery. Preserve the current URL and the backend. A capacity read covers new deployments only. For a replacement, verify the owner, live revision and target. A server may reuse its own deployment and port at capacity. Data writes need separate staging space.
+
+An app-host 502 or interrupted stream is different from a deployment response. The outcome of a forwarded action may be unknown. Never replay it automatically. After a refused or reset connection, a fresh read may wake the same confirmed stopped container. See [connection handling](INSTANT-LANE.md#when-a-preview-stops-answering).
+
 ### Checkout availability
 
 A configured provider can keep processing authenticated webhooks while new link creation is paused. New checkout can also return 503 when operation is unsafe or the requested plan plus existing commitments exceeds known hosting limits. No URL is returned on refusal. A link is neither a charge nor a reservation. The paying human completes checkout separately.

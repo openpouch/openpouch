@@ -32,6 +32,7 @@ export class Counters {
   private data: Record<string, DayBucket> = {};
   /** Serialises writes so concurrent bumps never race the temp file. */
   private writeChain: Promise<void> = Promise.resolve();
+  private writeQueued = false;
   private onError?: (message: string) => void;
 
   constructor(opts: CountersOptions & { onError?: (message: string) => void }) {
@@ -87,8 +88,15 @@ export class Counters {
       nested[sub] = (nested[sub] ?? 0) + 1;
       bucket[key] = nested;
     }
+    // A burst of refused requests must not create one fsync or one queued
+    // promise per refusal. The pending snapshot includes every earlier bump.
+    if (this.writeQueued) return;
+    this.writeQueued = true;
     this.writeChain = this.writeChain
-      .then(() => this.save())
+      .then(() => {
+        this.writeQueued = false;
+        return this.save();
+      })
       .catch(() => this.reportError("counters persistence failed; measurement may be incomplete"));
   }
 

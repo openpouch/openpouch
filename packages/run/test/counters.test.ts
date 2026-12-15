@@ -17,6 +17,23 @@ describe("Counters (M-1 aggregate daily tallies)", () => {
     await rm(dir, { recursive: true, force: true });
   });
 
+  it("keeps all increments across a burst, a day boundary and a fresh reader", async () => {
+    const c = new Counters({ dataDir: dir });
+    await c.init();
+    const before = Date.now() - DAY;
+    const after = before + DAY;
+    for (let i = 0; i < 3000; i++) c.bump("admissionRefused", "dynamic", before);
+    await new Promise(resolve => setImmediate(resolve));
+    for (let i = 0; i < 1200; i++) c.bump("admissionRefused", "global", after);
+    await c.flush();
+    const second = new Counters({ dataDir: dir });
+    await second.init();
+    expect(second.snapshot()).toEqual(c.snapshot());
+    expect(Object.values(second.snapshot())).toEqual([
+      { admissionRefused: { dynamic: 3000 } }, { admissionRefused: { global: 1200 } },
+    ]);
+  });
+
   it("buckets plain and nested increments by UTC day", async () => {
     const c = new Counters({ dataDir: dir });
     await c.init();

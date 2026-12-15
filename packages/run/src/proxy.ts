@@ -100,8 +100,10 @@ export function proxyUpgrade(
   clientSocket: Duplex,
   head: Buffer,
   targetPort: number,
-  opts?: { timeoutMs?: number; onClientActivity?: () => void },
+  opts?: { timeoutMs?: number; onClientActivity?: () => void; onUnavailable?: (error: Error) => void },
 ): void {
+  if (clientSocket.destroyed) return;
+  let waiting = true;
   const upstream = httpRequest({
     host: "127.0.0.1",
     port: targetPort,
@@ -119,10 +121,12 @@ export function proxyUpgrade(
   clientSocket.once("close", abort);
   clientSocket.once("error", abort);
   upstream.on("response", (response) => {
+    waiting = false;
     response.destroy();
     clientSocket.destroy();
   });
   upstream.on("upgrade", (ures, upstreamSocket, upstreamHead) => {
+    waiting = false;
     clientSocket.off("close", abort);
     clientSocket.off("error", abort);
     if (clientSocket.destroyed) { upstreamSocket.destroy(); return; }
@@ -159,7 +163,10 @@ export function proxyUpgrade(
     }
   });
 
-  upstream.on("error", () => clientSocket.destroy());
+  upstream.on("error", (error) => {
+    if (waiting && !clientSocket.destroyed) opts?.onUnavailable?.(error);
+    clientSocket.destroy();
+  });
   upstream.end();
 }
 

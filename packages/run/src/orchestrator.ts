@@ -43,6 +43,11 @@ export interface OrchestratorConfig {
   maxRunningDynamic: number;
 }
 
+// Refused connections are only a hint. Limit engine checks and crash restarts to
+// one per app per interval, including a failed health check after a restart.
+const EXIT_CHECK_INTERVAL_MS = 30_000;
+export type ExitCheck = "running" | "stopped" | "missing" | "unknown" | "recovered" | "failed";
+
 export interface OrchestratorDeps {
   store: Store;
   engine: ContainerEngine;
@@ -63,6 +68,7 @@ export interface OrchestratorDeps {
   clock?: () => number;
   /** M-1: called once per scale-to-zero wake (aggregate counter; never per-user data). */
   onWake?: () => void;
+  onExitCheck?: (outcome: ExitCheck) => void;
 }
 
 /**
@@ -89,14 +95,28 @@ export class Orchestrator {
   private readonly running = new Map<string, DeploymentRecord>();
   private readonly maintenance = new Set<string>();
   private readonly generations = new Map<string, symbol>();
+  private readonly refused = new Map<string, symbol>();
+  private readonly nextCheck = new Map<string, number>();
+  private readonly unconfirmed = new Set<string>();
+  private readonly retryWakeAfter = new Map<string, number>();
+  // A failed stop after a rejected wake leaves a potential /data writer.
+  // Reserve its slot and demand a successful stop/remove before reusing it.
+  private readonly uncertain = new Set<string>();
+  private readonly onExitCheck: (outcome: ExitCheck) => void;
 
   private markRunning(slug: string, record: DeploymentRecord): void {
     this.running.set(slug, record);
+    this.refused.delete(slug);
+    this.unconfirmed.delete(slug);
     this.generations.set(slug, Symbol());
   }
 
   private forgetRunning(slug: string): void {
     this.running.delete(slug);
+    this.nextCheck.delete(slug);
+    this.uncertain.delete(slug);
+    this.refused.delete(slug);
+    this.unconfirmed.delete(slug);
     this.generations.delete(slug);
   }
   private readonly environments = new Map<string, Record<string, string>>();
@@ -131,6 +151,7 @@ export class Orchestrator {
     this.log = deps.log ?? (() => {});
     this.clock = deps.clock ?? Date.now;
     this.onWake = deps.onWake ?? (() => {});
+    this.onExitCheck = deps.onExitCheck ?? (() => {});
   }
 
   async getRuntimeEnv(record: DeploymentRecord): Promise<Record<string, string>> {
@@ -332,35 +353,137 @@ export class Orchestrator {
     await rename(staged, siteDir); // built output becomes the served root
   }
 
-  /** Ensure a dynamic deployment's container is running; wakes it if idle-stopped. Returns its host port. */
+  /** Capture the exact runtime before proxying. A later error must never
+   * invalidate a replacement that reused the wrapper slug and loopback port. */
+  trackRefusal(record: DeploymentRecord, port: number): (error?: Error) => void {
+    const { slug, containerId, revision } = record;
+    const generation = this.generations.get(slug);
+    return (error) => {
+      // A stale keep-alive socket can reset before a new socket gets refused.
+      const code = (error as NodeJS.ErrnoException | undefined)?.code;
+      if ((code !== "ECONNREFUSED" && code !== "ECONNRESET") ||
+          !generation || !containerId || this.maintenance.has(slug) || this.generations.get(slug) !== generation) return;
+      const current = this.store.get(slug);
+      if (current?.kind === "dynamic" && current.status === "live" && !current.shadowFor &&
+          current.revision === revision && current.runtimeStatus === "running" &&
+          current.containerId === containerId && current.hostPort === port) this.refused.set(slug, generation);
+    };
+  }
+
+  /** No request replay. Only fresh traffic can check a refused generation.
+   * Keep the reservation until the engine confirms a stopped container. */
   async ensureRunning(record: DeploymentRecord, now: number, reason: "traffic" | "resume" | "validate-data" = "traffic"): Promise<number> {
     const internal = reason !== "traffic";
-    if (this.maintenance.has(record.slug) && !internal) throw new Error("app is in maintenance; retry shortly");
-    this.lastSeen.set(record.slug, now);
-    if (record.runtimeStatus === "running" && record.hostPort !== undefined) return record.hostPort;
+    const { slug, revision } = record;
+    const checkTraffic = () => {
+      if (this.uncertain.has(slug)) throw new UnsafeRuntimeError();
+      if (!internal && this.maintenance.has(slug)) throw new Error("app is in maintenance; retry shortly");
+      if (this.store.get(slug) !== record || record.revision !== revision || record.status !== "live" ||
+          record.kind !== "dynamic" || record.shadowFor) throw new Error("deployment changed");
+    };
+    checkTraffic();
+    this.lastSeen.set(slug, now);
+    const needsCheck = () => {
+      if (internal || !this.refused.has(slug)) return false;
+      if (now >= (this.nextCheck.get(slug) ?? -Infinity)) return true;
+      if (this.unconfirmed.has(slug)) throw new Error("runtime unavailable");
+      return false;
+    };
+    if (record.runtimeStatus === "running" && record.hostPort !== undefined &&
+        this.generations.has(slug) && !needsCheck()) return record.hostPort;
     return this.withRuntimeLock(async () => {
-      if (this.maintenance.has(record.slug) && !internal) throw new Error("app is in maintenance; retry shortly");
+      checkTraffic();
       // A concurrent request may already have completed the wake.
-      const current = this.store.get(record.slug);
-      if (!current || current.status !== "live") throw new Error("deployment is unavailable");
-      if (current.runtimeStatus === "running" && current.hostPort !== undefined) return current.hostPort;
-      if (current.runtimeStatus !== "stopped" || !current.containerId || current.hostPort === undefined) throw new Error("deployment is not runnable");
-      await this.enforceRunningCap(now, current.slug);
+      const current = this.store.get(slug);
+      if (!current || current.status !== "live" || current.kind !== "dynamic" || current.shadowFor ||
+          current.revision !== revision || !current.containerId || current.hostPort === undefined) throw new Error("deployment is unavailable");
+      const { containerId, hostPort } = current;
+      let recovering = false;
+      if (current.runtimeStatus === "running") {
+        const generation = this.generations.get(slug);
+        if (!needsCheck() || !generation || this.refused.get(slug) !== generation) return hostPort;
+        let actual;
+        try {
+          // State is read-only. Bound the lock even if a wrapper descendant
+          // holds a pipe open after the engine's own 3s timeout.
+          let timeout: ReturnType<typeof setTimeout> | undefined;
+          try {
+            actual = await Promise.race([
+              this.engine.state(containerId),
+              new Promise<never>((_, reject) => {
+                timeout = setTimeout(() => reject(new Error("state timeout")), 3_500);
+              }),
+            ]);
+          } finally { clearTimeout(timeout); }
+        } catch {
+          this.unconfirmed.add(slug);
+          this.nextCheck.set(slug, this.clock() + EXIT_CHECK_INTERVAL_MS);
+          this.onExitCheck("unknown");
+          throw new Error("runtime state unavailable");
+        }
+        checkTraffic();
+        if (this.store.get(slug) !== current || this.generations.get(slug) !== generation ||
+            current.revision !== revision || current.hostPort !== hostPort || current.containerId !== containerId ||
+            current.runtimeStatus !== "running" || current.status !== "live") throw new Error("deployment changed");
+        this.onExitCheck(actual);
+        if (actual !== "stopped") {
+          this.nextCheck.set(slug, this.clock() + EXIT_CHECK_INTERVAL_MS);
+          if (actual === "running") {
+            this.refused.delete(slug);
+            this.unconfirmed.delete(slug);
+            return hostPort;
+          }
+          this.unconfirmed.add(slug);
+          throw new Error("runtime unavailable");
+        }
+        // Keep the port, volume, environment and revision. Ordinary wake
+        // readiness and the same running cap apply to this exact container.
+        this.forgetRunning(slug);
+        await this.store.update(slug, { runtimeStatus: "stopped" });
+        recovering = true;
+      }
+      if (current.runtimeStatus !== "stopped") throw new Error("deployment is not runnable");
+      if (!internal && now < (this.retryWakeAfter.get(slug) ?? -Infinity)) throw new Error("runtime wake cooling down");
+      checkTraffic();
+      await this.enforceRunningCap(now, slug);
+      checkTraffic();
       try {
-        await this.engine.start(current.containerId);
-        this.markRunning(current.slug, current);
-        if (!(await this.waitHealthy(current.hostPort, current.healthPath,
+        await this.engine.start(containerId);
+        checkTraffic();
+        if (!(await this.waitHealthy(hostPort, current.healthPath,
           reason !== "validate-data" && current.readiness === "legacy-http"))) throw new Error("app failed to wake");
-        await this.store.update(current.slug, { runtimeStatus: "running" });
+        checkTraffic();
+        await this.store.update(slug, { runtimeStatus: "running" });
+        checkTraffic();
+        this.markRunning(slug, current);
+        this.retryWakeAfter.delete(slug);
       } catch (error) {
-        await this.engine.stop(current.containerId);
-        this.forgetRunning(current.slug);
+        if (recovering) this.onExitCheck("failed");
+        if (!internal && !this.maintenance.has(slug)) this.retryWakeAfter.set(slug, this.clock() + EXIT_CHECK_INTERVAL_MS);
+        // Keep an uncertain process counted until teardown is confirmed.
+        try { await this.engine.stop(containerId); }
+        catch {
+          this.markRunning(slug, current);
+          this.uncertain.add(slug);
+          throw new UnsafeRuntimeError();
+        }
+        this.forgetRunning(slug);
+        if (this.store.get(slug) === current && current.containerId === containerId && current.revision === revision) {
+          await this.store.update(slug, { runtimeStatus: "stopped" });
+        }
         throw error;
       }
-      await this.store.appendEvent(current.slug, "woken from idle", now);
-      this.onWake();
-      this.log(`woke dynamic ${current.slug}`);
-      return current.hostPort;
+      if (recovering) {
+        this.nextCheck.set(slug, this.clock() + EXIT_CHECK_INTERVAL_MS);
+        this.onExitCheck("recovered");
+      } else {
+        this.nextCheck.delete(slug);
+        this.onWake();
+      }
+      await this.store.appendEvent(slug, recovering ? "restarted after confirmed exit" : "woken from idle", now);
+      this.log(recovering ? `restarted dynamic ${slug} after confirmed exit` : `woke dynamic ${slug}`);
+      checkTraffic();
+      return hostPort;
     });
   }
 
@@ -424,6 +547,10 @@ export class Orchestrator {
       if (this.running.get(record.slug)?.containerId === record.containerId) this.forgetRunning(record.slug);
       if (record.hostPort !== undefined && ![...this.running.values()].some((entry) => entry.hostPort === record.hostPort)) this.ports.release(record.hostPort);
       this.lastSeen.delete(record.slug);
+      this.retryWakeAfter.delete(record.slug);
+      this.nextCheck.delete(record.slug);
+      this.refused.delete(record.slug);
+      this.unconfirmed.delete(record.slug);
     });
   }
 
@@ -498,7 +625,8 @@ export class Orchestrator {
    *  consistently (SQLite etc.) — the caller restarts via ensureRunning. */
   async stopContainer(record: DeploymentRecord, now: number): Promise<void> {
     await this.withRuntimeLock(async () => {
-      if (record.kind !== "dynamic" || !record.containerId || record.runtimeStatus !== "running") return;
+      if (record.kind !== "dynamic" || !record.containerId ||
+          (record.runtimeStatus !== "running" && !this.uncertain.has(record.slug))) return;
       await this.engine.stop(record.containerId);
       this.forgetRunning(record.slug);
       await this.store.update(record.slug, { runtimeStatus: "stopped" });
@@ -522,6 +650,11 @@ export class Orchestrator {
   async discardRuntime(slug: string): Promise<void> {
     await this.runtimeEnv.remove(slug);
     this.environments.delete(slug);
+    this.refused.delete(slug);
+    this.unconfirmed.delete(slug);
+    this.nextCheck.delete(slug);
+    this.retryWakeAfter.delete(slug);
+    this.uncertain.delete(slug);
     this.maintenance.delete(slug);
   }
 
@@ -529,6 +662,11 @@ export class Orchestrator {
   async reconcile(now: number): Promise<void> {
     this.running.clear();
     this.generations.clear();
+    this.refused.clear();
+    this.nextCheck.clear();
+    this.unconfirmed.clear();
+    this.retryWakeAfter.clear();
+    this.uncertain.clear();
     // Uncommitted filesystem transactions already block server construction.
     // Remaining shadows are safe orphans from completed/abandoned builds.
     for (const shadow of this.store.list().filter((record) => record.shadowFor !== undefined)) {
