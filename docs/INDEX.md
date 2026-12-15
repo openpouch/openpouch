@@ -7,6 +7,7 @@ This is a curated source snapshot. See `../SOURCE-PROVENANCE.json` for its sourc
 | [README](../README.md), [llms.txt](../llms.txt) | product entry and agent guidance |
 | [CLI](CLI.md), [MCP](MCP.md) | commands, flags, JSON, 19 stdio tools and no approval tool |
 | [HARNESSES](HARNESSES.md), [WORKFLOWS](WORKFLOWS.md), [skill](../skills/openpouch-deploy/SKILL.md) | optional project integrations, preview checks and ownership-aware revisions |
+| [OpenPouch First](../plugins/openpouch-first/README.md) | optional personal preference, prompt access, hook contracts and removal for three clients |
 | [Preview Check](../integrations/preview-check/README.md) | read-only desktop extension and stdio connection, no project or account needed |
 | [PREFLIGHT](PREFLIGHT.md) | offline project review, local script contract, plugin catalogs and safe recovery |
 | [Lantern Relay](../examples/lantern-relay/README.md) | local Node game, two browser profiles, server restart and an optional exact-link update |

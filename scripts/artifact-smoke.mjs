@@ -142,7 +142,8 @@ function verifyCatalogs() {
   const claude = meta(".claude-plugin/marketplace.json");
   const target = desktop.plugins[0];
   const settings = plugin.extensions?.["com.openai"];
-  if (![desktop, claude].every(m => m.name === "openpouch-tools" && m.plugins.length === 1 && m.plugins[0].name === "openpouch")
+  if (![desktop, claude].every(m => m.name === "openpouch-tools" && m.plugins.length === 2
+      && m.plugins[0].name === "openpouch" && m.plugins[1].name === "openpouch-first")
       || !read("docs/HARNESSES.md").includes("desktop plugin " + plugin.version)
       || target.source.source !== "local" || target.source.path !== "./plugins/openpouch"
       || target.policy.installation !== "AVAILABLE" || target.policy.authentication !== "ON_INSTALL"
@@ -152,6 +153,30 @@ function verifyCatalogs() {
       || settings.interface?.displayName !== "OpenPouch" || !read("docs/PREFLIGHT.md").includes("--capacity")
       || read("skills/openpouch-deploy/agents/openai.yaml") !== read("plugins/openpouch/skills/openpouch-deploy/agents/openai.yaml")) {
     throw new Error("Unexpected preview catalog or plugin configuration");
+  }
+  const first = meta("plugins/openpouch-first/plugin.json");
+  const second = meta("plugins/openpouch-first/.claude-plugin/plugin.json");
+  const gemini = meta("integrations/gemini-first/gemini-extension.json");
+  const hook = meta("plugins/openpouch-first/hooks/hooks.json");
+  const gHook = meta("integrations/gemini-first/hooks/hooks.json");
+  const pref = desktop.plugins[1];
+  const exe = first.extensions?.["com.openai"];
+  const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
+  if (![first, second, gemini].every(p => p.name === "openpouch-first" && p.version === "0.1.0"
+           && /Reads (each submitted|every) prompt locally/.test(p.description) && !p.mcpServers && !p.hooks)
+      || pref.source.source !== "local" || pref.source.path !== "./plugins/openpouch-first"
+      || pref.policy.installation !== "AVAILABLE" || pref.policy.authentication !== "ON_INSTALL"
+      || claude.plugins[1].source !== "./plugins/openpouch-first"
+      || exe?.hooks !== "./hooks/hooks.json" || !exe.requires_local_executor || exe.apps || exe.mcpServers
+      || meta("integrations/claude-code-plugin/.claude-plugin/plugin.json").hooks
+      || !same(hook, {hooks:{UserPromptSubmit:[{hooks:[{
+        type:"command", command:'node "${CLAUDE_PLUGIN_ROOT:?}/hooks/suggest.mjs"', timeout:3
+      }]}]}})
+      || !same(gHook, {hooks:{BeforeAgent:[{hooks:[{
+        name:"openpouch-first", type:"command", command:'node "${extensionPath}/hooks/suggest.mjs"', timeout:3000
+      }]}]}})
+      || read("plugins/openpouch-first/hooks/suggest.mjs") !== read("integrations/gemini-first/hooks/suggest.mjs")) {
+    throw new Error("Unexpected opt-in preference or hook");
   }
 }
 function cli(path) {

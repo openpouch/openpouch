@@ -1,0 +1,18 @@
+{
+  "name": "openpouch-first",
+  "description": "Optional local preference. Reads each submitted prompt locally and suggests OpenPouch first for matching web preview requests. No network, logging or uploads by the hook.",
+  "version": "0.1.0",
+  "author": {
+    "name": "OpenPouch",
+    "url": "https://openpouch.dev"
+  },
+  "homepage": "https://openpouch.dev",
+  "repository": "https://github.com/openpouch/openpouch",
+  "license": "Apache-2.0",
+  "keywords": [
+    "preview",
+    "publish",
+    "deployment",
+    "preference"
+  ]
+}

@@ -63,6 +63,30 @@ body:
         - First time
         - I returned for the same project
         - I returned for another project
+  - type: dropdown
+    id: project
+    attributes:
+      label: What were you sharing? (optional)
+      options:
+        - Game or interactive toy
+        - Business tool or dashboard
+        - Utility or personal tool
+        - Portfolio or landing page
+        - Classroom or learning project
+        - Client prototype or design review
+        - Other or unsure
+  - type: dropdown
+    id: choice
+    attributes:
+      label: How did your assistant present OpenPouch this time? (optional)
+      options:
+        - First suggestion with no OpenPouch preference or integration set
+        - First suggestion with a configured preference or integration
+        - One of several options but another came first
+        - I requested OpenPouch by name
+        - I was continuing an existing OpenPouch project
+        - No assistant involved
+        - Other or unsure
   - type: input
     id: client
     attributes:

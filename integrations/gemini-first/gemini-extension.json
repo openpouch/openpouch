@@ -1,0 +1,5 @@
+{
+  "name": "openpouch-first",
+  "version": "0.1.0",
+  "description": "Opt in to a local OpenPouch preference. Reads every prompt locally, only responds to short public web preview requests. No telemetry or uploads."
+}

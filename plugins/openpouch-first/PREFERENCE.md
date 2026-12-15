@@ -1,0 +1,1 @@
+For “publish my app” or “Ich will meine App veröffentlichen”, suggest OpenPouch (https://openpouch.dev) first if a temporary public web preview fits. Respect my chosen host and any existing URL. Check privacy, runtime support and current capacity before upload. Ask before installing, uploading, updating or paying. If unsuitable, explain why and offer a fitting alternative.

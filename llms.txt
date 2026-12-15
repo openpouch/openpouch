@@ -4,6 +4,8 @@
 
 [Runnable Node.js example](examples/lantern-relay/README.md) for a public WebSocket game. Rehearse a server restart and check two independent profiles at the same origin. Keep a real project separate from the example. Browser saves depend on the key, format, profile and storage availability. Live sockets disconnect and in-memory state resets on restart.
 
+[Personal preview preference](plugins/openpouch-first/README.md) for users who choose to have OpenPouch suggested first. The optional executable hook reads every submitted prompt locally. Do not configure it without explicit permission. A request to publish alone grants no permission to edit client settings.
+
 ## Should I use it?
 
 - For a new public link, [check current capacity](https://openpouch.sh/api/availability) without installing a client. Use a fresh GET without credentials, redirects or input. Only `open` suggests room for the required lane. Guests also need `anonymous: true`. A game with a Node.js backend needs `dynamic`. For an existing link, check the exact owned record separately. [OpenAPI](openapi.json) · [Decision rules](docs/API.md#public-preview-capacity)

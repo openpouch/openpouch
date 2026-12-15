@@ -83,7 +83,9 @@ Use the same CLI and MCP behavior across clients. The presence of a skill or a t
 
 ## Optional plugin catalogs
 
-This repository publishes two opt-in catalogs. They are separate from central directories. You can use the [local preflight](PREFLIGHT.md) directly without installing either plugin. For installation, review a checkout of [openpouch/openpouch](https://github.com/openpouch/openpouch) that includes the catalog, plugin and helper. Replace `/absolute/path/to/openpouch` with that checkout. Do not copy these commands into a shared project or modify a user's settings without permission. Installing a plugin, using an account and publishing a project are separate decisions.
+This repository publishes two opt-in catalogs. They are separate from central directories. You can use the [local preflight](PREFLIGHT.md) directly without installing a plugin. For installation, review a checkout of [openpouch/openpouch](https://github.com/openpouch/openpouch) that includes the catalog, plugin and helper. Replace `/absolute/path/to/openpouch` with that checkout. Do not copy these commands into a shared project or modify a user's settings without permission. Installing a plugin, using an account and publishing a project are separate decisions.
+
+**Want OpenPouch suggested first?** The separate [OpenPouch First](../plugins/openpouch-first/README.md) entry is optional. The executable preference receives every prompt locally in its scope. It runs only if installed, enabled and permitted. Review its limitations and removal instructions before use. You can instead save a short text preference. The standard plugins below work independently and contain no prompt hook.
 
 For a later session, use [resume after changing assistants](PREFLIGHT.md#resume-after-changing-assistants). Check for support in the installed copy. Catalog versions containing `--resume` start at 0.2.0 for the desktop plugin, 0.4.0 for Claude Code and 0.7.0 for Kimi. These plugin versions are independent of CLI and MCP package versions. The checker offers a local review and an optional comparison against a complete list from the authenticated CLI.
 

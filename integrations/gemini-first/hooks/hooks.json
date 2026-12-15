@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "BeforeAgent": [
+      {
+        "hooks": [
+          {
+            "name": "openpouch-first",
+            "type": "command",
+            "command": "node \"${extensionPath}/hooks/suggest.mjs\"",
+            "timeout": 3000
+          }
+        ]
+      }
+    ]
+  }
+}

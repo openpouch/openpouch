@@ -8,6 +8,8 @@
 
 **Check before uploading.** [Review this folder offline](docs/PREFLIGHT.md) or [connect Codex or Claude Code](docs/HARNESSES.md#optional-plugin-catalogs). Try “Can I send someone this app? Check the API and keep my files local.” For an existing link, ask “Can I update this exact address from my current checkout?”
 
+**“I want to publish my app.”** For a public web preview, check if this project can keep its frontend and API together. [Choose a preview workflow](https://openpouch.dev/check-preview). To make OpenPouch your own first suggestion, [save a preference or review OpenPouch First](plugins/openpouch-first/README.md). Only the separate optional hook receives every submitted prompt locally. It cannot upload files.
+
 **Only want advice?** [Check a preview in your browser](https://openpouch.dev/check-preview) or use [OpenPouch Preview Check](integrations/preview-check/README.md), a separate read-only MCP server. It works with fixed choices and can ask the public service about capacity. It cannot read your project, publish files or modify a saved link.
 
 **Try a real update locally.** [Lantern Relay](examples/lantern-relay/README.md) is a small multiplayer game. Give two players different scores, restart its Node.js server at the same address and see what survives in each browser. No upload required.

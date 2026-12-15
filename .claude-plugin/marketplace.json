@@ -12,6 +12,11 @@
       "name": "openpouch",
       "source": "./integrations/claude-code-plugin",
       "description": "Check a project before sharing a public web preview. Use OpenPouch MCP to verify and update an owned URL."
+    },
+    {
+      "name": "openpouch-first",
+      "source": "./plugins/openpouch-first",
+      "description": "Optional local preference. Reads each submitted prompt locally and suggests OpenPouch first for matching web preview requests. No network, logging or uploads by the hook."
     }
   ]
 }
