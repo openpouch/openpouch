@@ -315,3 +315,165 @@ describe("connection failure hints", () => {
     expect(rec.runtimeStatus).toBe("running");
   });
 });
+
+describe("boot state read barrier", () => {
+  async function inventory(n: number) {
+    const { dataDir, store, engine } = await setup();
+    const router = new FakeRouter(), ports = new PortPool(26000, 26100);
+    const orch = new Orchestrator({ store, engine, router, ports, probe: async () => true,
+      config: { baseDomain: "test.invalid", idleMs: 1000, healthTimeoutMs: 0, maxRunningDynamic: 12 } });
+    const records = [];
+    for (let i = 0; i < n; i++) {
+      const r = await store.create({ kind: "dynamic", bytes: 1, fileCount: 1, now: 1 });
+      const runtimeStatus = i % 2 ? "running" : "stopped";
+      await store.update(r.id, { runtimeStatus, hostPort: 26000 + i, containerId: r.slug, startCmd: "npm start" });
+      await orch.runtimeEnv.save(r.slug, {});
+      engine.states.set(r.slug, runtimeStatus);
+      records.push(r);
+    }
+    await store.create({ kind: "static", bytes: 1, fileCount: 1, now: 1 });
+    const registry = () => readFile(join(dataDir, "registry.json"));
+    const before = await registry();
+    const write = vi.spyOn(store, "update");
+    return { dataDir, store, router, engine, ports, orch, records, registry, before, write };
+  }
+
+  it.each([0, 1, 3, 4, 5, 9])("bounds reads and writes for %i current apps without losing any route", async n => {
+    const { engine, router, ports, orch, records, registry, before, write } = await inventory(n);
+    const seen: string[] = [];
+    let active = 0, peak = 0;
+    const state = engine.state.bind(engine);
+    engine.state = async id => {
+      seen.push(id);
+      peak = Math.max(peak, ++active);
+      expect(write).not.toHaveBeenCalled();
+      expect(router.synced).toHaveLength(0);
+      await Promise.resolve();
+      active--;
+      return state(id);
+    };
+    Object.assign(engine, { environment: async () => { throw new Error("unexpected import"); } });
+    const privateState = vi.spyOn(orch.runtimeEnv, "load");
+    await orch.reconcile(5);
+    expect(peak).toBe(Math.min(4, n));
+    expect(active).toBe(0);
+    expect(seen).toEqual(records.map(r => r.slug));
+    expect(privateState.mock.calls.map(([id]) => id)).toEqual(seen);
+    expect(write).toHaveBeenCalledTimes(n ? 1 : 0);
+    expect((await registry()).equals(before)).toBe(true);
+    expect(router.synced).toEqual([records.map(r => r.slug + ".test.invalid")]);
+    expect(ports.size).toBe(n);
+    expect(engine.calls).toEqual([]);
+  });
+
+  it("drains the failing group, skips later groups and refuses to publish a partial view", async () => {
+    const { engine, router, ports, orch, records, registry, before, write } = await inventory(9);
+    const seen: string[] = [], finished: string[] = [];
+    const state = engine.state.bind(engine);
+    engine.state = async id => {
+      seen.push(id);
+      if (id === records[4]!.slug) return "missing";
+      if (id === records[5]!.slug) throw new Error("state unavailable");
+      await new Promise(resolve => setImmediate(resolve));
+      finished.push(id);
+      return state(id);
+    };
+    await expect(orch.reconcile(5)).rejects.toThrow("state unavailable");
+    expect(seen).toEqual(records.slice(0, 8).map(r => r.slug));
+    expect(finished).toEqual([0, 1, 2, 3, 6, 7].map(i => records[i]!.slug));
+    expect(write).not.toHaveBeenCalled();
+    expect((await registry()).equals(before)).toBe(true);
+    expect(router.synced).toEqual([]);
+    expect(engine.calls).toEqual([]);
+    expect(ports.size).toBe(0);
+  });
+
+  it("rechecks a missing result in series and never recreates a reappearing app", async () => {
+    const { engine, router, orch, records, registry, before, write } = await inventory(5);
+    const state = vi.spyOn(engine, "state").mockResolvedValueOnce("missing");
+    await orch.reconcile(5);
+    const ids = records.map(r => r.slug);
+    expect(state.mock.calls.map(([id]) => id)).toEqual([...ids.slice(0, 4), ...ids]);
+    expect(write).toHaveBeenCalledTimes(5);
+    expect(engine.calls).toEqual([]);
+    expect((await registry()).equals(before)).toBe(true);
+    expect(router.last).toHaveLength(5);
+  });
+
+  it("persists real drift and reconstructs an absent app exactly once with its original port", async () => {
+    const { engine, router, ports, orch, records, registry, store, dataDir } = await inventory(5);
+    engine.states.set(records[0]!.slug, "running");
+    engine.states.set(records[1]!.slug, "stopped");
+    const gone = records[4]!;
+    engine.states.delete(gone.slug);
+    await orch.reconcile(5);
+    expect(engine.calls).toEqual(["create:" + gone.slug]);
+    expect(engine.createSpecs.get(gone.slug)?.hostPort).toBe(26004);
+    expect(ports.size).toBe(5);
+    const next = new Store({ dataDir }); await next.init();
+    expect(next.get(records[0]!.slug)?.runtimeStatus).toBe("running");
+    expect(next.get(records[1]!.slug)?.runtimeStatus).toBe("stopped");
+    expect(next.get(gone.id)?.containerId).not.toBe(gone.slug);
+    expect(next.get(gone.id)?.containerId).toBe(store.get(gone.id)?.containerId);
+    expect(next.get(gone.id)?.runtimeStatus).toBe("stopped");
+    expect(router.last).toHaveLength(5);
+    const after = await registry();
+    await orch.reconcile(6);
+    expect((await registry()).equals(after)).toBe(true);
+    expect(engine.calls).toHaveLength(1);
+  });
+
+  it("does not mistake the confirmation read failing for a missing app", async () => {
+    const { engine, router, orch, registry, before, write } = await inventory(1);
+    vi.spyOn(engine, "state").mockResolvedValueOnce("missing").mockRejectedValueOnce(new Error("state unavailable"));
+    await expect(orch.reconcile(5)).rejects.toThrow("state unavailable");
+    expect(write).not.toHaveBeenCalled();
+    expect((await registry()).equals(before)).toBe(true);
+    expect(engine.calls).toEqual([]);
+    expect(router.synced).toEqual([]);
+  });
+
+  it("keeps the boot-time write barrier even on a stable inventory", async () => {
+    const { engine, router, orch, registry, before, write } = await inventory(3);
+    write.mockRejectedValueOnce(new Error("storage unavailable"));
+    await expect(orch.reconcile(5)).rejects.toThrow("storage unavailable");
+    expect((await registry()).equals(before)).toBe(true);
+    expect(router.synced).toEqual([]);
+    expect(engine.calls).toEqual([]);
+  });
+
+  it("rejects a later private-state failure even when every status agrees", async () => {
+    const { engine, router, orch, records, registry, before } = await inventory(3);
+    Object.assign(engine, { environment: async () => ({}) });
+    const load = orch.runtimeEnv.load.bind(orch.runtimeEnv);
+    orch.runtimeEnv.load = id => id === records[2]!.slug ? Promise.reject(new Error("cannot read private state")) : load(id);
+    await expect(orch.reconcile(5)).rejects.toThrow("cannot read private state");
+    expect((await registry()).equals(before)).toBe(true);
+    expect(router.synced).toEqual([]);
+    expect(engine.calls).toEqual([]);
+  });
+
+  it("retains the normal wake after validating a stopped always-on app", async () => {
+    const { engine, orch, store, records, router } = await inventory(2);
+    const first = records[0]!;
+    await store.update(first.id, { alwaysOn: true });
+    await orch.reconcile(5);
+    expect(engine.calls).toEqual(["start:" + first.slug]);
+    expect(first.runtimeStatus).toBe("running");
+    expect(router.last).toHaveLength(2);
+  });
+
+  it("routes an incomplete record through the serial path and omits the failed host", async () => {
+    const { engine, orch, store, records, router, write } = await inventory(3);
+    const first = records[0]!;
+    delete first.containerId;
+    await store.update(first.id, { runtimeStatus: "building" });
+    write.mockClear();
+    const state = vi.spyOn(engine, "state");
+    await orch.reconcile(5);
+    expect(first.runtimeStatus).toBe("failed");
+    expect(state).toHaveBeenCalledTimes(2);
+    expect(write).toHaveBeenCalledTimes(3);
+    expect(router.last).toEqual(records.slice(1).map(r => r.slug + ".test.invalid"));
+  });
+});

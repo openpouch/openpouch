@@ -658,6 +658,28 @@ export class Orchestrator {
     this.maintenance.delete(slug);
   }
 
+  /** Inspect only during boot. A mismatched inventory uses the original serial
+   * recovery path, which takes a fresh reading before any recreation. No
+   * mutations, route changes or background probes survive this preflight. */
+  private async unchangedInventory(records: DeploymentRecord[]): Promise<boolean> {
+    const ids = new Set<string>();
+    for (const rec of records) {
+      if (!rec.containerId || ids.has(rec.containerId) ||
+          (rec.runtimeStatus !== "running" && rec.runtimeStatus !== "stopped")) return false;
+      ids.add(rec.containerId);
+    }
+    const width = 4;
+    for (let i = 0; i < records.length; i += width) {
+      const group = records.slice(i, i + width);
+      const readings = await Promise.allSettled(group.map(async rec => this.engine.state(rec.containerId!)));
+      // Wait for the whole group. A failed read must never become "missing",
+      // even if another member of this group already needs serial recovery.
+      for (const reading of readings) if (reading.status === "rejected") throw reading.reason;
+      if (readings.some((v, j) => v.status !== "fulfilled" || v.value !== group[j]!.runtimeStatus)) return false;
+    }
+    return true;
+  }
+
   /** Boot reconciliation: rebuild port reservations, container existence, and routes. */
   async reconcile(now: number): Promise<void> {
     this.running.clear();
@@ -674,21 +696,25 @@ export class Orchestrator {
       await this.store.remove(shadow.id, { force: true });
       await this.discardRuntime(shadow.slug);
     }
-    for (const rec of this.store.list()) {
-      if (rec.kind !== "dynamic") continue;
+    const dynamic = this.store.list().filter(rec => rec.kind === "dynamic");
+    const unchanged = await this.unchangedInventory(dynamic);
+    for (const rec of dynamic) {
       if (rec.hostPort !== undefined) this.ports.reserve(rec.hostPort);
       if (!rec.containerId) {
         await this.store.update(rec.slug, { runtimeStatus: "failed" });
         continue;
       }
-      const state = await this.engine.state(rec.containerId);
+      const state = unchanged ? rec.runtimeStatus : await this.engine.state(rec.containerId);
       if (state !== "missing" && this.engine.environment) await this.getRuntimeEnv(rec);
+      // A stable boot still proves it can persist the full registry before
+      // accepting traffic. Rewriting the same snapshot per app adds no safety.
+      const persist = !unchanged || rec === dynamic[0];
       if (state === "running") {
         this.markRunning(rec.slug, rec);
-        await this.store.update(rec.slug, { runtimeStatus: "running" });
+        if (persist) await this.store.update(rec.slug, { runtimeStatus: "running" });
         this.lastSeen.set(rec.slug, now);
       } else if (state === "stopped") {
-        await this.store.update(rec.slug, { runtimeStatus: "stopped" });
+        if (persist) await this.store.update(rec.slug, { runtimeStatus: "stopped" });
       } else {
         // missing (box reboot): recreate the container; node_modules persists in the site dir.
         if (rec.startCmd && rec.hostPort !== undefined) {
