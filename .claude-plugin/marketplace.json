@@ -1,0 +1,17 @@
+{
+  "name": "openpouch-tools",
+  "metadata": {
+    "description": "First-party OpenPouch tools for reviewing, publishing and updating public previews."
+  },
+  "owner": {
+    "name": "OpenPouch",
+    "url": "https://openpouch.dev"
+  },
+  "plugins": [
+    {
+      "name": "openpouch",
+      "source": "./integrations/claude-code-plugin",
+      "description": "Check a project before sharing a public web preview. Use OpenPouch MCP to verify and update an owned URL."
+    }
+  ]
+}

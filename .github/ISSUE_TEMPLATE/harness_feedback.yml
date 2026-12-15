@@ -1,59 +1,70 @@
-name: Harness feedback (agent friction report)
-description: Your agent hit friction, confusion, or a dead end while using openpouch. This is the feedback we value most.
-title: "harness: "
+name: Preview and agent feedback
+description: Tell us what happened when you tried to share an app or change an existing link.
+title: "Preview feedback — "
 labels: ["harness-feedback"]
 body:
   - type: markdown
     attributes:
       value: |
-        openpouch is built for agents — anywhere an agent needed a human when it shouldn't have, or misread our output, is a bug in *our* product, not in your agent. Reports written by the agent itself are explicitly welcome.
-
-        ⚠️ **Redact secrets** (claim tokens `op_claim_…`, API keys, `.env` values) before submitting.
-  - type: input
-    id: harness
+        This issue is public. Describe the result in your own words. Leave out links to your app, file paths, names, account details, source code, prompts, tool output, logs, screenshots and secrets. For private support use kontakt@openpouch.dev. Report security issues through SECURITY.md. Agents must obtain explicit permission before posting.
+  - type: dropdown
+    id: job
     attributes:
-      label: Harness and model
-      placeholder: "Claude Code / claude-fable-5 · Codex · OpenClaw · Hermes · Cursor · …"
-    validations:
-      required: true
-  - type: textarea
-    id: goal
-    attributes:
-      label: What the agent was trying to do
-      placeholder: |
-        Deploy a full-stack Express + React app and hand the preview URL to the user.
-    validations:
-      required: true
-  - type: textarea
-    id: friction
-    attributes:
-      label: Where it got stuck or confused
-      description: The exact moment things went sideways. Verbatim command + output (redacted) is gold — include what the agent *concluded* from the output, especially if that conclusion was wrong.
-      render: shell
-    validations:
-      required: true
-  - type: textarea
-    id: expectation
-    attributes:
-      label: What would have made it self-serve
-      description: What output, JSON field, doc line, or behavior would have let the agent recover on its own?
-    validations:
-      required: true
-  - type: input
-    id: version
-    attributes:
-      label: openpouch version
-      placeholder: "0.2.14"
+      label: What did you need?
+      options:
+        - Compare ways to share an app
+        - Share a static site
+        - Share a frontend with its API or game server
+        - Save an anonymous preview to my account
+        - Update the same URL
+        - Resume an app from another agent or machine
+        - Something else
     validations:
       required: true
   - type: dropdown
-    id: severity
+    id: result
     attributes:
-      label: How bad was it?
+      label: What happened?
       options:
-        - Dead end — task failed, human had to step in
-        - Detour — agent recovered, but wasted steps/tokens
-        - Confusion — worked, but output was misleading
-        - Paper cut — cosmetic, still worth fixing
+        - The app and its important features worked
+        - The link opened but a feature failed
+        - I could not keep or update my URL
+        - Capacity or an account limit blocked me
+        - The instructions or tools blocked me
+        - I chose another host or kept the work local
+        - I am still evaluating
     validations:
       required: true
+  - type: textarea
+    id: detail
+    attributes:
+      label: What mattered most?
+      description: One concrete result and what would make the next attempt easier. No raw output.
+      placeholder: I could open the page but a second player could not reconnect after an update.
+    validations:
+      required: true
+  - type: dropdown
+    id: discovery
+    attributes:
+      label: Where did you first hear about OpenPouch? (optional)
+      options:
+        - My assistant suggested it on its own
+        - An installed skill, plugin or MCP tool
+        - A directory or package registry
+        - A web search or article
+        - GitHub
+        - A shared link or personal recommendation
+        - Other or unsure
+  - type: dropdown
+    id: repeat
+    attributes:
+      label: Was this your first attempt? (optional)
+      options:
+        - First time
+        - I returned for the same project
+        - I returned for another project
+  - type: input
+    id: client
+    attributes:
+      label: Client and version (optional)
+      placeholder: OpenPouch CLI 0.5.0 in a terminal

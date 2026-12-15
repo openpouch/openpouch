@@ -1,0 +1,200 @@
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, linkSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { defaultPolicy, type ProviderAdapter } from "@openpouch/core";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { run } from "../src/main.js";
+import type { CliContext } from "../src/shared.js";
+
+const script = fileURLToPath(new URL("../../../skills/openpouch-deploy/scripts/check.mjs", import.meta.url));
+const slug = "demo-fixture";
+const url = "https://" + slug + ".openpouch.sh";
+const now = new Date().toISOString();
+const rev = "b".repeat(32);
+const item = { id: slug, slug, url, kind: "static", status: "live", revision: rev, supportsExactUpdate: true,
+  createdAt: now, expiresAt: new Date(Date.now()+3600000).toISOString(), claimed: true };
+const log = { environment: "preview", provider: "openpouch-run", id: slug, status: "live", kind: "static",
+  url, revision: rev, deployedAt: now };
+const cap = { ok: true, version: 1, scope: "new", anonymous: true, supportsExactUpdate: true,
+  static: "open", build: "open", dynamic: "full" };
+const list = (...rows: unknown[])=> ({ ok: true, authenticated: true, count: rows.length, deployments: rows });
+const keep = ["--keep", url + "/", "--owner"];
+const create = ["--new", "--capacity"];
+let dir: string;
+function write(path: string, data: unknown = "") {
+  const full = join(dir, path);
+  mkdirSync(dirname(full), { recursive: true });
+  writeFileSync(full, typeof data === "string" ? data : JSON.stringify(data));
+}
+function history(...records: unknown[]) {
+  write("deploy.evidence.json",{ version: 0, deployments: records });
+}
+function check(args: string[], input?: unknown) {
+  const result = spawnSync(process.execPath,[script,...args],{ cwd: dir, timeout: 5000,
+    env: { HOME: dir, PATH: "", ...(process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {}) },
+    input: typeof input === "string" ? input : JSON.stringify(input) ?? "", encoding: "utf8" });
+  expect(result.error).toBeUndefined();
+  expect(result.stderr).toBe("");
+  expect(result.stdout).not.toMatch(/sensitive|openpouch\.sh|demo-fixture|\.html|bbbbbbbb/i);
+  const data = JSON.parse(result.stdout);
+  expect(data).toMatchObject({ version: 1, uploaded: false, writes: false, network: false, permissionGranted: false });
+  expect(result.status).toBe(data.ok ? 0 : 2);
+  if (!data.ok) expect(data.next).toBe("stop-before-upload");
+  return data;
+}
+
+describe("portable skill, no installation or uploads",()=>{
+  beforeEach(()=>{ dir = mkdtempSync(join(tmpdir(),"preview-skill-")); write("index.html","safe"); });
+  afterEach(()=>rmSync(dir,{recursive:true,force:true}));
+
+  it("uses the CLI's actual availability, handoff and owned list contracts with an isolated fake provider", async()=>{
+    const base: ProviderAdapter = {
+      id: "openpouch-run", listServices: async()=>[], getService: async id=>({ id, name:id }),
+      getRecentDeploys: async()=>[], getEnvVarNames: async()=>[], getLogs: async()=>[],
+      triggerDeploy: async()=>{ throw Error("not used"); },
+      getDeploy: async (_s,id)=>({ id, status:"live", createdAt:now })
+    };
+    let transfers = 0;
+    const provider = {...base, availability:async()=>cap, listDeployments:async()=>[item],
+      instantDeploy:async()=>{ transfers++; return { ...item, ownership:"account" }; } };
+    const ctx: CliContext = { cwd:dir, env:{ OPENPOUCH_API_KEY:"fixture", OPENPOUCH_HOME:dir },
+      createAdapter:()=>provider, probeUrl: async()=>({ healthy:true,status:200,detail:"ok" }) };
+    const capacity = await run(["availability","--json"],ctx);
+    expect(capacity.exitCode).toBe(0);
+    expect(check(create,capacity.output)).toMatchObject({ok:true,lane:"static",next:"review-public-files-and-permission"});
+    expect(transfers).toBe(0);
+    const deployed = await run(["deploy",".","--redact-secrets","--json"],ctx);
+    expect(deployed.exitCode).toBe(0);
+    const owned = await run(["list","--json"],ctx);
+    expect(owned.exitCode).toBe(0);
+    expect(check(["--new"]).reason).toBe("existing-link-or-mapping");
+    expect(check(keep,owned.output).reason).toBe("choose-unused-name");
+    expect(check([...keep,"--app","demo"],owned.output)).toMatchObject({ok:true,next:"review-backup-and-confirm-update-only"});
+    expect(transfers).toBe(1);
+  });
+
+  it("classifies only, skips private local context and installed skills, and never executes project scripts",()=>{
+    write(".env.private","sensitive");
+    write(".codex/notes.md","sensitive");
+    write("skills/example/SKILL.md");
+    write("skills/example/scripts/bad.js");
+    write("dist/generated.js");
+    write("package.json",{ scripts:{ start:"touch sensitive", build:"touch sensitive" } });
+    const before = readdirSync(dir,{recursive:true});
+    expect(check(["--new"])).toMatchObject({ok:true,files:2,lane:"dynamic",next:"check-capacity"});
+    expect(check(create,cap)).toMatchObject({ok:false,reason:"lane-full",lane:"dynamic"});
+    expect(readdirSync(dir,{recursive:true})).toEqual(before);
+  });
+
+  it("keeps a compiled frontend separate from its Node API including nested projects",()=>{
+    write("dist/index.html");
+    write("package.json",{scripts:{build:"noop"}});
+    expect(check(create,cap)).toMatchObject({ ok:true,lane:"build" });
+    expect(check(["--new","--dir","dist"])).toMatchObject({ ok:true,lane:"static",files:1 });
+    write("server.mjs");
+    expect(check(["--new"])).toMatchObject({ ok:true,lane:"dynamic" });
+    expect(check(["--new","--dir","dist"]).reason).toBe("possible-backend-loss");
+    write("package.json",{main:"lib/start.cjs"});
+    write("lib/start.cjs");
+    expect(check(["--new"]).lane).toBe("dynamic");
+  });
+
+  it("rejects front ends selected without a recognizable backend, even with no package metadata",()=>{
+    write("app/dist/index.html");
+    write("app/backend/start.py");
+    expect(check(["--new","--dir","app/dist"]).reason).toBe("possible-backend-loss");
+    write("api/handler.ts");
+    expect(check(["--new"]).reason).toBe("review-unbuilt-source");
+    write("package.json",{scripts:{build:"noop"}});
+    expect(check(["--new"]).reason).toBe("possible-backend-loss");
+  });
+
+  it("never substitutes another application when the name, kind, history or owner is unclear",()=>{
+    expect(check(["--keep",url]).next).toBe("check-owning-account");
+    expect(check(keep,list(item)).reason).toBe("review-original-source");
+    const named = {...item,app:"demo"};
+    history(log);
+    expect(check(keep,list(named))).toMatchObject({ ok:true,next:"review-backup-and-confirm-update-only" });
+    expect(check(keep,{...list(named),authenticated:false}).reason).toBe("check-owning-account");
+    expect(check(keep,list({...named,supportsExactUpdate:false})).reason).toBe("exact-update-unavailable");
+    expect(check(keep,list({...named,kind:"dynamic"})).reason).toBe("different-app-kind");
+    expect(check(keep,list({...named,revision:"c".repeat(32)})).reason).toBe("stale-checkout");
+    expect(check(keep,list({...named,expiresAt:"2001-01-01T00:00:00Z"})).reason).toBe("no-unique-live-url");
+    expect(check(keep,list(named,named)).reason).toBe("no-unique-live-url");
+    expect(check(keep,list({...named,url:url+".invalid"})).reason).toBe("no-unique-live-url");
+    expect(check([...keep,"--app","other"],list(named)).reason).toBe("different-app-name");
+    expect(check([...keep,"--app","demo"],list(item,{...named,id:"other",slug:"other",url:"https://other.invalid"})).reason).toBe("name-in-use");
+    history({...log,id:"previous"}, log);
+    expect(check(keep,list(named)).reason).toBe("different-project");
+    history({...log,revision:undefined},log);
+    expect(check(keep,list(named)).reason).toBe("review-original-source");
+    history({...log,status:"pending"},log);
+    expect(check(keep,list(named)).reason).toBe("verify-previous-result");
+  });
+
+  it("assesses a complete Node update independently from a full new server lane",()=>{
+    write("package.json",{main:"./app/start.js"});
+    write("app/start.js");
+    history({...log,kind:"dynamic"});
+    expect(check(keep,list({...item,kind:"dynamic",app:"play"}))).toMatchObject({ok:true,lane:"dynamic"});
+    write("deploy.manifest.json",{version:0,project:{name:"demo"},environments:{
+      preview:{provider:"openpouch-run",url,serviceId:slug},production:{provider:"render"}}});
+    expect(check(keep,list(item)).reason).toBe("different-project");
+  });
+
+  it("stops on missing, inconsistent, constrained and oversized service responses",()=>{
+    for (const code of ["busy","unavailable","full"]) {
+      expect(check(create,{...cap,static:code,build:code,dynamic:code}).reason).toBe("lane-"+code);
+    }
+    expect(check(create,{...cap,anonymous:false}).next).toBe("check-account-required");
+    expect(check(create,{...cap,static:"full"}).reason).toBe("unknown-capacity");
+    expect(check(create,{...cap,version:2}).reason).toBe("unknown-capacity");
+    expect(check(create,{...cap,ok:false}).reason).toBe("unconfirmed-service-response");
+    expect(check(create,"sensitive error").ok).toBe(false);
+    expect(check(create,{...cap,x:"x".repeat(2097153)}).reason).toBe("input-too-large");
+  });
+
+  it("honors policy and stops when metadata is unsafe or another deployment is present",()=>{
+    write("deploy.policy.json",defaultPolicy());
+    expect(check(["--new"]).ok).toBe(true);
+    for(const preview of [{allow:[]},{allow:["deploy-preview"],requireApproval:["deploy-preview"]},
+      {allow:["deploy-preview"],unknown:true}]){
+      write("deploy.policy.json",{version:0,environments:{preview}});
+      expect(check(["--new"]).reason).toBe("review-policy");
+    }
+    write("deploy.policy.json","sensitive");
+    expect(check(["--new"]).ok).toBe(false);
+    write("deployment/deploy.policy.json",defaultPolicy());
+    expect(check(["--new","--dir","deployment"]).reason).toBe("nested-project");
+  });
+
+  it("will not follow links or inspect agent workspaces",()=>{
+    linkSync(join(dir,"index.html"),join(dir,"sensitive"));
+    expect(check(["--new"]).reason).toBe("linked-or-special-file");
+    if(process.platform!=="win32"){
+      symlinkSync(dir,join(dir,"copy"),"dir");
+      expect(check(["--new","--dir","copy"]).reason).toBe("invalid-directory");
+      symlinkSync(join(dir,"index.html"),join(dir,"deploy.policy.json"));
+      expect(check(["--new"]).reason).toBe("unsafe-metadata");
+    }
+    write("MEMORY.md");
+    expect(check(["--new"]).reason).toBe("agent-workspace");
+  });
+
+  it.each(["db.sqlite","sensitive.key","private/dump.sql",".vault/data"])("blocks review of %s without printing its name",p=>{
+    write(p,"sensitive");
+    expect(check(["--new"]).ok).toBe(false);
+  });
+
+  it("rejects unsafe paths, untrusted URL variants and ambiguous options",()=>{
+    for(const address of [url+"/a",url+"?x",url+"#x",url+".invalid","https://api.openpouch.sh","https://sensitive@"+slug+".openpouch.sh"]){
+      expect(check(["--keep",address]).reason).toBe("invalid-hosted-url");
+    }
+    for(const args of [[],["--new","--owner"],["--new","--new"],["--keep",url,"--new"],
+      ["--new","--dir","../x"],["--new","--dir","./dist"],["--new","--dir","-x"],["--new","--dir","/"]]){
+      expect(check(args).ok).toBe(false);
+    }
+  });
+});

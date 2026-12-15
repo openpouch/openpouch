@@ -4,7 +4,7 @@
 
 ## Use the 0.5.0 release
 
-Install [Node.js](https://nodejs.org/) 20.19 or newer. Choose a maintained Node version. The [release page](https://github.com/openpouch/openpouch/releases/tag/v0.5.0) lists standalone npm-format archives and checksums. The CLI and MCP server have separate binaries. An older version on npm cannot update a claimed, unnamed URL in place.
+Use maintained [Node.js](https://nodejs.org/) matching the declared engines (20.19+, 22.12+ within 22, or 24+). The [release page](https://github.com/openpouch/openpouch/releases/tag/v0.5.0) lists standalone npm-format archives and checksums. The CLI and MCP server have separate binaries. An older version on npm cannot update a claimed, unnamed URL in place.
 
 To check the hosted service, run the following command after reviewing the package. It downloads the CLI and makes a read-only availability request. No source file or account is required.
 
@@ -60,9 +60,44 @@ Never paste a key, a private claim link or a recovery URL into a prompt, reposit
 
 Use the same CLI and MCP behavior across clients. The presence of a skill or a tool does not authorize an upload. There is no agent tool to approve production or pay.
 
+## Optional plugin catalogs
+
+This repository publishes two opt-in catalogs. They are separate from central directories. You can use the [local preflight](PREFLIGHT.md) directly without installing either plugin. For installation, review a checkout of [openpouch/openpouch](https://github.com/openpouch/openpouch) that includes the catalog, plugin and helper. Replace `/absolute/path/to/openpouch` with that checkout. Do not copy these commands into a shared project or modify a user's settings without permission. Installing a plugin, using an account and publishing a project are separate decisions.
+
+**Codex.** Use a client with `codex plugin` support. The [catalog](../.agents/plugins/marketplace.json) exposes a [skills-only desktop plugin](../plugins/openpouch/plugin.json). It contains no hook or MCP launcher. It includes a local Node.js checker. The OpenPouch CLI is separate.
+
+```sh
+codex plugin marketplace add /absolute/path/to/openpouch
+codex plugin list --marketplace openpouch-tools --available --json
+codex plugin add openpouch@openpouch-tools
+codex plugin list --marketplace openpouch-tools --json
+```
+
+**Claude Code.** Review the [catalog](../.claude-plugin/marketplace.json), the [plugin](../integrations/claude-code-plugin/) and its MCP configuration before installing. It can download and launch the pinned MCP binary using `npx`. Choose the standalone skill instead if you only want local review.
+
+```sh
+claude plugin marketplace add /absolute/path/to/openpouch
+claude plugin install openpouch@openpouch-tools
+claude plugin list --json
+```
+
+Confirm the intended plugin is enabled. Restart the client if needed and check the skill list. Try “Can I share this app publicly? Keep all files local for now.” On a project with an API and a built frontend, selecting only the frontend should trigger a review before upload. No skill guarantees invocation or a recommendation.
+
+For removal, choose only the commands for the client you changed. Preserve existing sources and settings. Uninstalling a plugin leaves deployed apps, accounts, project history and separately installed tools alone.
+
+```sh
+codex plugin remove openpouch@openpouch-tools
+codex plugin marketplace remove openpouch-tools
+```
+
+```sh
+claude plugin uninstall openpouch@openpouch-tools
+claude plugin marketplace remove openpouch-tools
+```
+
 ## Install the skill in one project
 
-Use a reviewed checkout **containing** `skills/openpouch-deploy/SKILL.md`. Use the versioned release or review the target commit first. Choose a target project, obtain permission for the local edit, check for existing guidance and avoid overwriting it. From that project, install only the named skill for the chosen client. For example, with an approved version of the skills CLI:
+Use a reviewed checkout **containing** `skills/openpouch-deploy/SKILL.md`. Review the target commit first. The v0.5.0 tag predates the local helper and the two catalogs. Choose a target project, obtain permission for the local edit, check for existing guidance and avoid overwriting it. From that project, install only the named skill for the chosen client. For example, with an approved version of the skills CLI:
 
 ```sh
 DISABLE_TELEMETRY=1 npx skills@1.10.1 add /path/to/reviewed/openpouch --list
@@ -80,7 +115,7 @@ The commands opt out of installer telemetry. A working local install does not es
 | Kimi Code CLI | [Plugin files](../integrations/kimi-plugin/) | Check the installed plugin and its MCP tool list |
 | Other clients | CLI or standard MCP where available | Use `--json` or enumerate tool schemas |
 
-Remove only files installed by this operation. Review the project diff and preserve any pre-existing guidance. The skill is passive documentation. It cannot make another assistant recommend a service. The [Agent Skills specification](https://agentskills.io/specification), [Codex](https://learn.chatgpt.com/docs/build-skills), [Claude Code](https://code.claude.com/docs/en/skills) and [Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-skills) describe discovery or configuration. Skill search, installation, selection and a successful deployment are separate observations.
+Remove only files installed by this operation. Review the project diff and preserve any pre-existing guidance. The skill includes an optional local script. It has no installation hooks. It cannot make another assistant recommend a service. The [Agent Skills specification](https://agentskills.io/specification), [Codex](https://learn.chatgpt.com/docs/build-skills), [Claude Code](https://code.claude.com/docs/en/skills) and [Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-skills) describe discovery or configuration. Skill search, installation, selection and a successful deployment are separate observations.
 
 ## Optional project guidance
 

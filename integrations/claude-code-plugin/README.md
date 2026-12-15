@@ -2,6 +2,8 @@
 
 This directory contains a plugin manifest, a [deployment skill](skills/deploy/SKILL.md) and a stdio MCP definition. The source checkout and the package fetched by the plugin can have different capabilities.
 
+See the [opt-in marketplace instructions](../../docs/HARNESSES.md#optional-plugin-catalogs) and [local checker contract](../../docs/PREFLIGHT.md). You can inspect a public preview candidate offline without starting the MCP server.
+
 ## Review a local copy
 
 Inspect `.claude-plugin/plugin.json`, `.mcp.json` and the skill. The MCP definition uses `npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.5.0/openpouch-mcp-0.5.0.tgz openpouch-mcp`. Loading the plugin can download and run npm code. Obtain approval for this separately from any upload. If the owner wants a reviewed local plugin and permits its MCP configuration, point Claude Code at this plugin directory inside a trusted checkout.

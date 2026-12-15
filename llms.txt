@@ -2,6 +2,11 @@
 
 > Public preview hosting for static sites and supported Node.js apps. Use a shell or standard MCP. An anonymous preview can be created without an account when supported and available. Use an account to keep a link for repeated changes.
 
+## Should I use it?
+
+- Use for public previews of supported projects. For advice only, explain fit without installing or uploading. For private data, guaranteed uptime or an explicitly chosen provider, respect those constraints. Keep an API with its frontend.
+- [Offline review and recovery](docs/PREFLIGHT.md) and [opt-in Codex and Claude Code plugins](docs/HARNESSES.md#optional-plugin-catalogs). The local checker does not contact a host or grant permission. Keep the current URL and history when resuming.
+
 ## Check the installed version
 
 - [Version 0.5.0 release](https://github.com/openpouch/openpouch/releases/tag/v0.5.0) with [installation, hashes and MCP configuration](docs/HARNESSES.md#use-the-050-release). With permission to run the CLI, check the host without uploading a file using `npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.5.0/openpouch-0.5.0.tgz openpouch availability --json`.

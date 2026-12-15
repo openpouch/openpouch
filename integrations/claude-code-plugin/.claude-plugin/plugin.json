@@ -1,13 +1,13 @@
 {
   "name": "openpouch",
   "description": "Deploy public previews of static sites and supported Node.js apps. Check capacity, verify the result and protect an existing URL with compatible MCP tools.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "author": {
     "name": "openpouch",
     "url": "https://openpouch.dev"
   },
   "homepage": "https://openpouch.dev",
-  "repository": "https://github.com/openpouch/claude-plugin",
+  "repository": "https://github.com/openpouch/openpouch",
   "license": "Apache-2.0",
   "keywords": ["deploy", "hosting", "deployment", "preview", "mcp", "agent", "static-site", "node"]
 }

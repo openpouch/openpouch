@@ -20,6 +20,13 @@ function verifyMetadataRules() {
   const omit = names(cli,"LOCAL_ONLY"), reject = names(daemon,"PRIVATE_PROJECT_NAMES");
   const clientOnly = new Set([".ds_store",".github",".gitignore",".turbo","node_modules"]);
   const policy = source => source.match(/function localContext\([\s\S]*?\n\}/)?.[0];
+  const helper = read("skills/openpouch-deploy/scripts/check.mjs");
+  const block = helper.split("const omitted = new Set((")[1]?.split(').split(" "));')[0];
+  const helperOmit = block?.match(/"[^"]*"/g)?.map(group => JSON.parse(group)).join("").split(" ").sort();
+  if (JSON.stringify(omit) !== JSON.stringify(helperOmit) ||
+      JSON.stringify(names(cli,"ROOT_OUTPUT")) !== JSON.stringify(names(helper,"ignoreAtRoot"))) {
+    throw new Error("Offline review and CLI omission sets must agree");
+  }
   const docs = read("docs/INSTANT-LANE.md").split("omit the following exact basenames.")[1]
     ?.split("```text\n")[1]?.split("\n```")[0]?.split("\n")?.sort();
   if (!policy(cli) || policy(cli) !== policy(daemon) ||
@@ -76,14 +83,35 @@ function verifySkillCopies() {
     throw new Error("Missing portable skill metadata");
   }
   for (const [file, name] of [
+    ["plugins/openpouch/skills/openpouch-deploy", "openpouch-deploy"],
     ["integrations/claude-code-plugin/skills/deploy", "deploy"],
     ["integrations/claude-code/skills/openpouch-deploy", "openpouch-deploy"],
     ["integrations/kimi-plugin/skills/deploy", "deploy"],
     ["integrations/openclaw/openpouch-deploy", "openpouch-deploy"],
   ]) {
-    if (skill(file + "/SKILL.md") !== main.replace("name: openpouch-deploy", "name: " + name)) {
+    if (skill(file + "/scripts/check.mjs") !== skill("skills/openpouch-deploy/scripts/check.mjs") ||
+        skill(file + "/SKILL.md") !== main.replace("name: openpouch-deploy", "name: " + name)) {
       throw new Error("Skill differs from canonical source at " + file);
     }
+  }
+}
+function verifyCatalogs() {
+  const read = p => readFileSync(entry(p), "utf8").replace(/\r\n/g, "\n");
+  const meta = p => JSON.parse(read(p));
+  const plugin = meta("plugins/openpouch/plugin.json");
+  const desktop = meta(".agents/plugins/marketplace.json");
+  const claude = meta(".claude-plugin/marketplace.json");
+  const target = desktop.plugins[0];
+  const settings = plugin.extensions?.["com.openai"];
+  if (![desktop, claude].every(m => m.name === "openpouch-tools" && m.plugins.length === 1 && m.plugins[0].name === "openpouch")
+      || target.source.source !== "local" || target.source.path !== "./plugins/openpouch"
+      || target.policy.installation !== "AVAILABLE" || target.policy.authentication !== "ON_INSTALL"
+      || claude.plugins[0].source !== "./integrations/claude-code-plugin"
+      || plugin.name !== target.name || plugin.$schema !== "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
+      || settings?.requires_local_executor !== true || settings.hooks || settings.apps || settings.mcpServers
+      || settings.interface?.displayName !== "OpenPouch" || !read("docs/PREFLIGHT.md").includes("--capacity")
+      || read("skills/openpouch-deploy/agents/openai.yaml") !== read("plugins/openpouch/skills/openpouch-deploy/agents/openai.yaml")) {
+    throw new Error("Unexpected preview catalog or plugin configuration");
   }
 }
 function cli(path) {
@@ -213,6 +241,7 @@ try {
   verifyMetadataRules();
   verifyDiscovery();
   verifySkillCopies();
+  verifyCatalogs();
   cli("packages/cli/bin/openpouch.js");
   cli("release/openpouch/openpouch.js");
   await mcp("packages/mcp/bin/openpouch-mcp.js");

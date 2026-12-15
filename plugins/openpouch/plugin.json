@@ -1,0 +1,40 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "openpouch",
+  "version": "0.1.0",
+  "description": "Check a web project locally before sharing it as a public preview. Plan a static or Node.js deployment or an update at the same OpenPouch URL.",
+  "author": {
+    "name": "OpenPouch",
+    "url": "https://openpouch.dev"
+  },
+  "homepage": "https://openpouch.dev",
+  "repository": "https://github.com/openpouch/openpouch",
+  "license": "Apache-2.0",
+  "keywords": [
+    "deployment",
+    "preview",
+    "static-site",
+    "nodejs",
+    "same-url"
+  ],
+  "extensions": {
+    "com.openai": {
+      "requires_local_executor": true,
+      "interface": {
+        "displayName": "OpenPouch",
+        "shortDescription": "Check a web app before sharing a public link",
+        "longDescription": "Review a local project, check preview capacity and keep the original URL when updating an owned app. The local check works offline. Publishing requires user permission and the OpenPouch CLI or a compatible client.",
+        "developerName": "OpenPouch",
+        "category": "Developer Tools",
+        "websiteURL": "https://openpouch.dev",
+        "privacyPolicyURL": "https://openpouch.dev/privacy",
+        "termsOfServiceURL": "https://openpouch.dev/terms",
+        "defaultPrompt": [
+          "Check whether I can share this app as a public preview. Keep my files local for now.",
+          "Can I update this game at the same URL without losing the multiplayer server?",
+          "What would I need to verify before sending this link to a client?"
+        ]
+      }
+    }
+  }
+}

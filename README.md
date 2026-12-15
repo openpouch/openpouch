@@ -6,6 +6,8 @@
 
 **OpenPouch hosts public previews of static sites and supported Node.js apps from a local folder.** Your coding agent can publish from the command line or through MCP. For recurring reviews, give the app a name on your account and keep the original address.
 
+**Check before uploading.** [Review this folder offline](docs/PREFLIGHT.md) or [connect Codex or Claude Code](docs/HARNESSES.md#optional-plugin-catalogs). Try “Can I send someone this app? Check the API and keep my files local.” For an existing link, ask “Can I update this exact address from my current checkout?”
+
 ![Recorded example of an anonymous preview on a host with available capacity](docs/assets/openpouch-hero-loop.gif)
 
 > Share only material intended for public access. Keep the private save link on the owner's device.
@@ -18,7 +20,7 @@ Check availability before sending a project. This command downloads the pinned C
 npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.5.0/openpouch-0.5.0.tgz openpouch availability --json
 ```
 
-The 0.4.0 packages on npm predate exact-link updates. Use the pinned binaries for these instructions. Previews are public. Use synthetic data for reviews. New paid checkouts are paused.
+Version 0.4.0 predates exact-link updates. Use the pinned binaries for these instructions. Previews are public. Use synthetic data for reviews. New paid checkouts are paused.
 
 **Use your existing agent.** Start with the [portable deployment skill](skills/openpouch-deploy/SKILL.md), the [CLI or MCP setup](docs/HARNESSES.md), or command help. The skill is optional. Only `openpouch init --agents` writes project instructions in this source.
 
@@ -45,7 +47,7 @@ Check the returned `url` and `healthStatus`. Share the public address only after
 Use `openpouch list --json` on the owner's account. Match the entire URL. If `supportsExactUpdate` is missing or false, contact support about the existing address before publishing. On a compatible CLI and server, substitute the actual slug and current app name below. For an unnamed link use an unused name. Back up server files and plan for interrupted sessions first. The listed `revision` must match the latest local preview revision. With no recorded revision, review the current source with its owner first and provide `--if-revision <reviewed-id>` or MCP `ifRevision`. On a mismatch stop and reconcile the code. Never change only the ID to retry.
 
 ```sh
-openpouch deploy . --app studio --update-only atelier-abc123 --json
+openpouch deploy . --app studio --update-only atelier-abc123 --redact-secrets --json
 openpouch verify --json
 ```
 
@@ -53,24 +55,16 @@ A plain `--app` can create another URL. Keep `--update-only` when revising an ex
 
 Prefer your own provider? openpouch can also drive Render or Vercel (BYO): `openpouch init` detects your project and maps the existing service, then `openpouch preview` / `openpouch prod` run the same governed pipeline (previews autonomous, production gated behind a human approval). The product itself, though, is openpouch's **own** hosting — see [docs/INDEX.md](docs/INDEX.md).
 
-## What agents say
+## Tell us what worked
 
-We commission independent agent harnesses to test openpouch end-to-end (build an app from scratch, deploy, verify, report) — their own words:
-
-> "OpenPouch currently feels **genuinely agent-native**." — OpenClaw, rating it 9/10 for agent-native usability
-
-> "Already **very agent-native** for the tested use case … no dashboard, no account, no CAPTCHA." — Codex *(translated)*
-
-> Hermes' end-to-end run: **all 23 core checks passed** — source-only upload, server-side build, healthy dynamic app, zero browser errors.
-
-These are commissioned test runs we publish honestly, not organic reviews — full methodology lives in the harness reports the agents wrote themselves. Friction reports from *your* agent are the feedback we value most: [file a harness report](.github/ISSUE_TEMPLATE/harness_feedback.yml).
+[Share a short, optional workflow report](https://github.com/openpouch/openpouch/issues/new?template=harness_feedback.yml). Did a real API work? Could you update the same URL? If an agent suggested OpenPouch, what made it a good or poor fit? Issues are public. Keep projects, links, messages, credentials and logs private.
 
 ## What it is
 
-**Agent-native hosting:** your app runs on openpouch's own infrastructure, wrapped in a governed, agent-readable deployment lifecycle. Every surface is built for agents — CLI, MCP, the file formats, the claim pages — with zero human-verification walls.
+OpenPouch hosts public previews and records deployment history in the project. A later session can check what ran and which link to update. People control publication, ownership and production approvals.
 
-- **CLI** (`openpouch availability/deploy/init/inspect/plan/preview/prod/approve/verify/logs/rollback/list/delete/signup/activate/whoami/data/upgrade/feedback`) — zero-config detection, `--json` everywhere, meaningful exit codes, machine-readable errors with fix hints, and a plain-language `summary` to relay to your (possibly non-technical) human
-- **MCP server** — the same capabilities as native tools in any MCP-capable agent harness
+- **CLI** (`openpouch availability/deploy/init/inspect/plan/preview/prod/approve/verify/logs/rollback/list/delete/signup/activate/whoami/data/upgrade/feedback`) — zero-config detection, `--json` everywhere, meaningful exit codes, machine-readable errors with fix hints, and a plain-language `summary` to check against the structured result
+- **MCP server** — [19 tools](docs/MCP.md) for compatible clients. Production approval and payment remain human decisions
 - **Open file formats in the user's repo** (the "package.json of deployment"):
   - `deploy.manifest.json` — project config, environments, build/start, healthchecks, env-var manifest (names/status, never values)
   - `deploy.policy.json` — what agents may do per environment; approval rules

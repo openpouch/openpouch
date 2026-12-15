@@ -1,0 +1,20 @@
+{
+  "name": "openpouch-tools",
+  "interface": {
+    "displayName": "OpenPouch"
+  },
+  "plugins": [
+    {
+      "name": "openpouch",
+      "source": {
+        "source": "local",
+        "path": "./plugins/openpouch"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

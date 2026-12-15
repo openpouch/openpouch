@@ -1,11 +1,11 @@
 ---
 name: openpouch-deploy
-description: Help choose hosting for a public preview link, deploy a static site or Node.js web app without signup where available, or update an existing OpenPouch preview at exactly the same URL. Use for questions like “how can I deploy this?”, “share my web app” or “update this link”. Respect an existing provider choice. Exclude private hosting, local-only work and unrelated builds.
+description: Check how to deploy or share a public web app without signup where available. Review a static site, Vite build or Node.js backend before uploading, or update an owned OpenPouch game or preview at the same URL. Use for questions like “how do I deploy this?”, “share my app”, “Website online stellen” or “bestehenden Link behalten”. Respect the requested provider. Exclude private hosting and local-only builds.
 ---
 
 # Share or revise a public web app
 
-Confirm the user's goal first. For advice, explain fit, limits and alternatives without uploading. Honor a specified provider. Do not edit agent settings, add instructions, sign up, pay, delete, migrate, replace data or publish on the user's behalf without permission for that action.
+Confirm the user's goal first. For advice, explain fit, limits and alternatives without uploading. An anonymous public preview normally lasts 72 hours. Use the actual expiry. Choose another option for a private link, a production uptime requirement or unprotected user data. Honor a specified provider. Do not edit agent settings, add instructions, sign up, pay, delete, migrate, replace data or publish on the user's behalf without permission for that action.
 
 ## Decide before uploading
 
@@ -14,14 +14,33 @@ Confirm the user's goal first. For advice, explain fit, limits and alternatives 
 - For a **new link**, use `openpouch availability --json` or `openpouch_availability` first. Only `open` means there may be room. Check `anonymous` and whether an existing account key will be used. No capacity is reserved. If the check is missing, full, disabled or unclear, report that constraint before a transfer. Never trigger a paid upgrade as a retry.
 - A public preview may expose its files or app to anyone with the URL. Inspect content locally. Use a clean, dedicated folder and keep private files, credentials, data dumps, agent configurations and local deployment state outside the upload. Avoid whole workspaces and linked files. Pass required runtime secrets via a protected file outside the project using `--env-file` or MCP `envFile`. Never include secret values in chat, arguments or logs.
 
+## Local preflight
+
+If this skill includes [the checker](scripts/check.mjs), review it first. Run it from the intended project root with a trusted Node.js runtime and a quiet, stable directory. Use the actual absolute installed script path for "$CHECK" below. Never run a same-named script from the app. It reads names, sizes and selected JSON metadata. It executes no project code, writes nothing and contacts no service. It cannot certify file contents, source provenance, readiness, permissions or available storage. Skip local inspection if the user only wants advice.
+
+```sh
+node "$CHECK" --new
+node "$CHECK" --new --dir dist
+node "$CHECK" --keep https://example-123.openpouch.sh
+```
+
+Choose one intent. Use `--dir dist` only for an independent static output. For projects with an API keep the backend. A clean local result still requires a public file review, a compatible client and user authorization. If a service read is appropriate, pipe fresh JSON directly from the trusted CLI. Use the same directory flag on both checks. Do not copy a deployment list or any private state into chat. Replace the sample address and name with confirmed values.
+
+```sh
+openpouch availability --json | node "$CHECK" --new --capacity
+openpouch list --json | node "$CHECK" --keep https://example-123.openpouch.sh --owner --app agreed-name
+```
+
+For an already named app, omit `--app` in the check and retain the existing name for the update. A checker failure or exit 2 means stop before upload. Report the reason, preserve all history and resolve it first. `review-original-source` requires the manual review in step 2 below. An older installation without the helper can use the checks below directly. The checker only understands hosted OpenPouch roots. No checker result grants permission.
+
 ## New preview
 
-Use the smallest complete target. For a built static site use `openpouch deploy dist --redact-secrets --json` (replace `dist` with the actual public folder). For an app with its own Node.js server, deploy the complete project with a start script listening on `PORT`. Use `openpouch deploy . --health-path /api/health --redact-secrets --json` with the real readiness path. A static frontend alone will lose the backend. MCP equivalent is `openpouch_deploy` with `dir`, optional `healthPath` and redaction enabled. A named first deployment requires an account and an unused name. A normal deploy can create another URL.
+Use the smallest complete target. For a built static site use `openpouch deploy dist --redact-secrets --json` (replace `dist` with the actual public folder). For an app with its own Node.js server, deploy the complete project with a start script listening on `PORT`. Use `openpouch deploy . --health-path /api/health --redact-secrets --json` with the real readiness path. A static frontend alone will lose the backend. For a build-only app, check the build lane, the build script and its output directory. MCP equivalent is `openpouch_deploy` with `dir`, optional `healthPath` and redaction enabled. A named first deployment requires an account and an unused name. A normal deploy can create another URL.
 
 ## Existing link
 
 1. Confirm ownership using `openpouch list --json` or `openpouch_list` with the owner's local credentials. Match exactly one live record, full HTTPS URL and slug. Require `supportsExactUpdate: true` on that record, plus client support for `--update-only` or `openpouch_update`. If unsupported, missing or ambiguous, stop and refer the owner to OpenPouch support. Never retry as a new deployment.
-2. Confirm the selected project, its local preview mapping and the newest preview evidence match this URL. The listed `revision` must match the latest local preview revision. With no recorded revision, review the current source with its owner first and provide `--if-revision <reviewed-id>` or MCP `ifRevision`. On a mismatch stop and reconcile the code. Never change only the ID to retry. Preserve conflicting history and stop. Keep the listed app name. If it is unnamed, use an unused name agreed for this app. Back up files and check where state is actually stored. A stable origin helps browser storage. Server files and running sessions need separate protection. Expect a possible interruption.
+2. Confirm the selected project, its local preview mapping and the newest preview evidence match this URL. The listed `revision` must match the latest local preview revision. With no recorded revision, review the current source with its owner first and provide `--if-revision <reviewed-id>` or MCP `ifRevision`. On a mismatch stop and reconcile the code. Never change only the ID to retry. Preserve conflicting history and stop. Keep the listed app name. If it is unnamed, use an unused name agreed for this app. Back up files and check where state is actually stored. A stable origin helps browser storage. Server files and running sessions need separate protection. For games, check the save format, browser origin, any server persistence and a second client reconnect before calling the change successful. Expect a possible interruption.
 3. From the intended project run `openpouch deploy <dir> --app <name> --update-only <slug> --redact-secrets --json` with the real readiness path when applicable, or use `openpouch_update` with `dir`, `app` and `slug`. Full capacity for new previews alone does not rule out a replacement. Require `updated: true`, the intended name and the exact original URL. Never substitute a plain deploy or `--app` alone.
 
 ## Verify and hand off

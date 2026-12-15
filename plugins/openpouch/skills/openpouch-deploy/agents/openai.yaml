@@ -1,0 +1,4 @@
+interface:
+  display_name: "OpenPouch Preview"
+  short_description: "Check preview hosting and revise an existing link"
+  default_prompt: "Use $openpouch-deploy to check if this web app can be shared as a public preview. Preserve an existing URL and wait for permission before uploading."
