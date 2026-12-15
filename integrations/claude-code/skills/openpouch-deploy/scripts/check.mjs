@@ -33,6 +33,37 @@ const fileLimit = 2 * 1024 * 1024;
 function check(ok, code) {
   if (!ok) fail(code);
 }
+// Refuse ambiguous JSON. JSON.parse alone silently keeps the last occurrence,
+// even when one spelling of a duplicate member uses a Unicode escape.
+function parseDocument(source) {
+  const item = JSON.parse(source);
+  const stack = [];
+  for (const token of source.matchAll(/"(?:\\[\s\S]|[^"\\])*"\s*:?|[{}[\]]/g)) {
+    const t = token[0];
+    if (t === "{" || t === "[") {
+      check(stack.length < 64, "input-too-deep");
+      stack.push(t === "{" ? new Set() : null);
+    } else if (t === "}" || t === "]") {
+      stack.pop();
+    } else if (t.endsWith(":")) {
+      const key = JSON.parse(t.slice(0,-1));
+      const keys = stack.at(-1);
+      check(keys && !keys.has(key), "duplicate-field");
+      keys.add(key);
+    }
+  }
+  return item;
+}
+function hostedSlug(url) {
+  if (!text(url) || !plain(url)) return;
+  const slug = url.match(/^https:\/\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.openpouch\.sh$/)?.[1];
+  return slug && !reserved.has(slug) ? slug : undefined;
+}
+function utc(s) {
+  if (!text(s) || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(s)) return false;
+  const time = Date.parse(s);
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0,19) === s.slice(0,19);
+}
 async function metadata(path) {
   try { return await lstat(path); }
   catch (error) { if (error.code === "ENOENT") return undefined; throw error; }
@@ -54,7 +85,7 @@ async function localJSON(path) {
       used += bytesRead;
     }
     check(used === stat.size, "changed-metadata");
-    const data = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, used)));
+    const data = parseDocument(new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, used)));
     check(object(data), reason);
     return data;
   } finally { await file.close(); }
@@ -68,7 +99,7 @@ async function stdinJSON() {
     check(size <= fileLimit, "input-too-large");
     chunks.push(chunk);
   }
-  const value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
+  const value = parseDocument(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
   check(object(value) && value.ok === true, "unconfirmed-service-response");
   return value;
 }
@@ -169,9 +200,9 @@ async function inspectTree(target) {
   }
   return lane;
 }
-async function handoff(keep, slug) {
+async function handoff(keep, slug, resume) {
   const entries = (await readdir(root)).map(n=>n.toLowerCase());
-  if (!keep && entries.some(n=>projectState.includes(n) && n!=="deploy.policy.json")) fail("existing-link-or-mapping");
+  if (!keep && !resume && entries.some(n=>projectState.includes(n) && n!=="deploy.policy.json")) fail("existing-link-or-mapping");
   const policy = await localJSON(join(root,"deploy.policy.json"));
   check(!entries.includes("deploy.policy.json") || policy, "changed-metadata");
   if (policy !== undefined) {
@@ -190,9 +221,14 @@ async function handoff(keep, slug) {
       (rule.requireApproval === undefined || (Array.isArray(rule.requireApproval) && !rule.requireApproval.includes("deploy-preview"))),
       "review-policy");
   }
-  if (!keep) return undefined;
+  if (!keep && !resume) return {};
   const manifest = await localJSON(join(root,"deploy.manifest.json"));
   check(!entries.includes("deploy.manifest.json") || manifest, "changed-metadata");
+  if (resume) {
+    keep=manifest?.environments?.preview?.url;
+    slug=hostedSlug(keep);
+    check(slug, "confirm-original-link");
+  }
   if (manifest !== undefined) {
     const env = manifest.environments;
     check(manifest.version===0 && text(manifest.project?.name) && object(env) && Object.keys(env).length===1 && env.preview?.provider==="openpouch-run" &&
@@ -200,17 +236,51 @@ async function handoff(keep, slug) {
   }
   const evidence = await localJSON(join(root,"deploy.evidence.json"));
   check(!entries.includes("deploy.evidence.json") || evidence, "changed-metadata");
-  if (!evidence) return undefined;
+  if (!evidence) {
+    check(!resume, "confirm-original-link");
+    return { keep, slug };
+  }
   check(evidence.version===0 && Array.isArray(evidence.deployments) &&
     evidence.deployments.every(d=>object(d) && text(d.id) && ["preview","production","staging"].includes(d.environment) &&
-      ["render","vercel","openpouch-run"].includes(d.provider) && text(d.deployedAt) && Number.isFinite(Date.parse(d.deployedAt)) &&
+      ["render","vercel","openpouch-run"].includes(d.provider) && utc(d.deployedAt) &&
       ["live","failed","rolled-back","superseded","pending"].includes(d.status)), "invalid-evidence");
   const latest = evidence.deployments.find(d => d.environment === "preview");
-  if (!latest) return undefined;
+  if (!latest) {
+    check(!resume, "confirm-original-link");
+    return { keep, slug };
+  }
   check(latest.id===slug && latest.url===keep && latest.provider==="openpouch-run", "different-project");
   check(latest.status==="live" && latest.healthStatus!=="pending", "verify-previous-result");
   check(latest.revision===undefined || revision(latest.revision), "invalid-evidence");
-  return latest;
+  if (resume) {
+    check(["static","dynamic"].includes(latest.kind), "confirm-original-link");
+    check(revision(latest.revision), "review-original-source");
+    // Hint at what needs review without disclosing paths or adapting commands.
+    const expected=manifest.healthcheck?.path;
+    if (expected!==undefined || latest.healthPath!==undefined || manifest.healthcheck!==undefined) {
+      check(text(expected) && expected===latest.healthPath && expected.length<=2048 &&
+        /^\/(?![\/\\])[^\s#\\]*$/.test(expected), "check-readiness-path");
+    }
+    check(latest.healthStatus===undefined || ["healthy","degraded","unverified"].includes(latest.healthStatus),
+      "verify-previous-result");
+    // Record order is authoritative. Never silently search farther back to
+    // find a more convenient matching address or an older accepted revision.
+    check(evidence.deployments.every(d=>d.environment!=="preview" ||
+      Date.parse(d.deployedAt)<=Date.parse(latest.deployedAt)), "ambiguous-history");
+    check(!evidence.deployments.some(d=>d!==latest && d.environment==="preview" &&
+      Date.parse(d.deployedAt)===Date.parse(latest.deployedAt) &&
+      (d.id!==latest.id || d.provider!==latest.provider || d.url!==latest.url || d.revision!==latest.revision)),
+      "ambiguous-history");
+    // Multiple preview origins in one directory can mean that an earlier
+    // update already created another URL. Require an explicit decision.
+    check(evidence.deployments.every(d=>d.environment!=="preview" ||
+      (d.id===latest.id && d.provider===latest.provider && d.url===latest.url)), "multiple-preview-links");
+    output.addressSource="manifest-and-evidence";
+    output.previousHealth=["healthy","degraded","unverified"].includes(latest.healthStatus)?latest.healthStatus:"unknown";
+    output.customCheck=!!manifest.healthcheck?.path || !!latest.healthPath;
+    output.confirmOriginalAddress=true;
+  }
+  return { keep, slug, local:latest };
 }
 async function keepLink(url, slug, local, list, app, lane) {
   check(list.authenticated===true && Array.isArray(list.deployments) && list.count===list.deployments.length &&
@@ -218,40 +288,41 @@ async function keepLink(url, slug, local, list, app, lane) {
   const found=list.deployments.filter(d=>d.id===slug || d.slug===slug || d.url===url);
   const item=found[0];
   check(found.length===1 && item.id===slug && item.slug===slug && item.url===url && item.status==="live" &&
-    text(item.expiresAt) && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(item.expiresAt) &&
+    utc(item.expiresAt) &&
     Date.parse(item.expiresAt)>Date.now(), "no-unique-live-url");
   check(item.supportsExactUpdate===true && revision(item.revision), "exact-update-unavailable");
   const kind=lane==="dynamic" ? "dynamic" : "static";
   check(item.kind===kind && (local?.kind===undefined || local.kind===kind), "different-app-kind");
   check(item.app===undefined || validApp(item.app), "check-app-name");
   if (item.app && app!==undefined) check(item.app===app,"different-app-name");
+  if (output.intent==="resume") output.nameSource=item.app?"account":app?"proposed":"missing";
   const desired=item.app ?? app;
   if (desired!==undefined) check(!list.deployments.some(d=>d!==item && d.app===desired),"name-in-use");
   if (!local?.revision) fail("review-original-source");
   check(local.revision===item.revision,"stale-checkout");
   check(desired!==undefined,"choose-unused-name");
-  output.next="review-backup-and-confirm-update-only";
+  output.next=output.intent==="resume"?"confirm-original-address-and-review-update-only":"review-backup-and-confirm-update-only";
 }
 async function main() {
   root = process.cwd();
   const { values: v, tokens } = parseArgs({options:{
-    new:{type:"boolean"}, keep:{type:"string"}, dir:{type:"string",default:"."}, app:{type:"string"},
+    new:{type:"boolean"}, resume:{type:"boolean"}, keep:{type:"string"}, dir:{type:"string",default:"."}, app:{type:"string"},
     capacity:{type:"boolean"}, owner:{type:"boolean"},
   },tokens:true,allowPositionals:false,strict:true});
   check(tokens.every(t=>t.kind==="option"), "choose-one-mode");
   check(tokens.length === new Set(tokens.map(t=>t.name)).size, "duplicate-option");
-  check(Boolean(v.new)!==(v.keep!==undefined) && !(v.capacity && !v.new) && !(v.owner && v.new) &&
+  check([v.new, v.resume, v.keep!==undefined].filter(Boolean).length===1 && !(v.capacity && !v.new) && !(v.owner && v.new) &&
       (v.app===undefined || (v.owner && validApp(v.app))), "choose-one-mode");
-  const keep=v.keep?.replace(/\/$/,"");
-  if (keep) check(plain(keep), "invalid-hosted-url");
-  const slug=keep?.match(/^https:\/\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.openpouch\.sh$/)?.[1];
-  if (!v.new) check(slug && !reserved.has(slug), "invalid-hosted-url");
-  output.intent=v.new?"new":"keep";
+  const explicit=v.keep?.replace(/\/$/,"");
+  const explicitSlug=hostedSlug(explicit);
+  if (v.keep!==undefined) check(explicitSlug, "invalid-hosted-url");
+  output.intent=v.new?"new":v.resume?"resume":"keep";
   const target=await targetPath(v.dir);
-  const local=await handoff(keep,slug);
+  const { keep, slug, local }=await handoff(explicit,explicitSlug,v.resume);
   const lane=await inspectTree(target);
   if (keep) {
-    if (!v.owner) output.next="check-owning-account";
+    if (local?.kind!==undefined) check(local.kind===(lane==="dynamic"?"dynamic":"static"), "different-app-kind");
+    if (!v.owner) output.next=v.resume?"confirm-original-address-and-check-owner":"check-owning-account";
     else await keepLink(keep,slug,local,await stdinJSON(),v.app,lane);
   } else if (v.capacity) {
     const state=await stdinJSON();

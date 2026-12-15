@@ -72,7 +72,104 @@ describe("portable skill, no installation or uploads",()=>{
     expect(check(["--new"]).reason).toBe("existing-link-or-mapping");
     expect(check(keep,owned.output).reason).toBe("choose-unused-name");
     expect(check([...keep,"--app","demo"],owned.output)).toMatchObject({ok:true,next:"review-backup-and-confirm-update-only"});
+    expect(check(["--resume","--owner","--app","demo"],owned.output)).toMatchObject({
+      ok:true,intent:"resume",nameSource:"proposed",confirmOriginalAddress:true,previousHealth:"healthy"
+    });
     expect(transfers).toBe(1);
+  });
+
+  it("finds an exact link on a later visit without emitting the address, revision, path or proposed name",()=>{
+    const pair = { version:0,project:{name:"sensitive"},env:[],environments:{
+      preview:{provider:"openpouch-run",serviceId:slug,url}} };
+    write("deploy.manifest.json",pair);
+    history({...log, healthStatus:"healthy"},{...log,revision:"d".repeat(32),deployedAt:"2026-01-01T10:00:00Z"});
+    const local=check(["--resume"]);
+    expect(local).toMatchObject({ ok:true,intent:"resume",lane:"static",previousHealth:"healthy",confirmOriginalAddress:true,
+      addressSource:"manifest-and-evidence",next:"confirm-original-address-and-check-owner",customCheck:false });
+    const resume=["--resume","--owner"];
+    const candidate={...item,app:"sensitive"};
+    expect(check(resume,list(candidate))).toMatchObject({ ok:true,nameSource:"account",
+      next:"confirm-original-address-and-review-update-only",confirmOriginalAddress:true });
+    expect(check(resume,list(item))).toMatchObject({ok:false,reason:"choose-unused-name",nameSource:"missing"});
+    expect(check([...resume,"--app","sensitive"],list(item))).toMatchObject({ok:true,nameSource:"proposed"});
+    expect(check([...resume,"--app","another"],list(candidate)).reason).toBe("different-app-name");
+    expect(check(resume,list(candidate,candidate)).reason).toBe("no-unique-live-url");
+    expect(check(resume,list({...candidate,revision:"e".repeat(32)})).reason).toBe("stale-checkout");
+    expect(check(resume,list({...candidate,expiresAt:"2099-02-31T12:00:00Z"})).reason).toBe("no-unique-live-url");
+    expect(check(resume,list()).reason).toBe("no-unique-live-url");
+    expect(check(resume,{...list(candidate),authenticated:false}).reason).toBe("check-owning-account");
+    expect(check(["--new"]).reason).toBe("existing-link-or-mapping");
+  });
+
+  it("requires a complete original server and the same readiness path even after a context change",()=>{
+    const pair={version:0,project:{name:"demo"},healthcheck:{path:"/sensitive"},environments:{
+      preview:{provider:"openpouch-run",serviceId:slug,url}}};
+    write("deploy.manifest.json",pair);
+    const last={...log,kind:"dynamic",healthStatus:"unverified",healthPath:"/sensitive"};
+    history(last);
+    expect(check(["--resume"]).reason).toBe("different-app-kind");
+    write("package.json",{scripts:{start:"node sensitive.mjs"}});
+    write("dist/index.html");
+    expect(check(["--resume","--dir","dist"]).reason).toBe("possible-backend-loss");
+    expect(check(["--resume","--owner"],list({...item,kind:"dynamic",app:"play"}))).toMatchObject({
+      ok:true,lane:"dynamic",previousHealth:"unverified",customCheck:true,nameSource:"account"
+    });
+    for(const healthPath of [undefined,"/changed","//sensitive"]){
+      history({...last,healthPath});
+      expect(check(["--resume"]).reason).toBe("check-readiness-path");
+    }
+    history({...last,healthStatus:"degraded"});
+    expect(check(["--resume"])).toMatchObject({ok:true,previousHealth:"degraded"});
+    write("deploy.policy.json",{version:0,environments:{preview:{allow:["read"]}}});
+    expect(check(["--resume"]).reason).toBe("review-policy");
+  });
+
+  it("does not guess between two previous links, conflicting evidence, other environments or half a handoff",()=>{
+    const resume=["--resume"];
+    const preview={provider:"openpouch-run",serviceId:slug,url};
+    const pair={version:0,project:{name:"demo"},environments:{preview}};
+    expect(check(resume).reason).toBe("confirm-original-link");
+    write("deploy.manifest.json",pair);
+    expect(check(resume).reason).toBe("confirm-original-link");
+    history();
+    expect(check(resume).reason).toBe("confirm-original-link");
+    history({...log,revision:undefined});
+    expect(check(resume).reason).toBe("review-original-source");
+    history({...log,status:"failed"},log);
+    expect(check(resume).reason).toBe("verify-previous-result");
+    history(log,{...log,revision:"c".repeat(32)});
+    expect(check(resume).reason).toBe("ambiguous-history");
+    history(log,{...log,deployedAt:"2099-03-01T00:00:00Z"});
+    expect(check(resume).reason).toBe("ambiguous-history");
+    history(log,{...log,deployedAt:"2010-03-01T00:00:00Z",url:"https://other.openpouch.sh",id:"other"});
+    expect(check(resume).reason).toBe("multiple-preview-links");
+    expect(check(keep,list({...item,app:"demo"})).ok).toBe(true);
+    history({...log,url:"https://different.openpouch.sh"});
+    expect(check(resume).reason).toBe("different-project");
+    history(log);
+    write("deploy.manifest.json",{...pair,environments:{preview,production:{provider:"render"}}});
+    expect(check(resume).reason).toBe("different-project");
+    write("deploy.manifest.json",{...pair,environments:{preview:{...preview,url:url+".invalid"}}});
+    expect(check(resume).reason).toBe("confirm-original-link");
+    rmSync(join(dir,"deploy.manifest.json"));
+    expect(check(resume).reason).toBe("confirm-original-link");
+  });
+
+  it("never resolves duplicate members by last-writer-wins and accepts escaped braces inside string values",()=>{
+    const state=JSON.stringify(cap);
+    const escaped=String.raw`{"o\u006b":false,`+state.slice(1);
+    expect(check(create,escaped).reason).toBe("duplicate-field");
+    expect(check(create,state.replace('"ok":true','"ok":false,"ok":true')).reason).toBe("duplicate-field");
+    expect(check(create,{...cap,nested:[{x:'{"k":"}"}'},{x:1}]}).ok).toBe(true);
+    expect(check(create,{...cap,nested:JSON.parse("[".repeat(65)+"1"+"]".repeat(65))}).reason).toBe("input-too-deep");
+    write("package.json",'{"scripts":{"start":"x","start":"sensitive"}}');
+    expect(check(["--new"]).reason).toBe("duplicate-field");
+    rmSync(join(dir,"package.json"));
+    write("deploy.manifest.json",'{"environments":{},"environments":{}}');
+    expect(check(["--resume"]).reason).toBe("duplicate-field");
+    for(const args of [["--resume","--keep",url],["--resume","--new"],["--resume","--resume"],["--resume","--capacity"],["--resume","--app","demo"]]){
+      expect(check(args).ok).toBe(false);
+    }
   });
 
   it("classifies only, skips private local context and installed skills, and never executes project scripts",()=>{

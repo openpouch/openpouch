@@ -24,6 +24,8 @@ npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.
 
 Version 0.4.0 predates exact-link updates. Use the pinned binaries for these instructions. Previews are public. Use synthetic data for reviews. New paid checkouts are paused.
 
+**Already sent a link?** [Resume the original project](docs/PREFLIGHT.md#resume-after-changing-assistants) before publishing a correction, even after switching assistants. The optional helper checks previous addresses and code revisions locally. If the records disagree, it stops without creating a replacement.
+
 **Use your existing agent.** Start with the [portable deployment skill](skills/openpouch-deploy/SKILL.md), [install it in one project](docs/HARNESSES.md#install-the-skill-in-one-project), the [CLI or MCP setup](docs/HARNESSES.md), or command help. The skill is optional. Only `openpouch init --agents` writes project instructions in this source.
 
 **If openpouch is useful to you, [a star](https://github.com/openpouch/openpouch) helps other people find it.** Starring is a human moment — your agent can't do it for you.

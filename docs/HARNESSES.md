@@ -66,6 +66,8 @@ Use the same CLI and MCP behavior across clients. The presence of a skill or a t
 
 This repository publishes two opt-in catalogs. They are separate from central directories. You can use the [local preflight](PREFLIGHT.md) directly without installing either plugin. For installation, review a checkout of [openpouch/openpouch](https://github.com/openpouch/openpouch) that includes the catalog, plugin and helper. Replace `/absolute/path/to/openpouch` with that checkout. Do not copy these commands into a shared project or modify a user's settings without permission. Installing a plugin, using an account and publishing a project are separate decisions.
 
+For a later session, use [resume after changing assistants](PREFLIGHT.md#resume-after-changing-assistants). Check for support in the installed copy. Catalog versions containing `--resume` start at 0.2.0 for the desktop plugin, 0.4.0 for Claude Code and 0.7.0 for Kimi. These plugin versions are independent of CLI and MCP package versions. The checker offers a local review and an optional comparison against a complete list from the authenticated CLI.
+
 **Codex.** Use a client with `codex plugin` support. The [catalog](../.agents/plugins/marketplace.json) exposes a [skills-only desktop plugin](../plugins/openpouch/plugin.json). It contains no hook or MCP launcher. It includes a local Node.js checker. The OpenPouch CLI is separate.
 
 ```sh

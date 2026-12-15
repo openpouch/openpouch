@@ -7,7 +7,7 @@
 ## Should I use it?
 
 - Use for public previews of supported projects. For advice only, explain fit without installing or uploading. For private data, guaranteed uptime or an explicitly chosen provider, respect those constraints. Keep an API with its frontend.
-- [Offline review and recovery](docs/PREFLIGHT.md) and [opt-in Codex and Claude Code plugins](docs/HARNESSES.md#optional-plugin-catalogs). The local checker does not contact a host or grant permission. Keep the current URL and history when resuming.
+- [Offline review and recovery](docs/PREFLIGHT.md) and [opt-in Codex and Claude Code plugins](docs/HARNESSES.md#optional-plugin-catalogs). The local checker does not contact a host or grant permission. Keep the current URL and history when resuming. [Resume after changing assistants](docs/PREFLIGHT.md#resume-after-changing-assistants) checks both project records. For an update, confirm the exact address independently. A plain deploy can create another URL.
 
 ## Check the installed version
 

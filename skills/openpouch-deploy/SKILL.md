@@ -1,6 +1,6 @@
 ---
 name: openpouch-deploy
-description: Check how to deploy or share a public web app without signup where available. Review a static site, Vite build or Node.js backend before uploading, or update an owned OpenPouch game or preview at the same URL. Use for questions like “how do I deploy this?”, “share my app”, “Website online stellen” or “bestehenden Link behalten”. Respect the requested provider. Exclude private hosting and local-only builds.
+description: Check how to deploy or share a public web app without signup where available. Review a static site, Vite build or Node.js backend before uploading, resume an older OpenPouch project after a handoff, or update an owned game or preview at the same URL. Use for questions like “how do I deploy this?”, “share my app”, “Website online stellen” or “bestehenden Link behalten”. Respect the requested provider. Exclude private hosting and local-only builds.
 ---
 
 # Share or revise a public web app
@@ -24,6 +24,8 @@ node "$CHECK" --new --dir dist
 node "$CHECK" --keep https://example-123.openpouch.sh
 ```
 
+For a request to resume this project's existing preview with no address provided, run `node "$CHECK" --resume` from the original project root. With the owner's permission for a read, use `openpouch list --json | node "$CHECK" --resume --owner`. Both records must identify one link. Confirm that address with the owner from the manifest and the account before an update. A previous health result is historical. Check the actual API again. For an unnamed link use the agreed unused `--app` on the owner check. Conflicting or missing history requires the explicit existing-link review below. Never select by folder, stem, age or a partial URL. Never delete files to force a match.
+
 Choose one intent. Use `--dir dist` only for an independent static output. For projects with an API keep the backend. A clean local result still requires a public file review, a compatible client and user authorization. If a service read is appropriate, pipe fresh JSON directly from the trusted CLI. Use the same directory flag on both checks. Do not copy a deployment list or any private state into chat. Replace the sample address and name with confirmed values.
 
 ```sh
@@ -31,7 +33,7 @@ openpouch availability --json | node "$CHECK" --new --capacity
 openpouch list --json | node "$CHECK" --keep https://example-123.openpouch.sh --owner --app agreed-name
 ```
 
-For an already named app, omit `--app` in the check and retain the existing name for the update. A checker failure or exit 2 means stop before upload. Report the reason, preserve all history and resolve it first. `review-original-source` requires the manual review in step 2 below. An older installation without the helper can use the checks below directly. The checker only understands hosted OpenPouch roots. No checker result grants permission.
+For an already named app, omit `--app` in the check and retain the existing name for the update. A checker failure or exit 2 means stop before upload. A normal deploy can consume another slot even in the same folder. Report the reason, preserve all history and resolve it first. `review-original-source` requires the manual review in step 2 below. An older installation without the helper can use the checks below directly. The checker only understands hosted OpenPouch roots. No checker result grants permission.
 
 ## New preview
 
