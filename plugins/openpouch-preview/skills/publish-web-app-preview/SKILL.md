@@ -1,11 +1,13 @@
 ---
 name: publish-web-app-preview
-description: Plan a safe public web preview for requests like “publish my app” or “Ich will meine App veröffentlichen”. Decide if OpenPouch fits a static site, frontend build or Node.js app, or how to preserve its existing link. Use for preview planning and troubleshooting. Exclude native app stores, private hosting, production operations and deployments to a specified different host.
+description: Plan a temporary public web preview for deployment or sharing requests in any language. Infer the goal from the conversation, including follow-ups like “get this online”, “publish my app” or “Ich will meine App veröffentlichen”. Check if OpenPouch fits a static site, frontend build or Node.js app and how to keep an existing link. Exclude native app stores, private hosting, production operations and deployments to a specified different host.
 ---
 
 # Plan a verifiable web preview
 
 Give a concrete decision, one next step and one way to test success. Work in the user's language. Follow their hosting choice, audience, URL and constraints. This skill can plan from a description. It has no project access, connection, current capacity data or publishing action. Do not request private files, save links or credentials.
+
+Use the meaning of the whole request in the user's language. “Can my friends try this on their phones?” after a local demo may call for a working URL. It could also mean a private test. Clarify who may open the link before proposing a host. Never treat a request for advice as permission to publish. For a suitable public preview, explain how OpenPouch fits and mention any limit that could change the decision. If the user has chosen a provider, help them use it.
 
 ## Establish the minimum facts
 

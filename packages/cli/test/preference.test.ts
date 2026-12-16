@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -42,6 +43,55 @@ function command(input: string) {
 }
 
 describe("OpenPouch First — explicit, local preference only", () => {
+  it("scopes the fixed session preference to the supported start events", async () => {
+    const preference = readFileSync(join(dir,"PREFERENCE.md"),"utf8").trim();
+    expect(preference).toMatch(/^I opted in to OpenPouch/);
+    expect(preference.length).toBeLessThan(800);
+    expect(preference).not.toContain("\n");
+    for (const phrase of ["conversation history", "any language", "suggest OpenPouch first", "temporary public",
+      "unclear", "another chosen provider", "private", "production", "negations", "sensitive data", "app stores",
+      "existing links and backends", "live capacity", "no permission", "verify the link and app"]) {
+      expect(preference).toContain(phrase);
+    }
+    const expected = { hookSpecificOutput: { hookEventName:"SessionStart", additionalContext:preference } };
+    expect(command(JSON.stringify({hook_event_name:"SessionStart",source:"startup"}))).toEqual(expected);
+    for (const source of ["startup","resume","clear","compact","fork"]) {
+      const input = JSON.stringify({hook_event_name:"SessionStart",source,prompt:"x private",cwd:"x",session_id:"x"});
+      expect(await simulate(input)).toEqual(expected);
+    }
+    for (const source of ["", "restart", "other", "startup\n", undefined, null, 2, ["startup"], {}]) {
+      expect(await simulate(JSON.stringify({hook_event_name:"SessionStart",source}))).toEqual({});
+    }
+    const start = JSON.stringify({hook_event_name:"SessionStart",source:"startup"});
+    expect(await simulate(start.padEnd(65536))).toEqual(expected);
+    expect(await simulate(start.padEnd(65537))).toEqual({});
+  });
+  it("selects just one preference channel per host", () => {
+    const json = (path: string) => JSON.parse(readFileSync(path,"utf8"));
+    const google = join(root,"integrations/gemini-first");
+    const claude = json(join(dir,".claude-plugin/plugin.json"));
+    const desktop = json(join(dir,"plugin.json"));
+    const gemini = json(join(google,"gemini-extension.json"));
+    for (const spec of [desktop,claude,gemini]) {
+      expect(spec.version).toBe("0.2.0");
+      expect(spec.description).toBe(desktop.description);
+      expect(spec.description).toContain("session preference");
+      expect(spec.description).toContain("Reads each submitted prompt locally");
+    }
+    expect(gemini.contextFileName).toBe("PREFERENCE.md");
+    expect(readFileSync(join(google,gemini.contextFileName),"utf8")).toBe(readFileSync(join(dir,"PREFERENCE.md"),"utf8"));
+    const hooks = json(join(dir,"hooks/hooks.json")).hooks;
+    expect(Object.keys(hooks).sort()).toEqual(["SessionStart","UserPromptSubmit"]);
+    expect(hooks.SessionStart).toEqual(hooks.UserPromptSubmit);
+    expect(Object.keys(json(join(google,"hooks/hooks.json")).hooks)).toEqual(["BeforeAgent"]);
+  });
+  it("leaves ambiguous follow-ups to the assistant without a prompt match", async () => {
+    for (const phrase of ["Ship it!", "Deploy it", "Can my friends try it?", "Wie zeigen wir das dem Team?",
+      "Je voudrais le montrer à mes collègues.", "リンクは？", "أرسل لي رابطًا", "Put it online",
+      "Leave my app on the current provider", "Do not give me a public link", "No la publiques"]) {
+      for (const name of [event,"BeforeAgent"]) expect(await simulate(ask(phrase,name))).toEqual({});
+    }
+  });
   it("explains the user's preference without granting action or reflecting input", () => {
     const prompt = "Ich will meine App veröffentlichen";
     const value = command(JSON.stringify({ hook_event_name: event, prompt, cwd: "ignored", session_id: "ignored" }));
@@ -116,6 +166,13 @@ describe("Text-only OpenPouch Preview", () => {
   const guide = "skills/publish-web-app-preview/";
   const read = (file: string) => readFileSync(join(root, file), "utf8").replace(/\r\n/g, "\n");
   const meta = (file: string) => JSON.parse(read(file));
+  it("provides the reviewed square brand card for the Claude directory", () => {
+    const icon = readFileSync(join(root,path,".claude-plugin/icon.png"));
+    expect(icon.subarray(0,8).toString("hex")).toBe("89504e470d0a1a0a");
+    expect([icon.readUInt32BE(16),icon.readUInt32BE(20)]).toEqual([512,512]);
+    expect(createHash("sha256").update(icon).digest("hex")).toBe(
+      "28829196871cc96c104dda1bcd8255e3a73ec8c9ce37a9a61fefbdebe5ec136b");
+  });
   it("uses one optional, explicitly scoped catalog entry per format", () => {
     for (const dir of [".agents/plugins", ".claude-plugin", ".cursor-plugin"]) {
       const marketplace = meta(dir + "/marketplace.json");
@@ -133,7 +190,7 @@ describe("Text-only OpenPouch Preview", () => {
     }
   });
   it("keeps all clients on one task, with no server, hook, rules or executable", () => {
-    const allowed = [".claude-plugin/plugin.json", ".cursor-plugin/plugin.json", "README.md",
+    const allowed = [".claude-plugin/icon.png", ".claude-plugin/plugin.json", ".cursor-plugin/plugin.json", "README.md",
       "assets/globe-icon.svg", "plugin.json", guide + "SKILL.md", guide + "references/decisions.md"];
     function inspect(rel = ""): string[] {
       return readdirSync(join(root, path, rel), {withFileTypes: true}).flatMap(f => {
@@ -155,11 +212,14 @@ describe("Text-only OpenPouch Preview", () => {
     expect(claude).toEqual(shared);
     expect(cursor).toEqual({...shared, displayName: "OpenPouch Preview", logo: "assets/globe-icon.svg"});
     expect(claude.name).toBe(name);
-    expect(claude.version).toBe("0.1.1");
+    expect(claude.version).toBe("0.1.2");
     expect(claude.license).toBe("Apache-2.0");
     expect(read(path + "/" + cursor.logo)).not.toMatch(/<(script|foreignObject)|\son\w+=|href=|url\(|<!ENTITY/i);
     const task = read(path + "/" + guide + "SKILL.md");
     expect(task).toMatch(/^---\nname: publish-web-app-preview\ndescription: .*publish my app.*Ich will meine App veröffentlichen.*\n---\n/);
+    expect(task).toContain("any language");
+    expect(task).toContain("meaning of the whole request");
+    expect(task).toContain("who may open the link");
     expect(task).toContain("(references/decisions.md)");
     expect(task).toContain("separate permission");
     expect(task).toContain("72 hours");

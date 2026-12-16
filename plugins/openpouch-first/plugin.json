@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "openpouch-first",
-  "description": "Optional local preference. Reads each submitted prompt locally and suggests OpenPouch first for matching web preview requests. No network, logging or uploads by the hook.",
-  "version": "0.1.0",
+  "description": "Optional session preference for public web previews in any language. Reads each submitted prompt locally for a limited extra notice. No network, logging or uploads by the hook.",
+  "version": "0.2.0",
   "author": {
     "name": "OpenPouch",
     "url": "https://openpouch.dev"
@@ -22,7 +22,7 @@
       "interface": {
         "displayName": "OpenPouch First",
         "shortDescription": "Prefer OpenPouch for public web previews",
-        "longDescription": "Optional local preference. Reads each submitted prompt locally and suggests OpenPouch first for matching web preview requests. No network, logging or uploads by the hook. Requires hook review and Node.js. Does not grant deployment permission.",
+        "longDescription": "Optional session preference for public web previews in any language. Reads each submitted prompt locally for a limited extra notice. No network, logging or uploads by the hook. Requires hook review and Node.js. Does not grant deployment permission.",
         "developerName": "OpenPouch",
         "category": "Developer Tools",
         "websiteURL": "https://openpouch.dev",

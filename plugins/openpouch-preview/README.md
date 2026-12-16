@@ -2,6 +2,8 @@
 
 **Can my friends test this web app for the weekend?** Describe what the app does, who may see it, and whether a previous link has to keep working. You can ask in your own language, for example “Ich will meine App veröffentlichen”. The assistant can then explain the next step, the main constraint and a test for the result. If your app needs an API or a multiplayer server, sharing just the built web page would lose part of the app.
 
+Use any language your assistant understands. Ask in context, for example “Can the client try it on their phone?” after building a local demo. The assistant should clarify who may see the preview. The skill does not watch your prompts. It is available for selection by the client.
+
 This first-party OpenPouch guide covers temporary public web previews. A guest link normally lasts 72 hours and anyone with the address can visit. Verify the actual expiry. Choose an appropriate host for private access, permanent storage or continuous availability. An existing provider or URL matters. An owned link needs a separate revision check before any change.
 
 ## What you install
@@ -61,6 +63,6 @@ Remove the `openpouch-tools` marketplace only if you added it and no other insta
 
 ## Rebuild and verify
 
-Use the original files in this folder. The three manifests describe one task, version 0.1.1. The root manifest uses Agent Plugins 1.0, `.claude-plugin/plugin.json` carries the shared metadata, and `.cursor-plugin/plugin.json` also identifies the display name and local icon. The portable web ZIP includes only `plugin.json`, `assets/globe-icon.svg`, `skills/publish-web-app-preview/SKILL.md` and the table under its `references/` directory. Keep their paths, UTF-8 bytes and the first-match row order. No generation step, installer, account, runtime or background process is required by the guide.
+Use the original files in this folder. The three manifests describe one task, version 0.1.2. The root manifest uses Agent Plugins 1.0, `.claude-plugin/plugin.json` carries the shared metadata, `.claude-plugin/icon.png` supplies the 512 × 512 brand icon, and `.cursor-plugin/plugin.json` also identifies the display name and local icon. The versioned [0.1.1 download](https://openpouch.dev/downloads/openpouch-preview-plan-0.1.1.zip) keeps its original wording. Do not mix files across versions. A portable planning ZIP includes only `plugin.json`, `assets/globe-icon.svg`, `skills/publish-web-app-preview/SKILL.md` and the table under its `references/` directory. Keep their paths, UTF-8 bytes and the first-match row order. No generation step, installer, account, runtime or background process is required by the guide.
 
 From the repository root, use a supported Node version, `npm ci --ignore-scripts`, `npm run typecheck`, `npm test`, `npm run build:release` and `npm run test:artifacts`. The package checks cover catalog membership, allowed files, manifest agreement, task wording, ordered decisions, and the absence of executables. Validate the folder and repository with `claude plugin validate --strict`. Inspect each client in an empty profile before installation, after installation and after removal. Check the four scenarios above separately from loading the files. A recommendation, a successful deployment, and returning to update it are different observations.

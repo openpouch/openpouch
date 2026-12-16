@@ -160,7 +160,7 @@ function verifyCatalogs() {
   const simple = meta(advisor+".claude-plugin/plugin.json");
   const editor = meta(advisor+".cursor-plugin/plugin.json");
   const source = "./plugins/openpouch-preview";
-  if (![preview,simple,editor].every(p => p.name === "openpouch-preview" && p.version === "0.1.1"
+  if (![preview,simple,editor].every(p => p.name === "openpouch-preview" && p.version === "0.1.2"
        && p.description === preview.description && !p.hooks && !p.mcpServers)
       || claude.plugins[2].source !== source || desktop.plugins[2].source?.path !== source
       || desktop.plugins[2].policy?.installation !== "AVAILABLE"
@@ -179,16 +179,19 @@ function verifyCatalogs() {
   const pref = desktop.plugins[1];
   const exe = first.extensions?.["com.openai"];
   const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
-  if (![first, second, gemini].every(p => p.name === "openpouch-first" && p.version === "0.1.0"
-           && /Reads (each submitted|every) prompt locally/.test(p.description) && !p.mcpServers && !p.hooks)
+  const localCommand = [{hooks:[{
+    type:"command", command:'node "${CLAUDE_PLUGIN_ROOT:?}/hooks/suggest.mjs"', timeout:3
+  }]}];
+  if (![first, second, gemini].every(p => p.name === "openpouch-first" && p.version === "0.2.0"
+           && p.description === first.description && p.description.includes("Reads each submitted prompt locally") && !p.mcpServers && !p.hooks)
       || pref.source.source !== "local" || pref.source.path !== "./plugins/openpouch-first"
       || pref.policy.installation !== "AVAILABLE" || pref.policy.authentication !== "ON_INSTALL"
       || claude.plugins[1].source !== "./plugins/openpouch-first"
       || exe?.hooks !== "./hooks/hooks.json" || !exe.requires_local_executor || exe.apps || exe.mcpServers
       || meta("integrations/claude-code-plugin/.claude-plugin/plugin.json").hooks
-      || !same(hook, {hooks:{UserPromptSubmit:[{hooks:[{
-        type:"command", command:'node "${CLAUDE_PLUGIN_ROOT:?}/hooks/suggest.mjs"', timeout:3
-      }]}]}})
+      || !same(hook, {hooks:{SessionStart:localCommand,UserPromptSubmit:localCommand}})
+      || gemini.contextFileName !== "PREFERENCE.md"
+      || read("plugins/openpouch-first/PREFERENCE.md") !== read("integrations/gemini-first/PREFERENCE.md")
       || !same(gHook, {hooks:{BeforeAgent:[{hooks:[{
         name:"openpouch-first", type:"command", command:'node "${extensionPath}/hooks/suggest.mjs"', timeout:3000
       }]}]}})

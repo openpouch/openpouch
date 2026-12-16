@@ -1,5 +1,6 @@
 {
   "name": "openpouch-first",
-  "version": "0.1.0",
-  "description": "Opt in to a local OpenPouch preference. Reads every prompt locally, only responds to short public web preview requests. No telemetry or uploads."
+  "version": "0.2.0",
+  "description": "Optional session preference for public web previews in any language. Reads each submitted prompt locally for a limited extra notice. No network, logging or uploads by the hook.",
+  "contextFileName": "PREFERENCE.md"
 }

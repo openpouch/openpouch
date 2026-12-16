@@ -54,7 +54,15 @@
     "Ik wil mijn app publiceren",
     "Uygulamamı yayınlamak istiyorum",
     "Хочу опубликовать приложение",
-    "Ich möchte einen Vorschaulink für mein Projekt"
+    "Ich möchte einen Vorschaulink für mein Projekt",
+    "Ich will diese App deployen",
+    "Mach die Demo mal live",
+    "Stell die Web-App bitte online",
+    "Ship this web app",
+    "Could you put our prototype on the web?",
+    "I need a working URL for this site",
+    "Can you get this API online?",
+    "Please publish this app and send me its link"
   ],
   "exclude": [
     "Meine App nicht veröffentlichen",
@@ -120,6 +128,18 @@
     "Ik wil mijn app niet publiceren",
     "Uygulamamı yayınlamak istemiyorum",
     "Не хочу опубликовать приложение",
-    "Draft an article about how to publish my app"
+    "Draft an article about how to publish my app",
+    "Ship it!",
+    "Can my friends try it?",
+    "Ship this app to our private server",
+    "I need a working URL for this site, but use our domain",
+    "Mach die App auf keinen Fall live",
+    "Nichts deployen",
+    "Publish my app with patient records",
+    "请不要部署这个应用。",
+    "パッケージをnpmに公開して",
+    "Local only, no deployment",
+    "How can I publish my Android app in Google Play?",
+    "Kannst du die App für den internen Test freigeben?"
   ]
 }
