@@ -1,0 +1,51 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "openpouch-preview",
+  "version": "0.1.1",
+  "description": "Plan how to publish a web app as a temporary public preview or keep an existing OpenPouch link. Check what the backend needs before sharing a link.",
+  "author": {
+    "name": "OpenPouch",
+    "url": "https://openpouch.dev"
+  },
+  "homepage": "https://openpouch.dev",
+  "repository": "https://github.com/openpouch/openpouch",
+  "license": "Apache-2.0",
+  "keywords": [
+    "deployment",
+    "preview",
+    "static-site",
+    "nodejs",
+    "same-url"
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "OpenPouch Preview",
+        "shortDescription": "Plan a public web preview",
+        "longDescription": "Describe the web app you want to share. OpenPouch Preview uses its hosting rules to identify the right path for a static page, frontend build or Node.js backend. Get the next step and a practical test for a new preview or an existing OpenPouch link. This planning skill cannot access your project, check live capacity by itself or publish files.",
+        "developerName": "OpenPouch",
+        "category": "Developer Tools",
+        "websiteURL": "https://openpouch.dev",
+        "privacyPolicyURL": "https://openpouch.dev/privacy",
+        "termsOfServiceURL": "https://openpouch.dev/terms",
+        "defaultPrompt": [
+          "I want to publish my app. What do I need to check before sharing a public link?",
+          "Can my friends test this multiplayer game if I send them only the built frontend?",
+          "How do I preserve the current link and check the saved data after an update?"
+        ],
+        "logo": "./assets/globe-icon.svg",
+        "composerIcon": "./assets/globe-icon.svg",
+        "supportURL": "https://openpouch.dev/#faq"
+      },
+      "publication": {
+        "release_notes": "Plans a new public preview or an update at an existing address using the OpenPouch preview rules. Includes browser and backend checks to run after an approved release.",
+        "translations": {
+          "de-DE": {
+            "subtitle": "Web-Vorschau planen",
+            "description": "Ich will meine App veröffentlichen. Beschreibe deine Web-App und kläre, ob eine öffentliche Vorschau passt. Du erhältst den nächsten Schritt und einen passenden Funktionstest für eine statische Seite, einen Build, eine Node.js-App oder ein Update an derselben Adresse. Der Skill kann selbst weder dein Projekt lesen noch freie Plätze abrufen oder Dateien veröffentlichen."
+          }
+        }
+      }
+    }
+  }
+}

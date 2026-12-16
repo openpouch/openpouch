@@ -142,8 +142,9 @@ function verifyCatalogs() {
   const claude = meta(".claude-plugin/marketplace.json");
   const target = desktop.plugins[0];
   const settings = plugin.extensions?.["com.openai"];
-  if (![desktop, claude].every(m => m.name === "openpouch-tools" && m.plugins.length === 2
-      && m.plugins[0].name === "openpouch" && m.plugins[1].name === "openpouch-first")
+  if (![desktop, claude].every(m => m.name === "openpouch-tools" && m.plugins.length === 3
+      && m.plugins[0].name === "openpouch" && m.plugins[1].name === "openpouch-first"
+      && m.plugins[2].name === "openpouch-preview")
       || !read("docs/HARNESSES.md").includes("desktop plugin " + plugin.version)
       || target.source.source !== "local" || target.source.path !== "./plugins/openpouch"
       || target.policy.installation !== "AVAILABLE" || target.policy.authentication !== "ON_INSTALL"
@@ -153,6 +154,22 @@ function verifyCatalogs() {
       || settings.interface?.displayName !== "OpenPouch" || !read("docs/PREFLIGHT.md").includes("--capacity")
       || read("skills/openpouch-deploy/agents/openai.yaml") !== read("plugins/openpouch/skills/openpouch-deploy/agents/openai.yaml")) {
     throw new Error("Unexpected preview catalog or plugin configuration");
+  }
+  const advisor = "plugins/openpouch-preview/";
+  const preview = meta(advisor+"plugin.json");
+  const simple = meta(advisor+".claude-plugin/plugin.json");
+  const editor = meta(advisor+".cursor-plugin/plugin.json");
+  const source = "./plugins/openpouch-preview";
+  if (![preview,simple,editor].every(p => p.name === "openpouch-preview" && p.version === "0.1.1"
+       && p.description === preview.description && !p.hooks && !p.mcpServers)
+      || claude.plugins[2].source !== source || desktop.plugins[2].source?.path !== source
+      || desktop.plugins[2].policy?.installation !== "AVAILABLE"
+      || desktop.plugins[2].policy?.authentication !== "ON_USE"
+      || meta(".cursor-plugin/marketplace.json").plugins[0].source !== source
+      || !read(advisor+"skills/publish-web-app-preview/SKILL.md").includes("Ich will meine App veröffentlichen")
+      || !read(advisor+"skills/publish-web-app-preview/references/decisions.md").includes("check-availability")
+      || !read(advisor+"README.md").includes("openpouch-preview@openpouch-tools")) {
+    throw new Error("Unexpected text guide or catalog configuration");
   }
   const first = meta("plugins/openpouch-first/plugin.json");
   const second = meta("plugins/openpouch-first/.claude-plugin/plugin.json");

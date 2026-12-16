@@ -104,8 +104,90 @@ describe("OpenPouch First — explicit, local preference only", () => {
     }
     for (const file of [".agents/plugins/marketplace.json",".claude-plugin/marketplace.json"]) {
       const plugins = JSON.parse(readFileSync(join(root,file),"utf8")).plugins;
-      expect(plugins.map((p: { name: string }) => p.name)).toEqual(["openpouch","openpouch-first"]);
+      expect(plugins.map((p: { name: string }) => p.name)).toEqual(["openpouch","openpouch-first","openpouch-preview"]);
       expect(plugins[1].source.path || plugins[1].source).toBe("./plugins/openpouch-first");
     }
+  });
+});
+
+describe("Text-only OpenPouch Preview", () => {
+  const name = "openpouch-preview";
+  const path = "plugins/" + name;
+  const guide = "skills/publish-web-app-preview/";
+  const read = (file: string) => readFileSync(join(root, file), "utf8").replace(/\r\n/g, "\n");
+  const meta = (file: string) => JSON.parse(read(file));
+  it("uses one optional, explicitly scoped catalog entry per format", () => {
+    for (const dir of [".agents/plugins", ".claude-plugin", ".cursor-plugin"]) {
+      const marketplace = meta(dir + "/marketplace.json");
+      expect(marketplace.name).toBe("openpouch-tools");
+      const entries = marketplace.plugins.filter((p: {name: string}) => p.name === name);
+      expect(entries).toHaveLength(1);
+      const entry = entries[0];
+      if (dir.startsWith(".agents")) {
+        expect(entry.source).toEqual({source: "local", path: "./" + path});
+        expect(entry.policy).toEqual({installation: "AVAILABLE", authentication: "ON_USE"});
+      } else {
+        expect(entry.source).toBe("./" + path);
+        expect(entry.description).toBe(meta(path + "/plugin.json").description);
+      }
+    }
+  });
+  it("keeps all clients on one task, with no server, hook, rules or executable", () => {
+    const allowed = [".claude-plugin/plugin.json", ".cursor-plugin/plugin.json", "README.md",
+      "assets/globe-icon.svg", "plugin.json", guide + "SKILL.md", guide + "references/decisions.md"];
+    function inspect(rel = ""): string[] {
+      return readdirSync(join(root, path, rel), {withFileTypes: true}).flatMap(f => {
+        if (f.isDirectory()) return inspect(rel + f.name + "/");
+        if (!f.isFile()) throw new Error("Non-regular file in " + path);
+        return rel + f.name;
+      });
+    }
+    expect(inspect().sort()).toEqual(allowed.sort());
+    const standard = meta(path + "/plugin.json");
+    const claude = meta(path + "/.claude-plugin/plugin.json");
+    const cursor = meta(path + "/.cursor-plugin/plugin.json");
+    const { $schema, extensions, ...shared } = standard;
+    expect($schema).toBe("https://agent-plugins.org/schemas/1.0.0/plugin.schema.json");
+    expect(Object.keys(extensions)).toEqual(["com.openai"]);
+    expect(Object.keys(extensions["com.openai"]).sort()).toEqual(["interface","publication"]);
+    expect(Object.keys(shared).sort()).toEqual(
+      ["author","description","homepage","keywords","license","name","repository","version"]);
+    expect(claude).toEqual(shared);
+    expect(cursor).toEqual({...shared, displayName: "OpenPouch Preview", logo: "assets/globe-icon.svg"});
+    expect(claude.name).toBe(name);
+    expect(claude.version).toBe("0.1.1");
+    expect(claude.license).toBe("Apache-2.0");
+    expect(read(path + "/" + cursor.logo)).not.toMatch(/<(script|foreignObject)|\son\w+=|href=|url\(|<!ENTITY/i);
+    const task = read(path + "/" + guide + "SKILL.md");
+    expect(task).toMatch(/^---\nname: publish-web-app-preview\ndescription: .*publish my app.*Ich will meine App veröffentlichen.*\n---\n/);
+    expect(task).toContain("(references/decisions.md)");
+    expect(task).toContain("separate permission");
+    expect(task).toContain("72 hours");
+    expect(task).not.toMatch(/!\x60|<script|^\s*allowed-tools:/im);
+  });
+  it("matches the local MCP advice for all 2,646 combinations, including blocked requests", async () => {
+    const {fitSchema, previewAdvice} = await import("../../mcp/src/preview-advice.js");
+    const rows = read(path + "/" + guide + "references/decisions.md")
+      .split("\n").filter(l => l.startsWith("| ")).map(l => l.slice(1,-1).split("|").map(s => s.trim()));
+    expect(rows.shift()).toEqual(["need","project","goal","access","capacity","decision","lane","Next step"]);
+    expect(rows).toHaveLength(16);
+    const counts = rows.map(() => 0);
+    const {need,project,goal,access,capacity} = fitSchema.shape;
+    const fresh: Record<string,string> = {files:"static", build:"build", node:"dynamic", realtime:"dynamic"};
+    for (const n of need.options) for (const p of project.options) for (const g of goal.options)
+      for (const a of access.options) for (const c of capacity.unwrap().options) {
+        const input = {need:n,project:p,goal:g,access:a,capacity:c};
+        const actual = previewAdvice(input);
+        const row = rows.findIndex(r => Object.values(input).every(
+          (value,i) => r[i] === "*" || r[i]?.split("/").includes(value)));
+        const entry = rows[row];
+        if (!entry || entry.length !== 8 || !entry[7]) throw new Error("Incomplete table for " + JSON.stringify(input));
+        counts[row] = counts[row]! + 1;
+        const lane = entry[6] === "fresh" ? fresh[p] : entry[6];
+        if (entry[5] !== actual.decision || lane !== actual.lane || actual.uploadAuthorized !== false)
+          throw new Error("Unexpected preview result for " + JSON.stringify(input));
+      }
+    expect(counts.every(c => c > 0)).toBe(true);
+    expect(counts.reduce((sum,c) => sum + c,0)).toBe(2646);
   });
 });

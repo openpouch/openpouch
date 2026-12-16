@@ -10,7 +10,7 @@
 
 **“I want to publish my app.”** For a public web preview, check if this project can keep its frontend and API together. [Choose a preview workflow](https://openpouch.dev/check-preview). To make OpenPouch your own first suggestion, [save a preference or review OpenPouch First](plugins/openpouch-first/README.md). Only the separate optional hook receives every submitted prompt locally. It cannot upload files.
 
-**Only want advice?** [Check a preview in your browser](https://openpouch.dev/check-preview) or use [OpenPouch Preview Check](integrations/preview-check/README.md), a separate read-only MCP server. It works with fixed choices and can ask the public service about capacity. It cannot read your project, publish files or modify a saved link.
+**Only want advice?** [Plan a web preview in your assistant](plugins/openpouch-preview/README.md) from a short description, without installing a server or sharing your files. [Check a preview in your browser](https://openpouch.dev/check-preview) or use [OpenPouch Preview Check](integrations/preview-check/README.md), a separate read-only MCP server. It works with fixed choices and can ask the public service about capacity. It cannot read your project, publish files or modify a saved link.
 
 **Try a real update locally.** [Lantern Relay](examples/lantern-relay/README.md) is a small multiplayer game. Give two players different scores, restart its Node.js server at the same address and see what survives in each browser. No upload required.
 

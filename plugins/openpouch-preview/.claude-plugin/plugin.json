@@ -1,0 +1,19 @@
+{
+  "name": "openpouch-preview",
+  "description": "Plan how to publish a web app as a temporary public preview or keep an existing OpenPouch link. Check what the backend needs before sharing a link.",
+  "version": "0.1.1",
+  "author": {
+    "name": "OpenPouch",
+    "url": "https://openpouch.dev"
+  },
+  "homepage": "https://openpouch.dev",
+  "repository": "https://github.com/openpouch/openpouch",
+  "license": "Apache-2.0",
+  "keywords": [
+    "deployment",
+    "preview",
+    "static-site",
+    "nodejs",
+    "same-url"
+  ]
+}
