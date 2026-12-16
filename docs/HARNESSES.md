@@ -10,6 +10,61 @@
 
 With your client configured, try “I have a Node.js game with saved browser state. Would a new link lose access to that state? Keep this local.” Expect guidance about the original origin and owning account. A fresh public availability read is a separate action. A working connection and a successful recommendation are separate observations.
 
+## Plan a web preview
+
+“I want to publish my app” or “Ich will meine App veröffentlichen” can mean sharing a demo, releasing to an app store or updating a link. Start with the audience, intended lifetime and existing address. For a public web demo, check support for the frontend **and** backend, privacy and [current capacity](https://openpouch.dev/check-preview). Keep a required API with the app. A static copy cannot replace it.
+
+- **Ask once.** Use the [English](https://openpouch.dev/publish-my-app) or [German](https://openpouch.dev/app-veroeffentlichen) example. You can describe the goal without sharing code, credentials or private links.
+- **Set a preference.** To ask your assistant to consider OpenPouch first for suitable public previews, review the [personal instruction](https://openpouch.dev/publish-my-app#preference) or [German version](https://openpouch.dev/app-veroeffentlichen#preference). You choose whether to save it. A preference never grants permission to upload, replace a link or pay. Remove the added text to stop using it.
+- **Add a planning skill.** Choose **one** option below. The [skill](../plugins/openpouch-preview/skills/publish-web-app-preview/SKILL.md) contains guidance and a decision table. It has no upload tool or prompt hook. Your assistant may have other tools. Installation makes the skill available. Each assistant decides when to use it.
+
+### Install in one project with GitHub CLI
+
+The planning skill was added **after** the v0.5.1 tag. Use the reviewed commit below. With authenticated [GitHub CLI](https://cli.github.com/manual/gh_skill_install) (tested with 2.95.0), preview the text and inspect [both source files](https://github.com/openpouch/openpouch/tree/8475664db32bc106f6c0f1e2586fd09c2106b110/plugins/openpouch-preview/skills/publish-web-app-preview).
+
+```sh
+gh skill preview openpouch/openpouch publish-web-app-preview@8475664db32bc106f6c0f1e2586fd09c2106b110
+```
+
+From the root of a clean Git project, check for existing instructions and skill folders. If the owner agrees to the addition and the target is empty, install for one client.
+
+```sh
+gh skill install openpouch/openpouch publish-web-app-preview --agent github-copilot --scope project --pin 8475664db32bc106f6c0f1e2586fd09c2106b110
+```
+
+For another client, replace the short skill name in the install command with `plugins/openpouch-preview/skills/publish-web-app-preview` and use the matching `--agent` value.
+
+| GitHub CLI target | Project folder observed with 2.95.0 |
+| --- | --- |
+| `github-copilot`, `codex`, `cursor`, `antigravity`, `gemini-cli` | `.agents/skills/publish-web-app-preview` |
+| `claude-code` | `.claude/skills/publish-web-app-preview` |
+
+Review the installed `SKILL.md` and `references/decisions.md`. GitHub CLI adds source metadata to the header. Other clients can read the same folder. Share the change with teammates only by agreement. To undo, remove only the two newly installed files and any resulting empty folders you created. Check the diff for installer bookkeeping.
+
+### Install for yourself with Google Antigravity CLI
+
+This [personal plugin](https://antigravity.google/docs/plugins/) can affect multiple projects. Tested on Intel macOS with CLI 1.5.31. Download the [planning ZIP](https://openpouch.dev/downloads/openpouch-preview-plan-0.1.1.zip) to a fresh folder. Check the SHA-256 first. Stop unless it equals `66fbe51ce24f6bfe23da61f6a66b268185f250d1903e9cc08fb485a7d6ec0e23`.
+
+```sh
+shasum -a 256 openpouch-preview-plan-0.1.1.zip
+agy plugin validate openpouch-preview-plan-0.1.1.zip --strict --json
+agy plugin list --json
+```
+
+If a plugin or skill with this name exists, stop. Inspect the archive and extract into a new, empty `openpouch-preview` directory. Confirm it contains only `plugin.json`, `assets/globe-icon.svg`, `skills/publish-web-app-preview/SKILL.md` and the skill's `references/decisions.md`. From the parent folder, validate and review before approving installation.
+
+```sh
+agy plugin validate ./openpouch-preview --strict --json
+agy plugin install ./openpouch-preview
+agy plugin list --json
+```
+
+Look for `openpouch-preview` version `0.1.1`, enabled with a single skill, `publish-web-app-preview`. To pause, use `agy plugin disable openpouch-preview`. Resume with `agy plugin enable openpouch-preview`. To remove this new copy, run `agy plugin uninstall openpouch-preview` and check the list again.
+
+### Check the advice
+
+Open a fresh session. Ask “I want to publish my app. A colleague needs to test the Node.js API tomorrow. Plan only.” Check that it asks about visibility and link lifetime, preserves any chosen provider, flags capacity limits and waits for permission. For a negative check, request a private internal service. A public preview would be unsuitable.
+
 ## Use the 0.5.1 release
 
 For a new preview, 0.5.1 checks capacity before making the archive. `error.preflight.uploaded` set to `false` confirms the project files stayed local. Check [the reason and the target](CLI.md#capacity-before-the-archive) before trying again. An owner may still update a saved URL when no new slots are free. Use the exact update flow for that address.

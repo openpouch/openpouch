@@ -227,9 +227,9 @@ Check permission and the intended provider. If the user needs a specific existin
 
 Workflows 1–10 are the recipes openpouch's own surfaces should teach. The agent-facing surfaces point here:
 
-- `AGENTS.md` (written into every project by `openpouch init`) carries the short form of workflows 1, 2, 4, 5, 9.
+- In 0.5.1, `openpouch init` leaves `AGENTS.md` alone by default. With permission, use `openpouch init --agents` or `openpouch_init` with `agents: true` to request a marked section in this project. The section describes deployment checks and approval boundaries. It grants no permissions.
 - The MCP `openpouch_logs` tool description names the self-repair loop (workflow 2) as its purpose.
-- [HARNESSES.md](HARNESSES.md) §Discovery and the repo-root `llms.txt` point at this doc for the full set.
+- [Harness routing](HARNESSES.md#route-the-request) and the repo-root `llms.txt` point at this doc for the full set.
 
 ## Account access recovery (source, 0.5.0)
 
