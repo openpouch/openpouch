@@ -1487,7 +1487,8 @@ describe("before the archive", () => {
       category: "provider", preflight: { lane: "dynamic", reason: state, uploaded: false }
     }});
     expect(JSON.parse(out.output).summary).toContain("No project files were uploaded");
-    expect(out.output).not.toMatch(/never-echo|local-only|private-fixture|deploy dist/);
+    expect(out.output).not.toMatch(/never-echo|local-only|private-fixture|deploy dist|waitForCapacitySeconds|--wait-for-capacity/);
+    expect(JSON.parse(out.output).error.preflight.wait).toBeUndefined();
     await unchanged(cwd,home);
   });
 
@@ -1601,4 +1602,175 @@ describe("before the archive", () => {
     expect((await instantCommand(ctx)).exitCode).toBe(2);
     expect(events).toEqual([]);
   });
+});
+
+describe("one authorized ordinary upload when Node slots are scarce", () => {
+  const full = { ok: true, version: 1, scope: "new", anonymous: true, static: "open", build: "open",
+    dynamic: "full", supportsExactUpdate: true };
+  const offer = { ...full, isolatedNode: "open" };
+  const free = { ...full, dynamic: "open" };
+  async function setup() {
+    const cwd = await tmpProject("demo");
+    const home = await mkdtemp(join(tmpdir(),"op-budget-"));
+    await writeFile(join(cwd,"server.js"), 'require("http").createServer((q,s)=>s.end("ok")).listen(process.env.PORT)');
+    const queue:unknown[] = [offer,offer];
+    const events:string[] = [];
+    let effect = async () => {};
+    let accepted = true;
+    const ctx: CliContext = {cwd,env: { OPENPOUCH_HOME:home, OPENPOUCH_KEY_FILE:join(home,"none") },
+      probeUrl:healthyProbe, createAdapter: (_, key) => ({
+        ...mockRunAdapter(),
+        availability:async () => {
+          events.push(key === "anonymous" ? "read" : "private");
+          await effect();
+          return queue.shift();
+        },
+        instantDeploy:async (tar:Uint8Array,opts:{projectHint?:string})=>{
+          events.push(key === "anonymous" && Object.keys(opts).join() === "projectHint" ? "ordinary" : "altered");
+          if (!accepted) throw new Error("unexpected network disconnect");
+          return { ...await mockRunAdapter().instantDeploy(tar,opts), kind:"dynamic",
+            runtimeProfile:"isolated-node", updates:"claim-then-compatible-revision" };
+        },
+      })};
+    return {ctx,cwd,home,events,queue, onRead: (fn:()=>Promise<void>)=> {effect=fn;}, fail:()=> {accepted=false;}};
+  }
+  it.each(["full", "busy"])("offers a bounded optional wait only before a first upload on %s", async state => {
+    const t=await setup();
+    t.queue[0]=state==="busy" ? {...full,build:state,static:state,dynamic:state} : full;
+    const result=await run(["deploy",".","--json"],t.ctx);
+    const out=JSON.parse(result.output);
+    expect(out.error.preflight).toEqual({lane:"dynamic",reason:state,uploaded:false,wait:{minSeconds:1,maxSeconds:900}});
+    expect(out.error.fix).toContain("--wait-for-capacity");
+    expect(out.error.fix).toContain("waitForCapacitySeconds");
+    expect(t.events).toEqual(["read"]);
+    await expect(lstat(join(t.cwd,".openpouch"))).rejects.toMatchObject({code:"ENOENT"});
+  });
+  it.each([".env", "DEPLOYMENT.md", ".openpouch", "different-key", "other-host", "changed-files", "cancel"])(
+    "suppresses the wait option after a change in %s", async name => {
+      const t=await setup();
+      const controller=new AbortController();
+      t.queue[0]=full;
+      t.onRead(async()=>{
+        if (name===".openpouch") await mkdir(join(t.cwd,name));
+        else if (name==="different-key") await writeFile(join(t.home,"none"), "fixture");
+        else if (name==="other-host") t.ctx.env["OPENPOUCH_RUN_API"]="https://example.invalid";
+        else if (name==="cancel") controller.abort();
+        else await writeFile(join(t.cwd,name),"changed");
+      });
+      const result=await instantCommand(t.ctx,".",{signal:controller.signal});
+      expect(result.json.error).toMatchObject({preflight:{uploaded:false}});
+      expect(JSON.stringify(result.json.error)).not.toMatch(/--wait-for-capacity|waitForCapacitySeconds|minSeconds/);
+      expect(t.events).toEqual(["read"]);
+    });
+  it("uses a second public read and a single ordinary POST with a confirmed receipt", async () => {
+    const {ctx,events} = await setup();
+    const result = await run(["deploy",".","--json"],ctx);
+    expect(events).toEqual(["read","read","ordinary"]);
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.output)).toMatchObject({ok:true,authenticated:false,
+      runtimeProfile:"isolated-node",updates:"claim-then-compatible-revision"});
+  });
+  it("does not fall back, change the target or replay a failed upload",async () => {
+    const {ctx,events,fail} = await setup();
+    fail();
+    expect((await run(["deploy",".","--wait-for-capacity","120","--json"],ctx)).exitCode).not.toBe(0);
+    expect(events).toEqual(["read","read","ordinary"]);
+  });
+  it("stops when the second check loses the offer", async () => {
+    const {ctx,cwd,events,queue}=await setup();
+    queue[1]=full;
+    const result=await instantCommand(ctx,".");
+    expect(result.json.error).toMatchObject({preflight:{reason:"full",uploaded:false}});
+    expect(events).toEqual(["read","read"]);
+    await expect(lstat(join(cwd,".openpouch"))).rejects.toMatchObject({code:"ENOENT"});
+  });
+  it.each([".env","DEPLOYMENT.md","deploy.manifest.json","deploy.evidence.json","deploy.policy.json",".openpouch","server.js","new.txt","credential"])(
+    "stops if the pause introduces or changes %s", async name => {
+      const t=await setup();
+      t.onRead(async()=>{
+        if(t.events.length!==2) return;
+        if(name===".openpouch") await mkdir(join(t.cwd,name));
+        else await writeFile(name==="credential"?join(t.home,"none"):join(t.cwd,name),"changed");
+      });
+      const result=await instantCommand(t.ctx,".",{waitForCapacitySeconds:120});
+      expect(result.json.error).toMatchObject({preflight:{reason:"files-changed",uploaded:false}});
+      expect(t.events).toEqual(["read","read"]);
+    });
+  it("propagates cancellation through a capacity read", async () => {
+    const t=await setup(), abort=new AbortController();
+    t.onRead(async()=>abort.abort());
+    const result=await instantCommand(t.ctx,".",{signal:abort.signal,waitForCapacitySeconds:120});
+    expect(result.json.error).toMatchObject({preflight:{reason:"cancelled",uploaded:false}});
+    expect(t.events).toEqual(["read"]);
+  });
+  it.each([".env","DEPLOYMENT.md",".openpouch","credential","endpoint","account","source"])(
+    "requires a new self-contained unkeyed project at the canonical host, check %s", async name=>{
+      const t=await setup();
+      if(name===".openpouch") await mkdir(join(t.cwd,name));
+      else if(name==="credential") await writeFile(join(t.home,"none"),"fixture");
+      else if(name==="account") t.ctx.env["OPENPOUCH_API_KEY"]="fixture";
+      else if(name==="endpoint") t.ctx.env["OPENPOUCH_RUN_API"]="https://example.invalid";
+      else if(name==="source") await writeFile(join(t.cwd,"server.js"),"not a server");
+      else await writeFile(join(t.cwd,name),"fixture");
+      const result=await instantCommand(t.ctx,".");
+      expect(result.json.error).toMatchObject({preflight:{reason:"full",uploaded:false}});
+      expect(t.events).toEqual(["read"]);
+    });
+  it("permits primary recovery for a dependency-based server using the opt-in budget",async()=>{
+    const t=await setup();
+    await writeFile(join(t.cwd,"package.json"),JSON.stringify({name:"demo",dependencies:{express:"5"}}));
+    t.queue[0]=free;
+    const result=await run(["deploy",".","--wait-for-capacity=20","--json"],t.ctx);
+    expect(t.events).toEqual(["read","ordinary"]);
+    expect(result.exitCode).toBe(0);
+  });
+  it.each([301,600,900])("accepts a long optional budget of %ss but never delays an available upload",async seconds=>{
+    const t=await setup();
+    t.queue[0]=free;
+    const result=await run(["deploy",".","--wait-for-capacity",String(seconds),"--json"],t.ctx);
+    expect(t.events).toEqual(["read","ordinary"]);
+    expect(result.exitCode).toBe(0);
+  });
+  it("a capacity timeout is a typed preflight stop without claim state",async()=>{
+    const t=await setup();
+    t.queue[0]=full;
+    const result=await run(["deploy",".","--wait-for-capacity","1","--json"],t.ctx);
+    expect(JSON.parse(result.output).error.preflight).toEqual({lane:"dynamic",reason:"timeout",uploaded:false});
+    expect(result.output).not.toContain("--wait-for-capacity");
+    expect(t.events).toEqual(["read"]);
+    await expect(lstat(join(t.cwd,".openpouch"))).rejects.toMatchObject({code:"ENOENT"});
+  });
+  it.each(["0","901","1.5","3e2","-1"," 8","", "03"])("bad wait %j causes no network reads",async value=>{
+    const t=await setup();
+    expect((await run(["deploy",".","--wait-for-capacity="+value,"--json"],t.ctx)).exitCode).not.toBe(0);
+    expect(t.events).toEqual([]);
+  });
+  it.each([["availability"],["verify"],["deploy","--app","game"],["deploy","--update-only","a"],
+    ["deploy","--env-file","config"],["deploy","--var","X=1"],["deploy","--wait-for-capacity=10"],
+    ["deploy","--volume"],["deploy","--always-on"],["deploy",".","more"]].map(args=>({args})))(
+    "no wait for $args",async ({args})=>{
+      const t=await setup();
+      expect((await run([...args,"--wait-for-capacity=15","--json"],t.ctx)).exitCode).not.toBe(0);
+      expect(t.events).toEqual([]);
+    });
+});
+
+it.each([true, false])("validates startup data even when there are no logs, valid=%s", async valid => {
+  const cwd = await tmpProject("boot-test");
+  const home = await mkdtemp(join(tmpdir(), "op-cli-start-"));
+  await writeFile(join(cwd, "server.js"), 'require("http").createServer((q,s)=>s.end("hi")).listen(process.env.PORT)');
+  const issue = { phase: "readiness", target: "root", reason: "status", status: 404 };
+  const ctx: CliContext = { cwd, env: { OPENPOUCH_HOME: home }, probeUrl: healthyProbe, createAdapter: () => ({
+    ...mockRunAdapter(), instantDeploy: async () => {
+      throw Object.assign(new Error("startup not ready"), { category: "provider", status: 422, fix: "Check GET /",
+        startup: valid ? issue : { ...issue, path: "untrusted path" } });
+    }
+  }) };
+  const result = await instantCommand(ctx);
+  expect(result.exitCode).toBe(5);
+  const error = result.json.error as { startup?: unknown; failureLogs?: string[] };
+  expect(error.startup).toEqual(valid ? issue : undefined);
+  expect(error.failureLogs).toBeUndefined();
+  expect(JSON.stringify(result)).not.toContain("untrusted path");
+  await expect(lstat(join(cwd, "deploy.manifest.json"))).rejects.toMatchObject({ code: "ENOENT" });
 });

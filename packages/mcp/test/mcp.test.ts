@@ -417,3 +417,83 @@ it("before the archive, openpouch_deploy reports the same typed capacity stop ov
     expect(JSON.stringify(reply)).not.toContain("fixture-only");
   } finally {await client.close();await server.close();}
 });
+
+it("lets agents wait only for a fresh deploy and preserves the strict update contract", async () => {
+  const cwd = await mkdtemp(join(tmpdir(),"op-guest-tool-"));
+  const home = await mkdtemp(join(tmpdir(),"op-guest-tool-home-"));
+  await writeFile(join(cwd,"package.json"), JSON.stringify({name:"demo"}));
+  await writeFile(join(cwd,"server.js"), 'require("http").createServer((q,s)=>s.end("hi")).listen(process.env.PORT)');
+  const events:string[]=[];
+  let offered=false;
+  const server=createOpenpouchServer({baseCtx:{cwd,env:{OPENPOUCH_HOME:home},probeUrl:async()=>({healthy:true,status:200,detail:"ok"}),
+    createAdapter:(_,key)=>({...stubAdapter,id:"openpouch-run" as const,
+      availability:async()=>{
+        events.push(key==="anonymous"?"public":"wrong");
+        return {ok:true,version:1,scope:"new",anonymous:true,static:"open",build:"open",dynamic:"full",supportsExactUpdate:true,
+          ...(offered ? {isolatedNode:"open"} : {})};
+      },
+      instantDeploy:async()=>{
+        events.push("ordinary");
+        return {id:"demo-ab12cd",slug:"demo-ab12cd",url:"https://demo-ab12cd.openpouch.sh",
+          status:"live",ownership:"anonymous",kind:"dynamic",expiresAt:"2099-01-01T00:00:00Z",
+          runtimeProfile:"isolated-node",updates:"claim-then-compatible-revision"};
+      }
+    })}});
+  const [a,b]=InMemoryTransport.createLinkedPair();
+  const client=new Client({name:"guest",version:"0"});
+  await server.connect(b);
+  await client.connect(a);
+  try {
+    const name="openpouch_deploy";
+    const tools=(await client.listTools()).tools;
+    const props=(n:string)=>tools.find(t=>t.name===n)?.inputSchema.properties;
+    expect(props(name)).toMatchObject({waitForCapacitySeconds:{minimum:1,maximum:900,type:"integer"}});
+    expect(props("openpouch_update")).not.toHaveProperty("waitForCapacitySeconds");
+    expect((await client.callTool({name:"openpouch_update",arguments:{cwd,app:"demo",slug:"demo-ab12cd",waitForCapacitySeconds:1}})).isError).toBe(true);
+    for(const seconds of ["20",0,901,1.5]) {
+      expect((await client.callTool({name,arguments:{cwd,waitForCapacitySeconds:seconds}})).isError).toBe(true);
+    }
+    expect(events).toHaveLength(0);
+    const stopped=await client.callTool({name,arguments:{cwd,waitForCapacitySeconds:1}});
+    expect(stopped.isError).toBe(true);
+    expect(JSON.stringify(stopped)).toContain("timeout");
+    offered=true;
+    const ready=await client.callTool({name,arguments:{cwd,waitForCapacitySeconds:900}});
+    expect(events).toEqual(["public","public","public","ordinary"]);
+    expect(ready.isError).not.toBe(true);
+    expect(JSON.stringify(ready)).toContain("isolated-node");
+  } finally {await client.close();await server.close();}
+});
+
+it("passes a structured startup result to an agent with no second upload", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "op-guest-tool-"));
+  const home = await mkdtemp(join(tmpdir(), "op-guest-tool-home-"));
+  await writeFile(join(cwd, "package.json"), JSON.stringify({ name: "demo" }));
+  await writeFile(join(cwd, "server.js"), 'require("http").createServer((q,s)=>s.end("hi")).listen(process.env.PORT)');
+  let uploads = 0;
+  const startup = { phase: "readiness", target: "health", reason: "status", status: 503 };
+  const server = createOpenpouchServer({ baseCtx: { cwd, env: { OPENPOUCH_HOME: home },
+    createAdapter: () => ({ ...stubAdapter, id: "openpouch-run" as const,
+      availability: async () => ({ ok: true, version: 1, scope: "new", anonymous: true,
+        static: "open", build: "open", dynamic: "open", supportsExactUpdate: true }),
+      instantDeploy: async () => {
+        uploads++;
+        throw Object.assign(new Error("probe failed"), {
+          category: "provider", status: 422, fix: "Check the health path", startup,
+        });
+      }
+    }) } });
+  const [a,b] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "guest", version: "0" });
+  await server.connect(b);
+  await client.connect(a);
+  try {
+    const reply = await client.callTool({ name: "openpouch_deploy", arguments: { cwd, dir: "." } });
+    expect(reply.isError).toBe(true);
+    const data = JSON.parse((reply.content as Array<{ text: string }>).at(-1)!.text);
+    expect(data.error.startup).toEqual(startup);
+    expect(data.error.failureLogs).toBeUndefined();
+    expect(data.error.fix).toContain("health path");
+    expect(uploads).toBe(1);
+  } finally { await client.close(); await server.close(); }
+});

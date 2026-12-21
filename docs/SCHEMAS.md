@@ -1,6 +1,6 @@
 # JSON Schemas — the machine-readable contract
 
-**Reviewed** 2026-12-15 (0.5.1) · **Location:** [`docs/schemas/`](schemas/) · **Live URLs:** `https://openpouch.dev/docs/schemas/<name>.schema.json`
+**Reviewed** 2026-12-21 (0.6.0) · **Location:** [`docs/schemas/`](schemas/) · **Live URLs:** `https://openpouch.dev/docs/schemas/<name>.schema.json`
 
 Use these JSON Schema 2020-12 contracts for the results below. The availability contract is embedded in OpenAPI. Check the command documentation for other operations.
 
@@ -20,7 +20,7 @@ Use these JSON Schema 2020-12 contracts for the results below. The availability 
 
 The [OpenAPI document](../openapi.json) embeds the response schema at `paths["/api/availability"].get.responses["200"].content["application/json"].schema`. Use that single definition for the eight required fields on the wire and the projected results of CLI and MCP. A successful CLI result also includes `summary`. An error follows [the error schema](schemas/error.schema.json). Check [the decision rules](API.md#public-preview-capacity) before acting. A valid result can report no available space.
 
-`build` follows `static` or is `disabled`. When `build` is `disabled`, `dynamic` must also be `disabled`. Otherwise `dynamic` tracks `build`, except that it can be `full` while `build` is `open`. Version 1 accepts five known strings per field before these cross-field checks. A schema validator works on parsed data. Reject oversized responses, duplicate keys and invalid UTF-8 while reading. Unknown additive fields must never influence the decision.
+`build` follows `static` or is `disabled`. When `build` is `disabled`, `dynamic` must also be `disabled`. Otherwise `dynamic` tracks `build`, except that it can be `full` while `build` is `open`. Version 1 accepts five known strings per field before these cross-field checks. A schema validator works on parsed data. Reject oversized responses, duplicate keys and invalid UTF-8 while reading. Unknown additive fields must never influence the decision. The [optional hosted extension](API.md#ordinary-guest-placement) requires every documented wire indicator and two fresh reads for an isolated deployment decision. It does not change validation of the eight v1 fields. The optional client output isolatedNode is never trusted as an input on the wire.
 
 ## The contract rules
 
@@ -39,6 +39,14 @@ The current `deploy` schema adds server-confirmed `storage` and expands `dataDur
 
 `list.schema.json` includes the optional account-scoped `app` on each record. `deploy.schema.json` covers both deployment and exact update. An exact accepted update adds `updateOnly` containing the slug. The command checks its equality with `deployment.id` and compares the preflight URL, name and ownership at runtime. JSON schema validates shape and the label alphabet. It cannot verify remote state.
 
-## Local submission stop in client 0.5.1
+## Local submission stop since client 0.5.1
 
 The optional `error.preflight` in [error.schema.json](schemas/error.schema.json) identifies the selected lane, a reason and `uploaded: false`. It applies to the [checks before the archive](CLI.md#capacity-before-the-archive). Its absence on an error leaves the delivery status unspecified. Do not retry a write on that basis.
+
+## Optional wait in a new guest preflight
+
+Only a dynamic `busy` or `full` preflight with `uploaded: false` can include the closed `wait` object with integer bounds `minSeconds: 1` and `maxSeconds: 900`. [The client rule](CLI.md#new-anonymous-node-preview-during-temporary-pressure) requires a fresh, unchanged, anonymous hosted Node project and excludes an already requested wait. This is a local option, never permission to upload.
+
+## Optional first-start observation
+
+The nested `error.startup` object in [error.schema.json](schemas/error.schema.json) follows [the HTTP definition](API.md#first-dynamic-deployment-failures). The outer error remains additive. Clients discard an invalid or extended nested observation in full. An absent observation implies no specific cause. An observed failure can travel without log lines. Never infer that a deployment was unsent from this field.

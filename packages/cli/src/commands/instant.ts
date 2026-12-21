@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { lstat, readdir, stat } from "node:fs/promises";
 import { basename, join, posix, resolve } from "node:path";
-import { checkedAvailability, type Availability, type PreviewCapacity, type RunAdapter } from "@openpouch/adapter-run";
+import { checkedAvailability, startupIssue, type Availability, type PreviewCapacity, type RunAdapter } from "@openpouch/adapter-run";
 import {
   appendDeployment,
   defaultPolicy,
@@ -27,12 +27,15 @@ import {
   loadPolicy,
   makeAdapter,
   resolveProviderApiKey,
+  runApiBase,
+  runKeyPath,
   summarized,
   writeJsonFile,
   type CliContext,
   type CommandResult,
   type HealthProbeResult,
 } from "../shared.js";
+import { nodeAdmission, selfContained, validWait, type Admission, type AdmissionOptions } from "../capacity.js";
 import { detectProject } from "../detect.js";
 import { dataDurabilityNote, humanList, instantDeploySummary, sanitizeLogMessage, tellYourUser } from "../summary.js";
 import { hasProjectClaim, prepareClaimStorage } from "../claims.js";
@@ -208,7 +211,7 @@ async function gitCommitForDeploy(cwd: string): Promise<string | undefined> {
 }
 
 type PreviewLane = "static" | "build" | "dynamic";
-type StopReason = Exclude<PreviewCapacity, "open"> | "account-required" | "different-kind" | "unknown" | "check-owner" | "files-changed";
+type StopReason = Exclude<PreviewCapacity, "open"> | "account-required" | "different-kind" | "unknown" | "check-owner" | "files-changed" | "cancelled" | "timeout";
 
 /** Match the Linux host's classification order using only members selected
  * for the tarball. Never run npm or probe paths from package.json. */
@@ -229,7 +232,7 @@ async function predictLane(dir: string, members: readonly string[]): Promise<Pre
   return present(pkg.scripts?.["build"]) ? "build" : "static";
 }
 
-function beforeUpload(lane: PreviewLane, reason: StopReason): CommandResult {
+function beforeUpload(lane: PreviewLane, reason: StopReason, canWait = false): CommandResult {
   const label = { static: "static sites", build: "static builds", dynamic: "Node.js apps" }[lane];
   const message = {
     full: "There is currently no room for new " + label + ".",
@@ -238,29 +241,38 @@ function beforeUpload(lane: PreviewLane, reason: StopReason): CommandResult {
     busy: "This host is busy. Check again later.",
     unknown: "The host could not confirm capacity for new " + label + ".",
     "account-required": "This host requires an account for a new preview.",
-    "files-changed": "The selected files changed or became unreadable during the capacity check.",
+    "files-changed": "The selected files or project settings changed or became unreadable during the capacity check.",
+    cancelled: "The capacity check was cancelled.",
+    timeout: "No opening was confirmed within the requested wait budget.",
     "different-kind": "The selected folder would change the type of the existing app.",
     "check-owner": "I could not confirm an existing app with this name on the account."
   }[reason];
-  const keep = reason === "files-changed" ? "Wait for local changes to finish and review the folder again." :
+  // This is a local capability, never advice copied from a response body.
+  const optional = canWait && lane === "dynamic" && (reason === "busy" || reason === "full");
+  const keep = optional ? "With permission for this new preview, keep the same folder and options. A single deploy can check capacity first with --wait-for-capacity 120 or MCP waitForCapacitySeconds=120 (1 to 900 seconds). No place is reserved. Never repeat an uncertain upload." :
+    reason === "files-changed" ? "Wait for local changes to finish and review the folder again." :
     reason === "different-kind" ? "Check the original project and folder. Keep --app and --update-only." :
     reason === "check-owner" || reason === "account-required" ? "Check the owning account and the intended address before trying again." :
     "Check openpouch availability later. For an existing link, verify ownership and use --update-only.";
-  const fix = keep + (lane === "dynamic" ? " Keep the backend with the app." : "");
+  const fix = (reason === "cancelled" ? "Keep the original project unchanged." : keep) + (lane === "dynamic" ? " Keep the backend with the app." : "");
   const category = reason === "account-required" ? "auth" : reason === "different-kind" || reason === "files-changed" ? "usage" : "provider";
   return summarized(category === "auth" ? EXIT.AUTH : category === "usage" ? EXIT.USAGE : EXIT.PROVIDER,
-    { ok: false, error: { category, message, fix, preflight: { lane, reason, uploaded: false } } },
+    { ok: false, error: { category, message, fix, preflight: { lane, reason, uploaded: false,
+      ...(optional ? { wait: { minSeconds: 1, maxSeconds: 900 } } : {}) } } },
     message + " No project files were uploaded. " + fix, ["openpouch deploy"]);
 }
 
 /** Only an ordinary creation or name-based deployment uses this snapshot.
  * An update at a specific URL has its own independent account/revision guard. */
 async function checkNewPreview(ctx: CliContext, adapter: Partial<RunAdapter>, lane: PreviewLane,
-  authenticated: boolean, app: string | undefined): Promise<CommandResult | undefined> {
+  authenticated: boolean, app: string | undefined, admission?: Admission): Promise<CommandResult | undefined> {
   let state: Availability;
   try {
     const reader = makeAdapter(ctx, "openpouch-run", ANONYMOUS_KEY) as RunAdapter;
-    state = checkedAvailability(await reader.availability());
+    const verdict = admission ? await nodeAdmission(signal => reader.availability(signal), admission)
+      : checkedAvailability(await reader.availability());
+    if (typeof verdict === "string") return beforeUpload(lane, verdict);
+    state = verdict;
   } catch {
     return beforeUpload(lane, "unknown");
   }
@@ -289,7 +301,31 @@ async function checkNewPreview(ctx: CliContext, adapter: Partial<RunAdapter>, la
       return beforeUpload(lane, "check-owner");
     }
   }
-  return beforeUpload(lane, capacity);
+  return beforeUpload(lane, capacity, !!admission && admission.waitForCapacitySeconds === undefined &&
+    (capacity === "busy" || capacity === "full") && !!admission.offerWait && await admission.offerWait() &&
+    !admission.signal?.aborted);
+}
+
+// Extended admission is only for a new anonymous project. Check directory
+// entries without following links or opening identity or account material.
+async function blankGuest(ctx: CliContext, root: string, preparing = false): Promise<boolean> {
+  if (!/^https:\/\/openpouch\.sh\/?$/.test(runApiBase(ctx.env)) || ctx.env["OPENPOUCH_API_KEY"]?.trim()) return false;
+  const absent = async (path: string) => {
+    try { await lstat(path); return false; }
+    catch (e) { return (e as NodeJS.ErrnoException).code === "ENOENT"; }
+  };
+  if (!await absent(runKeyPath(ctx.env))) return false;
+  for (const dir of new Set([resolve(ctx.cwd), root])) {
+    for (const name of [MANIFEST_FILENAME, POLICY_FILENAME, EVIDENCE_FILENAME, DEPLOYMENT_MD_FILENAME]) {
+      if (!await absent(join(dir, name))) return false;
+    }
+    if (!preparing || dir !== resolve(ctx.cwd)) {
+      if (!await absent(join(dir, ".openpouch"))) return false;
+    } else {
+      try { if (await hasProjectClaim(dir)) return false; } catch { return false; }
+    }
+  }
+  return true;
 }
 
 async function projectHint(cwd: string): Promise<string> {
@@ -433,7 +469,7 @@ async function collectEnv(
 export async function instantCommand(
   ctx: CliContext,
   dir?: string,
-  envOpts?: { envFile?: string; vars?: string[]; redactSecrets?: boolean; healthPath?: string; volume?: boolean; alwaysOn?: boolean; app?: string; updateOnly?: string; ifRevision?: string },
+  envOpts?: AdmissionOptions & { envFile?: string; vars?: string[]; redactSecrets?: boolean; healthPath?: string; volume?: boolean; alwaysOn?: boolean; app?: string; updateOnly?: string; ifRevision?: string },
 ): Promise<CommandResult> {
   // L12 `--app <name>`: a named app keeps ONE stable URL across redeploys —
   // the first deploy mints it, every later one updates behind it. Validate the
@@ -441,6 +477,12 @@ export async function instantCommand(
   const appName = envOpts?.app;
   const target = envOpts?.updateOnly;
   const reviewed = envOpts?.ifRevision;
+  const seconds = envOpts?.waitForCapacitySeconds;
+  const waitUsage = () => errorResult(EXIT.USAGE, "usage", "waiting requires a fresh anonymous Node preview",
+    "Use a whole number of seconds from 1 to 900 for a new hosted Node preview with no local history, account, environment or persistence. Keep existing project settings and links.");
+  if (seconds !== undefined && (!validWait(seconds) || target !== undefined || appName !== undefined ||
+      reviewed !== undefined || envOpts?.envFile !== undefined || envOpts?.vars !== undefined ||
+      envOpts?.volume || envOpts?.alwaysOn)) return waitUsage();
   if (reviewed !== undefined && (target === undefined || !validRevision(reviewed))) {
     return errorResult(EXIT.USAGE, "usage", "invalid revision guard", "Use a reviewed revision only with --update-only.");
   }
@@ -465,6 +507,7 @@ export async function instantCommand(
   // key stays anonymous (PRD R5 — deploying needs no setup). Whether a key
   // resolved is surfaced as `authenticated` in the result (Codex 2026-07-01) so
   // the agent knows it deployed under an account vs. anonymously.
+  if (seconds !== undefined && !await blankGuest(ctx, resolve(ctx.cwd, dir ?? "."))) return waitUsage();
   const resolvedKey = await resolveProviderApiKey(ctx.env, "openpouch-run");
   const authenticated = resolvedKey !== undefined && resolvedKey !== "anonymous";
   const runKey = resolvedKey ?? "anonymous";
@@ -678,21 +721,35 @@ export async function instantCommand(
     }
   }
 
-  if (target === undefined) {
-    const stop = await checkNewPreview(ctx, adapter, lane, authenticated, appName);
-    if (stop) return stop;
-    // The status and optional account reads add a wait between file
-    // selection and tar. Refuse changes during that wait. This is a
-    // consistency check on a trusted, quiet folder, not a filesystem lock.
+  const guest = lane === "dynamic" && loaded.status === "missing" && target === undefined &&
+    appName === undefined && !authenticated && envOpts?.envFile === undefined && envOpts?.vars === undefined &&
+    !envOpts?.volume && !envOpts?.alwaysOn && selection.dotenv.length === 0;
+  let protectedGuest = seconds !== undefined;
+  if (protectedGuest && (!guest || !await blankGuest(ctx, targetDir))) return waitUsage();
+  const unchanged = async (preparing = false, guestCheck = protectedGuest) => {
     try {
+      if (guestCheck && !await blankGuest(ctx, targetDir, preparing)) return false;
       const current = await selectUpload(targetDir, exclude);
-      if (current.metadata.size !== selection.metadata.size ||
-          [...current.metadata].some(([file, mark]) => selection.metadata.get(file) !== mark)) {
-        throw new Error();
-      }
-    } catch {
-      return beforeUpload(lane, "files-changed");
-    }
+      return (!guestCheck || !current.dotenv.length) && current.metadata.size === selection.metadata.size &&
+        [...current.metadata].every(([file, mark]) => selection.metadata.get(file) === mark);
+    } catch { return false; }
+  };
+  const admission: Admission | undefined = guest ? {
+    ...(seconds !== undefined ? { waitForCapacitySeconds: seconds } : {}),
+    ...(envOpts?.signal ? { signal: envOpts.signal } : {}),
+    offerWait: () => unchanged(false, true),
+    candidate: async () => {
+      if (!await blankGuest(ctx, targetDir)) return false;
+      protectedGuest = true;
+      return selfContained(targetDir, selection.metadata);
+    },
+  } : undefined;
+  if (target === undefined) {
+    const stop = await checkNewPreview(ctx, adapter, lane, authenticated, appName, admission);
+    if (stop) return stop;
+    if (envOpts?.signal?.aborted) return beforeUpload(lane, "cancelled");
+    // A consistency check on a trusted, quiet folder, not a filesystem lock.
+    if (!await unchanged()) return beforeUpload(lane, "files-changed");
   }
 
   let tarball: Buffer;
@@ -705,6 +762,8 @@ export async function instantCommand(
     return errorResult(EXIT.USAGE, "usage", "nothing to deploy", "The directory appears empty after excludes.");
   }
 
+  if (envOpts?.signal?.aborted) return beforeUpload(lane, "cancelled");
+  if (protectedGuest && !await unchanged()) return beforeUpload(lane, "files-changed");
   const hint = await projectHint(ctx.cwd);
   // Detect the framework + build/start commands from the project root so the
   // recorded truth (and `openpouch inspect`) isn't `framework: null` for a Vite/
@@ -717,6 +776,8 @@ export async function instantCommand(
   }
   catch { return errorResult(EXIT.MANIFEST, "env", "private claim storage is unavailable or unsafe", "Use a writable OPENPOUCH_HOME outside this project; preserve and recover existing private state before deploying."); }
   try {
+    if (protectedGuest && !await unchanged(true)) return beforeUpload(lane, "files-changed");
+    if (envOpts?.signal?.aborted) return beforeUpload(lane, "cancelled");
     const result = await adapter.instantDeploy(tarball, {
       projectHint: hint,
       ...(healthPath !== undefined ? { healthPath } : {}),
@@ -911,6 +972,8 @@ export async function instantCommand(
     // ephemeral preview — say so plainly so nobody is surprised (Render lesson).
     const storesData = detected.dataPersistence.storesData;
     const persistentData = result.storage?.volumeMounted === true && result.storage.persistentPath === "/data";
+    const isolated = !authenticated && result.kind === "dynamic" && result.runtimeProfile === "isolated-node" &&
+      result.updates === "claim-then-compatible-revision";
     const baseSummary = instantDeploySummary({
       name: hint,
       url: result.url,
@@ -920,7 +983,7 @@ export async function instantCommand(
       claimRedacted: true,
       ...(owned ? { ownership: "account" as const } : {}),
       ...(isNamedApp ? { app: { name: result.app!, updated: wasUpdated } } : {}),
-    });
+    }) + (isolated ? " Isolated Node preview. The app is read-only, with temporary /tmp and no outbound network. Claim before a compatible same-link update." : "");
 
     return summarized(
       EXIT.OK,
@@ -937,6 +1000,7 @@ export async function instantCommand(
         ...(result.ownership !== undefined ? { ownership: result.ownership } : {}),
         ...(result.expiryPolicy !== undefined ? { expiryPolicy: result.expiryPolicy } : {}),
         ...(result.storage !== undefined ? { storage: result.storage } : {}),
+        ...(isolated ? { runtimeProfile: "isolated-node", updates: "claim-then-compatible-revision" } : {}),
         // L12: explicit machine truth about the URL's lifetime across redeploys —
         // "stable" only for a named app (same slug on every update); everything
         // else mints a fresh URL per deploy (the documented instant-lane default).
@@ -1060,10 +1124,16 @@ export async function instantCommand(
         }
         return safe;
       };
-      const base = errorResult(isNoFiles ? EXIT.USAGE : EXIT.PROVIDER, isNoFiles ? "usage" : e.category,
+      let base = errorResult(isNoFiles ? EXIT.USAGE : EXIT.PROVIDER, isNoFiles ? "usage" : e.category,
         clean(e.message), target !== undefined
           ? ((e as { status?: number }).status === 409 && /revision/i.test(e.message) ? conflictHint : checkLink)
           : clean(e.fix));
+      const startup = target === undefined && (e as { status?: number }).status === 422
+        ? startupIssue((e as { startup?: unknown }).startup) : undefined;
+      if (startup) {
+        const previous = base.json as { error: Record<string, unknown> };
+        base = { ...base, json: { ...base.json, error: { ...previous.error, startup } } };
+      }
       // Self-repair needs the CAUSE in hand: a failed dynamic/static-build
       // deploy is removed server-side, so `logs` cannot fetch it afterwards —
       // surface the captured build/startup output right on the error

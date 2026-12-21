@@ -2,10 +2,14 @@
 
 Publish a public preview of a static site or supported Node.js app from a reviewed folder. Start with synthetic data in a clean folder. For a new URL check `openpouch availability --json` first. Availability requires a compatible server. An unknown response is not a reservation. Only open indicates possible capacity.
 
-In 0.5.1 the CLI checks capacity before it uploads a new preview. A compatible service is required. If `error.preflight.uploaded` is `false`, no project files were uploaded. A full server can still accept an update to an existing app. Keep the backend with the app and use `--update-only` for an exact URL.
+Since 0.5.1 the CLI checks capacity before it uploads a new preview. A compatible service is required. If `error.preflight.uploaded` is `false`, no project files were uploaded. A full server can still accept an update to an existing app. Keep the backend with the app and use `--update-only` for an exact URL.
+
+With 0.6.0, use `openpouch deploy . --wait-for-capacity 120 --json` only for an authorized, new anonymous Node preview on OpenPouch. The optional wait (1 to 900 seconds) checks public availability before upload. It reserves no slot. A full or busy response with `error.preflight.wait` offers this choice. Keep the same reviewed folder and settings. Never replay a write automatically.
+
+For a failed first start, use `error.startup` when present and the local checks in `error.fix`. Keep logs private. Check the original URL before any new attempt.
 
 ```bash
-npx openpouch deploy --redact-secrets --json
+openpouch deploy --redact-secrets --json
 ```
 
 **Technical preview.** Exact updates require a compatible CLI and server. Version 0.4.0 predates availability and the targeted update command. Check `openpouch deploy --help` before using it.

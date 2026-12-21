@@ -56,7 +56,7 @@ function verifyDiscovery() {
   }
   // Update user-facing links only when the two tested downloads are live.
   // A release candidate may temporarily pin the previous distribution here.
-  const published = server.version;
+  const published = server.version === "0.6.0" ? "0.5.1" : server.version;
   const root = "https://github.com/openpouch/openpouch/releases/";
   const archiveBase = root + "download/v" + published + "/";
   const current = "use-the-" + published.replaceAll(".", "") + "-release";
@@ -383,6 +383,15 @@ try {
   cli("release/openpouch/openpouch.js");
   await mcp("packages/mcp/bin/openpouch-mcp.js");
   await mcp("release/openpouch-mcp/openpouch-mcp.js");
+  for (const bundle of [false, true]) {
+    const run = spawnSync(process.execPath, [entry("scripts/guest-admission.mjs"), ...(bundle ? ["--bundle"] : [])],
+      { cwd: home, env, timeout: 60000, encoding: "utf8" });
+    if (run.status !== 0) throw new Error("Local guest admission rehearsal failed");
+    const result = JSON.parse(run.stdout);
+    if (!result.cliGuest || result.bundle !== bundle || result.stats.length !== 7 || !result.clean)
+      throw new Error("Incomplete local admission checks");
+    results.push(result);
+  }
   console.log(JSON.stringify({ passed: true, results }, null, 2));
 } catch (e) {
   console.error(e.message);

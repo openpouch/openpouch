@@ -377,3 +377,31 @@ it("before the archive, the shared error schema constrains lane, reason and the 
     expect(schema("error")({ ...stop.json, error:{ ...error, preflight:{ ...error.preflight, ...change } } })).toBe(false);
   }
 });
+
+it("narrows the optional wait to a fresh busy or full Node preflight", () => {
+  const wait = {minSeconds:1,maxSeconds:900};
+  const valid = (overrides:object) => schema("error")({ok:false,summary:"Not sent.",
+    error:{category:"provider",message:"Host is busy.",fix:"Review later.",
+      preflight:{lane:"dynamic",reason:"full",uploaded:false,wait,...overrides}}});
+  expect(valid({})).toBe(true);
+  expect(valid({reason:"busy"})).toBe(true);
+  for (const change of [{lane:"static"},{lane:"build"},{reason:"timeout"},{reason:"unknown"},
+    {uploaded:true},{wait:{...wait,maxSeconds:901}},{wait:{...wait,url:"invalid"}},{wait:{maxSeconds:900}}]) {
+    expect(valid(change)).toBe(false);
+  }
+});
+
+it("validates the bounded optional startup failure separately from any log lines", () => {
+  const valid = (startup: unknown) => schema("error")({ ok: false, summary: "App startup failed.",
+    error: { category: "provider", message: "Failed to start", fix: "Check locally", startup } });
+  const chk = { phase: "readiness", target: "root", reason: "status", status: 404 };
+  for (const obs of [chk, { phase: "install" }, { phase: "build" },
+    ...["timeout", "unreachable", "stopped", "missing", "unverified"].map(reason =>
+      ({ phase: "readiness", target: "health", reason }))]) expect(valid(obs)).toBe(true);
+  for (const obs of [null, {}, "build", { phase: "build", url: "extra" }, { ...chk, path: "extra" },
+    { ...chk, reason: "timeout" }, { ...chk, target: "/status" }, { ...chk, status: 200 },
+    { ...chk, status: 499.9 }, { ...chk, status: 600 }, { ...chk, status: "503" },
+    { phase: "readiness", reason: "stopped" }, { phase: "readiness", target: "health", reason: "status" }]) {
+    expect(valid(obs)).toBe(false);
+  }
+});

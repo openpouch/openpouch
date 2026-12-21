@@ -187,10 +187,13 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
       .optional()
       .describe("Paid tiers: keep the container running (no scale-to-zero cold start). Capped per tier; denied with an honest fix when unavailable."),
   }).strict();
-  const runInstant = ({ cwd, dir, app, envFile, env, healthPath, redactSecrets, volume, alwaysOn, slug, ifRevision }:
-    z.infer<typeof instantInput> & { app?: string; slug?: string; ifRevision?: string }) =>
+  const runInstant = ({ cwd, dir, app, envFile, env, healthPath, redactSecrets, volume, alwaysOn, slug, ifRevision, waitForCapacitySeconds }:
+    z.infer<typeof instantInput> & { app?: string; slug?: string; ifRevision?: string; waitForCapacitySeconds?: number },
+    extra: { signal: AbortSignal }) =>
     runTool(() =>
       instantCommand(makeCtx(cwd), dir, {
+        signal: extra.signal,
+        ...(waitForCapacitySeconds !== undefined ? { waitForCapacitySeconds } : {}),
         ...(envFile !== undefined ? { envFile } : {}),
         ...(env !== undefined ? { vars: Object.entries(env).map(([k, v]) => `${k}=${v}`) } : {}),
         redactSecrets: redactSecrets !== false,
@@ -212,6 +215,7 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
         "Publish a public preview of a reviewed folder with permission. For advice use openpouch_availability. Before a new upload this tool also checks capacity. If error.preflight.uploaded is false, no archive went to the host. Anonymous access depends on the host. This tool can create a new URL or replace an existing named app. Use openpouch_list and openpouch_update to preserve an existing link. Check url, healthStatus and the actual feature before sharing. Keep keys, private claim material, runtime values and logs out of chat. The local .openpouch/claim.json pointer is private. Prefer envFile over inline values.",
       annotations: { destructiveHint: true, readOnlyHint: false },
       inputSchema: instantInput.extend({
+        waitForCapacitySeconds: z.number().int().min(1).max(900).optional().describe("Only for a new anonymous hosted Node preview with no local history, account, environment or persistence. Checks before a single upload. Allow time for the deploy after the wait. Never repeat an uncertain upload."),
         app: name.optional().describe("Account-owned app name. If absent from the account, a new link is created."),
       }),
     },
@@ -329,7 +333,7 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
   server.registerTool(
     "openpouch_availability",
     {
-      description: "Check new preview capacity before uploading. No project, key or upload. Only open indicates possible room. For the same URL, check the exact owned record with openpouch_list even if new capacity is full.",
+      description: "Check new preview capacity before uploading. No project, key or upload. Only open indicates possible room. When dynamic is full, isolatedNode=open can still allow a new anonymous self-contained Node preview via the same deploy. No secrets, dependencies or outbound access. For the same URL, check the exact owned record with openpouch_list even if new capacity is full.",
       inputSchema: z.object({}).strict(),
       annotations: readOnly,
     },

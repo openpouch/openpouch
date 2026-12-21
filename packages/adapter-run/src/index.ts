@@ -60,6 +60,51 @@ function networkCauseCode(e: unknown): string {
   }
 }
 
+/** Fixed, local diagnostic vocabulary. Never classify log content or accept
+ * a command from a response as a repair instruction. */
+export type StartupIssue =
+  | { phase: "install" | "build" }
+  | { phase: "readiness"; target: "root" | "health"; reason: "status"; status: number }
+  | { phase: "readiness"; target: "root" | "health"; reason: "timeout" | "unreachable" | "stopped" | "missing" | "unverified" };
+
+export function startupIssue(value: unknown): StartupIssue | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return;
+  const row = value as Record<string, unknown>;
+  if (!Object.hasOwn(row, "phase")) return;
+  const { phase, target, reason, status } = row;
+  const size = Object.keys(row).length;
+  if (phase === "build" || phase === "install") return size === 1 ? { phase } : undefined;
+  if (phase !== "readiness" || !Object.hasOwn(row, "target") || (target !== "root" && target !== "health") ||
+      !Object.hasOwn(row, "reason")) return;
+  if (reason === "status") {
+    if (size === 4 && Object.hasOwn(row, "status") && typeof status === "number" &&
+        Number.isInteger(status) && status >= 201 && status <= 599) return { phase, target, reason, status };
+    return;
+  }
+  if (size === 3 && (reason === "timeout" || reason === "unreachable" || reason === "stopped" ||
+      reason === "missing" || reason === "unverified")) return { phase, target, reason };
+}
+
+function startupHint(issue: StartupIssue): string {
+  const keep = " Keep any existing URL and its --update-only target. Do not retry automatically.";
+  if (issue.phase === "install") return "Check the package manifest and lockfile together in a clean local copy. Installation disables lifecycle scripts. Review dependency errors privately." + keep;
+  if (issue.phase !== "readiness") return "Check the app build script, its inputs and build dependencies in a clean local copy. Review the first build error privately. Runtime settings may be unavailable during build." + keep;
+  const endpoint = issue.target === "root" ? "GET /" : "GET on the configured health path";
+  if (issue.reason === "status") {
+    const tip = issue.status >= 500 ? "Check startup errors and required runtime settings privately." :
+      issue.status === 401 || issue.status === 403 ? "Keep private routes protected. Use a harmless public readiness response without exposing private data." :
+      issue.status >= 300 && issue.status < 400 ? "The probe does not follow redirects." :
+      issue.status === 404 ? "Check the server route and the built output directory." :
+      "Check the route and status code locally.";
+    return endpoint + " returned HTTP " + issue.status + ". The root and any separate health path must each return HTTP 200. " + tip + keep;
+  }
+  if (issue.reason === "stopped" || issue.reason === "missing")
+    return "The runtime was no longer running before readiness. Check the start command, entry file, dependencies and startup output privately." + keep;
+  if (issue.reason === "timeout") return endpoint + " did not return headers before the probe deadline. Check slow initialization and external waits. Both required routes must return HTTP 200." + keep;
+  if (issue.reason === "unreachable") return "No usable HTTP response from " + endpoint + ". Check the start command, listen on 0.0.0.0 using process.env.PORT, and verify both required routes locally." + keep;
+  return "Startup could not be verified. Test GET / and any configured health path for HTTP 200 locally. Inspect startup output privately." + keep;
+}
+
 export class RunApiError extends Error {
   readonly category: ErrorCategory;
   readonly status: number;
@@ -69,14 +114,17 @@ export class RunApiError extends Error {
    *  in hand, because the failed record is removed server-side and cannot be
    *  fetched via `logs` afterwards (OpenClaw suite run 2026-07-05, P1). */
   readonly serverLogs?: string;
-  constructor(status: number, detail: string, fix?: string, serverLogs?: string, anonymous?: boolean) {
+  readonly startup?: StartupIssue;
+  constructor(status: number, detail: string, fix?: string, serverLogs?: string, anonymous?: boolean, issue?: StartupIssue) {
     const category: ErrorCategory = status === 401 ? "auth" : status === 429 || status === 413 ? "quota" : "provider";
     super(`openpouch-run ${status}: ${detail}`);
     this.name = "RunApiError";
     this.status = status;
     this.category = category;
     if (serverLogs !== undefined && serverLogs.trim() !== "") this.serverLogs = serverLogs;
-    this.fix = fix ?? fallbackHint(status, detail, !!anonymous);
+    const startup = status === 422 ? startupIssue(issue) : undefined;
+    if (startup) this.startup = startup;
+    this.fix = startup ? startupHint(startup) : fix ?? fallbackHint(status, detail, !!anonymous);
   }
 }
 
@@ -144,6 +192,9 @@ export interface InstantDeployResult {
    *  saved, so there is nothing to claim (Codex F-01, 2026-07-12). */
   claimUrl?: string;
   claimToken?: string;
+  /** Confirmed isolated preview. No placement is inferred from a snapshot. */
+  runtimeProfile?: "isolated-node";
+  updates?: "claim-then-compatible-revision";
   /** Effective runtime environment names acknowledged by the server. */
   envVarNames?: string[];
   expiresAt: string;
@@ -198,6 +249,8 @@ export interface Availability {
   static: PreviewCapacity;
   build: PreviewCapacity;
   dynamic: PreviewCapacity;
+  /** Hosted ordinary placement signal. Never a URL, header or instruction. */
+  isolatedNode?: "open";
   /** Protocol capability only. The owned record must also opt in. */
   supportsExactUpdate: boolean;
 }
@@ -219,10 +272,12 @@ export function checkedAvailability(value: unknown): Availability {
     throw new Error("availability unknown");
   }
   return { ok: true, version: 1, scope: "new", anonymous: data.anonymous,
-    static: data.static, build: data.build, dynamic: data.dynamic, supportsExactUpdate: data.supportsExactUpdate };
+    static: data.static, build: data.build, dynamic: data.dynamic, supportsExactUpdate: data.supportsExactUpdate,
+    ...(data.isolatedNode === "open" && data.anonymous && data.dynamic === "full" && data.build === "open" &&
+        data.supportsExactUpdate ? { isolatedNode: "open" as const } : {}) };
 }
 
-async function readAvailability(response: Response): Promise<Availability> {
+async function readAvailability(response: Response, hosted: boolean): Promise<Availability> {
   const bytes = new Uint8Array(4096);
   let length = 0;
   for await (const chunk of streamBody(response)) {
@@ -245,12 +300,17 @@ async function readAvailability(response: Response): Promise<Availability> {
       scope.add(field);
     }
   }
-  return checkedAvailability(parsed);
+  // Wire data cannot set the normalized field itself. Never copy or act on text.
+  const wire = parsed as Record<string, unknown> | null;
+  const offered = hosted && wire?.["automaticNode"] === "open" && wire["secondaryOptIn"] === "open" &&
+    wire["secondaryPreviews"] === true && typeof wire["secondaryInstructions"] === "string" &&
+    wire["secondaryInstructions"].trim().length > 0;
+  return checkedAvailability({ ...wire, isolatedNode: offered ? "open" : undefined });
 }
 
 export interface RunAdapter extends ProviderAdapter {
   /** A point-in-time read for new previews. Never send an account credential. */
-  availability(): Promise<Availability>;
+  availability(signal?: AbortSignal): Promise<Availability>;
   /** Instant-lane primitive: upload a gzipped tarball, get an ephemeral preview.
    *  `env` (optional) carries the deployed app's env vars/secrets — sent in a
    *  header, never the body/URL; values must never be logged (D7). */
@@ -324,8 +384,14 @@ export function createRunAdapter(config: RunAdapterConfig): RunAdapter {
       let detail = res.statusText;
       let fix: string | undefined;
       let serverLogs: string | undefined;
+      let startup: StartupIssue | undefined;
       try {
-        const body = (await res.json()) as { error?: string; fix?: string; logs?: string };
+        const body = (await res.json()) as { ok?: unknown; error?: string; fix?: string; logs?: string; startup?: unknown; recoveryRequired?: unknown; rolledBack?: unknown };
+        if (res.status === 422 && init?.method === "POST" && path === "/api/deployments" && body?.ok === false &&
+            body.recoveryRequired === undefined && body.rolledBack === undefined &&
+            typeof body.error === "string" && body.error.startsWith("dynamic deploy failed: ")) {
+          startup = startupIssue(body.startup);
+        }
         if (typeof body.error === "string" && body.error) detail = body.error;
         if (typeof body.fix === "string" && body.fix) fix = body.fix;
         // A failed build/start 422 ships the captured output — keep it (self-repair).
@@ -334,13 +400,21 @@ export function createRunAdapter(config: RunAdapterConfig): RunAdapter {
         // non-JSON error body
       }
       if (init?.method === "POST" && (path === "/api/deployments" || path.endsWith("/update"))) {
-        if ([401, 413, 429].includes(res.status) || (res.status === 503 && /capacity|lane (?:is )?full/i.test(detail))) {
+        // A legacy first-deploy 422 cannot identify a failing route or HTTP
+        // code. Keep the guidance helpful without inventing an observation.
+        if (res.status === 422 && path === "/api/deployments" && detail.startsWith("dynamic deploy failed: ")) {
+          fix = detail === "dynamic deploy failed: app did not answer HTTP in time"
+            ? "The host could not verify startup. Check the start command, 0.0.0.0, process.env.PORT and HTTP 200 on GET / and any separate health path. Inspect the startup output privately. Keep any existing URL and its --update-only target. Do not retry automatically."
+            : detail === "dynamic deploy failed: build failed" ? startupHint({ phase: "install" })
+            : detail === "dynamic deploy failed: app build failed" ? startupHint({ phase: "build" })
+            : fallbackHint(res.status, detail, !config.apiKey);
+        } else if ([401, 413, 429].includes(res.status) || (res.status === 503 && /capacity|lane (?:is )?full/i.test(detail))) {
           fix = fallbackHint(res.status, detail, !config.apiKey);
         } else if (res.status === 403 && (!fix || /drop --app|openpouch (?:delete|signup|upgrade)|higher tier|upgrade to/i.test(fix))) {
           fix = "Check the owning account, app name and existing rights. Keep the requested link and options. Do not downgrade protection, delete a link or buy a plan to retry.";
         }
       }
-      throw new RunApiError(res.status, detail, fix, serverLogs, !config.apiKey);
+      throw new RunApiError(res.status, detail, fix, serverLogs, !config.apiKey, startup);
     }
     return res;
   }
@@ -368,7 +442,7 @@ export function createRunAdapter(config: RunAdapterConfig): RunAdapter {
     // inspect must not render our empty getEnvVarNames() as "no env vars".
     envIntrospection: "unavailable",
 
-    async availability() {
+    async availability(signal) {
       // Intentionally bypass rawApi: even an authenticated adapter must not
       // attach its credential or forward to an alternate origin.
       try {
@@ -376,13 +450,14 @@ export function createRunAdapter(config: RunAdapterConfig): RunAdapter {
         if (!["http:", "https:"].includes(endpoint.protocol) || endpoint.username || endpoint.password ||
             endpoint.search || endpoint.hash) throw new Error();
         const res = await doFetch(`${base}/api/availability`, {
-          method: "GET", credentials: "omit", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(6000),
+          method: "GET", credentials: "omit", cache: "no-store", redirect: "error",
+          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(6000)]) : AbortSignal.timeout(6000),
         });
         if (res.status !== 200 || !res.ok || res.redirected) {
           await res.body?.cancel().catch(() => {});
           throw new Error();
         }
-        return await readAvailability(res);
+        return await readAvailability(res, base === "https://openpouch.sh");
       } catch {
         // Ignore error bodies, foreign messages and the configured endpoint.
       }

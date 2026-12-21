@@ -8,6 +8,9 @@ export async function availabilityCommand(ctx: CliContext): Promise<CommandResul
     const data = checkedAvailability(await adapter.availability());
     const lines = [
       `New previews — static: ${data.static}, static build: ${data.build}, Node.js: ${data.dynamic}.`,
+      ...(data.isolatedNode === "open" ? [
+        "New anonymous self-contained Node servers may still fit. Use the normal deploy once, with permission. The isolated runtime is read-only except temporary /tmp, without dependencies, secrets or outbound network. Claim before compatible updates."
+      ] : []),
       data.anonymous ? "No account required for a new preview." : "This host requires an account key.",
       data.supportsExactUpdate
         ? "For the same URL, check the exact owned record with openpouch list --json."

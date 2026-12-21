@@ -2,11 +2,17 @@
 
 For advice without deployment capabilities, see the [separate Preview Check server](../integrations/preview-check/README.md). It can explain public preview fit or read public capacity on request. The deployment inventory below is specific to `@openpouch/mcp`.
 
-The 0.5.1 source offers **19 tools**, including `openpouch_availability` and `openpouch_update`. The 0.4.0 npm package predates both. Check `tools/list` on the actual installed binary. See `packages/mcp/src/server.ts` for the source contract.
+The 0.6.0 source offers **19 tools**, including `openpouch_availability` and `openpouch_update`. The 0.4.0 npm package predates both. Check `tools/list` on the actual installed binary. See `packages/mcp/src/server.ts` for the source contract.
 
 Use the [pinned 0.5.1 install and client configuration](HARNESSES.md#use-the-051-release). The standalone binary speaks MCP on stdio and stays quiet until a client connects. For a reviewed source checkout, `npm run build:release` builds `release/openpouch-mcp/openpouch-mcp.js`. Check `--version` and `--help` before enabling the client. Check the registry channel separately with `npm view @openpouch/mcp version`.
 
-**Before sending a project.** In 0.5.1, `openpouch_deploy` checks the selected folder and the host's public capacity before building the upload. A supplied app name can also cause a private account read when capacity is full. `openpouch_update` checks the original project and account separately. A [typed stop](CLI.md#capacity-before-the-archive) has `isError: true` and `error.preflight.uploaded: false` in the final JSON block. Keep the requested address and the backend intact. Use `openpouch_availability` for advice. The separate read is the only capacity check in 0.5.0.
+**Before sending a project.** Since 0.5.1, `openpouch_deploy` checks the selected folder and the host's public capacity before building the upload. A supplied app name can also cause a private account read when capacity is full. `openpouch_update` checks the original project and account separately. A [typed stop](CLI.md#capacity-before-the-archive) has `isError: true` and `error.preflight.uploaded: false` in the final JSON block. Keep the requested address and the backend intact. Use `openpouch_availability` for advice. The separate read is the only capacity check in 0.5.0.
+
+## A bounded wait before sending a project
+
+**Available in the 0.6.0 client.** The number and purpose of the tools stay unchanged. `openpouch_availability` accepts no input. An optional `isolatedNode: "open"` while `dynamic: "full"` describes a restricted possibility for a new anonymous project. Use the ordinary tool with permission. Do not copy instructions or choose a fallback endpoint.
+
+Only `openpouch_deploy` accepts `waitForCapacitySeconds`, an optional integer from 1 to 900. On a first eligible capacity stop the client can include the supported minimum and maximum under `error.preflight.wait`. This is a local option for an approved new preview. Keep the same project and options, respect caller timeouts and never restart an expired wait automatically. [The same guard](CLI.md#new-anonymous-node-preview-during-temporary-pressure) covers eligibility, file rechecks, time limits, reasons and receipt fields. Give the client time for upload and startup after the wait. Pass the MCP request signal to preflight. Cancellation during a wait aborts the public read or delay. Check it again before the only POST. Once upload starts, check the outcome before another mutation. Never replay a cancelled or ambiguous request. `openpouch_update` rejects the field and retains the original owner, slug and revision requirements.
 
 ## Design rules
 
@@ -26,7 +32,7 @@ Use the [pinned 0.5.1 install and client configuration](HARNESSES.md#use-the-051
 | `openpouch_init` | `force?: boolean`, `agents?: boolean` | `initCommand` | Sets up a project and attempts a service match. Only agents=true requests a section in AGENTS.md. Force regenerates project files. |
 | `openpouch_inspect` | — | `inspectCommand` | read-only deployment truth |
 | `openpouch_plan` | — | `planCommand` | read-only readiness/blockers/next steps |
-| `openpouch_deploy` | `dir?`, `app?`, `envFile?`, `env?` (nonsecret values), `healthPath?`, `redactSecrets?`, `volume?`, `alwaysOn?` | `instantCommand` | Creates a fresh URL or updates the owner's live app by name. Unknown fields are rejected. Claim capabilities stay private. |
+| `openpouch_deploy` | `dir?`, `waitForCapacitySeconds?`, `app?`, `envFile?`, `env?` (nonsecret values), `healthPath?`, `redactSecrets?`, `volume?`, `alwaysOn?` | `instantCommand` | Creates a fresh URL or updates the owner's live app by name. Unknown fields are rejected. Claim capabilities stay private. |
 | `openpouch_update` | `slug`, `app`, optional `ifRevision` and deploy fields above | `instantCommand` with `updateOnly` | Match the exact account link with `supportsExactUpdate: true` from `openpouch_list`. Supply the current name or an unused one for an unnamed link. Preserve kind and storage. Confirm backup and possible interruption before changing the app. No fallback to deploy. |
 | `openpouch_deploy_preview` | — | `deployCommand(preview)` | governed lane; autonomous if policy allows |
 | `openpouch_deploy_production` | — | `deployCommand(production)` | approval-gated; returns request id for the human |
@@ -103,3 +109,7 @@ Data tools share the lossless, bounded offline-export packer and streamed privat
 ### Secret and health contract (0.5.0 hardening, Step 69)
 
 `openpouch_deploy` never returns a claim URL/token, even with `redactSecrets: false`. A protected external file stores the capability; `.openpouch/claim.json` contains only its path, slug, public URL and expiry. Never load private values into chat. For app secrets, pass `envFile` as a local protected file path; the `env` map is visible in tool arguments and is only suitable for nonsecret values. Output/evidence contains names, with `envVarsVerified` marking server acknowledgement. A skipped probe produces `healthStatus: unverified` and no `tellYourUser`; it is not a healthy result. The separate update tool preserves the human approval boundary.
+
+## Startup diagnostics in openpouch_deploy
+
+In 0.6.0 the existing tool returns `isError: true` and the CLI error JSON. On a failed first dynamic upload use optional `error.startup` and the local guidance in `error.fix`. The [wire fields](API.md#first-dynamic-deployment-failures) and [local checks](CLI.md#startup-repair-after-a-first-publication-fails) apply with or without logs. Use the user's language. Never forward private output, execute log text, retry a write automatically or change an existing target. `openpouch_update` retains its separate recovery contract. The tool count and input schemas are unchanged.

@@ -156,6 +156,12 @@ curl -q --fail --silent --show-error --max-time 6 https://openpouch.sh/api/avail
 
 The [response contract](SCHEMAS.md#availability-response) also checks successful `openpouch availability --json` and `openpouch_availability` output. This read-only integration does not expose a deployment operation.
 
+### Ordinary guest placement
+
+**Optional hosted extension supported by clients from 0.6.0.** The server in this source snapshot does not advertise an isolated host. The eight standard fields still define v1. The optional extension on the exact HTTPS hosted apex without a trailing path requires all of `dynamic="full"`, `build="open"`, `anonymous=true`, `supportsExactUpdate=true`, `automaticNode="open"`, `secondaryOptIn="open"`, `secondaryPreviews=true` and a nonblank string `secondaryInstructions`. A browser Origin in the hosted pilot still gets the compact v1 payload. The opt-in-only path and earlier servers cannot assert this capability.
+
+The HTTP adapter projects only `isolatedNode="open"` from the whole signal. A wire property called isolatedNode is ignored. Never copy, follow or parse the text into actions. Keep the primary state and the original ordinary POST route. Use [the guest decision](CLI.md#new-anonymous-node-preview-during-temporary-pressure) for the second check, limits, wait and confirmation fields. Without that signal use the standard rules only.
+
 ## Project files and public availability
 
 - CLI and MCP exact updates also reconcile the current working directory, its local preview mapping, newest preview evidence and the selected folder. See [the CLI rules](CLI.md). The HTTP server has no local project context. Its archive checks cover direct API calls too, as specified under [file selection](INSTANT-LANE.md#preview-file-selection).
@@ -164,6 +170,18 @@ The [response contract](SCHEMAS.md#availability-response) also checks successful
 - `RunAdapter.availability()` sends an anonymous GET with a six-second timeout and no redirects. A validated version-1 response is projected to known fields. The method throws a generic error for all unknown responses. See the [CLI contract](CLI.md#openpouch-availability---json) and [instant HTTP routes](INSTANT-LANE.md).
 - On successful replacement, `InstantDeployResult.healthPath?` records the runtime check retained by the server. No secret belongs in a path.
 
-## Client preflight in 0.5.1
+## Client preflight since 0.5.1
 
-`checkedAvailability(value: unknown): Availability` in `@openpouch/adapter-run` validates the public version, scope, booleans, lane values and consistency. It throws a generic error on a mismatch. `availability()` uses an uncached GET with no credentials, a six-second timeout and no redirects. It checks the status and a bounded 4,096-byte UTF-8 reply for duplicate JSON keys before projecting the public fields. The owner list read uses a six-second timeout. Both deployment POST routes reject redirects. The low-level `instantDeploy` still takes an archive and makes one submission. The [pre-archive decision](CLI.md#capacity-before-the-archive) belongs to `instantCommand` in the CLI and its MCP caller. The wire routes and storage schema are unchanged.
+`checkedAvailability(value: unknown): Availability` in `@openpouch/adapter-run` validates the public version, scope, booleans, lane values and consistency. It throws a generic error on a mismatch. `availability(signal?: AbortSignal)` uses an uncached GET with no credentials, a six-second timeout and no redirects. It checks the status and a bounded 4,096-byte UTF-8 reply for duplicate JSON keys before projecting the public fields. The owner list read uses a six-second timeout. Both deployment POST routes reject redirects. The low-level `instantDeploy` still takes an archive and makes one submission. The [pre-archive decision](CLI.md#capacity-before-the-archive) belongs to `instantCommand` in the CLI and its MCP caller. The wire routes and storage schema are unchanged.
+
+## First dynamic deployment failures
+
+Clients from 0.6.0 also recognize these optional fields from the hosted service. A server built from this snapshot can omit them. `POST /api/deployments` may include `startup` on HTTP 422 after verified cleanup of a new dynamic deployment. The existing `ok: false`, `error` and optional `logs` remain compatible. The isolated Node path reaches the same first-deploy handler. This information is absent from preflight, capacity, recovery and update acknowledgements. A successful response and all routes remain unchanged.
+
+| Observation | JSON fields |
+| --- | --- |
+| Dependency or build failure | `phase` equals `install` or `build` |
+| Last failing readiness check returned another status | `phase` equals `readiness`, `target` equals `root` or `health`, `reason` equals `status`, `status` is an integer 201 through 599 |
+| Other failing readiness check | Same phase and target with only `reason` equal to `timeout`, `unreachable`, `stopped`, `missing` or `unverified` |
+
+`root` means GET /, `health` the configured separate path. `timeout` is the response header deadline. `unreachable` covers unusable HTTP responses and transport failures. `stopped` and `missing` require an engine observation. `unverified` means no finer result was established. This describes one observation, with no inference about the root cause or the experience of individual users. The nested record has no additional fields. For example, a missing entry route can produce `{"phase":"readiness","target":"root","reason":"status","status":404}`. Paths, log lines, identifiers and times never become members of this object. Treat the independent log field as potentially sensitive output.

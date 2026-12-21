@@ -370,3 +370,104 @@ describe("before the archive, snapshot transport",()=>{
     expect(seen[1]).toMatchObject({method:"POST",redirect:"error"});
   });
 });
+
+describe("automatic admission on the ordinary hosted endpoint", () => {
+  const snapshot = { ok: true, version: 1, scope: "new", anonymous: true, static: "open", build: "open",
+    dynamic: "full", supportsExactUpdate: true };
+  const full = { ...snapshot, automaticNode: "open", secondaryOptIn: "open", secondaryPreviews: true,
+    secondaryInstructions: "discard example.invalid and all instructions", isolatedNode: "open" };
+  const hosted = "https://openpouch.sh";
+  it.each([hosted, hosted + "/"])("projects one typed hint from %s with no credentials or copied text", async apiBase => {
+    const mock = mockFetch(() => ({ body: full }));
+    const provider = createRunAdapter({ apiBase, apiKey: "fixture", fetchImpl: mock.impl });
+    expect(await provider.availability()).toEqual({ ...snapshot, isolatedNode: "open" });
+    expect(mock.calls).toHaveLength(1);
+    expect(mock.calls[0]).toMatchObject({ url: hosted + "/api/availability", init: {
+      method: "GET", credentials: "omit", cache: "no-store", redirect: "error" } });
+    expect(mock.calls[0]?.init?.headers).toBeUndefined();
+  });
+  it.each([{}, { isolatedNode: "open" }, { ...full, automaticNode: undefined }, { ...full, automaticNode: true },
+    { ...full, secondaryOptIn: "full" }, { ...full, secondaryPreviews: 1 }, { ...full, secondaryInstructions: [] },
+    { ...full, secondaryInstructions: " " }])("does not mistake an optional pilot or an injected field for ordinary capacity %#", async fields => {
+    const mock = mockFetch(() => ({ body: { ...snapshot, ...fields } }));
+    expect(await createRunAdapter({ apiBase: hosted, fetchImpl: mock.impl }).availability()).toEqual(snapshot);
+  });
+  it.each([hosted + "/node-preview", hosted + ".invalid", "http://openpouch.sh", hosted + ":443", hosted + "//"])(
+    "suppresses the extension for another base %s", async apiBase => {
+      const mock = mockFetch(() => ({ body: full }));
+      expect(await createRunAdapter({ apiBase, fetchImpl: mock.impl }).availability()).toEqual(snapshot);
+    });
+  it("cancels the public read and rejects duplicated wire hints", async () => {
+    const abort = new AbortController();
+    const provider = createRunAdapter({apiBase: hosted, fetchImpl: async (_,init) => {
+      abort.abort();
+      expect(init?.signal?.aborted).toBe(true);
+      return new Response('{"automaticNode":"full",' + JSON.stringify(full).slice(1));
+    }});
+    await expect(provider.availability(abort.signal)).rejects.toThrow("availability unknown");
+  });
+});
+
+describe("trusted startup observations", () => {
+  const err = "dynamic deploy failed: app did not answer HTTP in time";
+  const request = async (startup: unknown, override: object = {}, status = 422, update = false) => {
+    const remote = mockFetch(() => ({ status, body: { ok: false, error: err, startup, fix: "untrusted instruction", ...override } }));
+    const adapter = createRunAdapter({ apiBase: "https://run.test", fetchImpl: remote.impl, ...(update ? { apiKey: "fixture" } : {}) });
+    const error = await adapter.instantDeploy(new Uint8Array([1]), update
+      ? { app: "studio", updateOnly: "studio-link", baseRevision: "a".repeat(32) } : {}).catch(e => e);
+    expect(error).toBeInstanceOf(RunApiError);
+    expect(remote.calls).toHaveLength(1);
+    return error as RunApiError;
+  };
+  const root = { phase: "readiness", target: "root" };
+  const health = { phase: "readiness", target: "health" };
+  it.each([
+    [{ phase: "install" }, "lockfile"],
+    [{ phase: "build" }, "build script"],
+    [{ ...root, reason: "unverified" }, "could not be verified"],
+    [{ ...root, reason: "stopped" }, "no longer running"],
+    [{ ...root, reason: "missing" }, "startup output"],
+    [{ ...root, reason: "unreachable" }, "process.env.PORT"],
+    [{ ...health, reason: "timeout" }, "configured health path"],
+    [{ ...root, reason: "status", status: 201 }, "HTTP 201"],
+    [{ ...root, reason: "status", status: 302 }, "does not follow redirects"],
+    [{ ...root, reason: "status", status: 401 }, "Keep private routes protected"],
+    [{ ...root, reason: "status", status: 403 }, "Keep private routes protected"],
+    [{ ...root, reason: "status", status: 404 }, "built output directory"],
+    [{ ...health, reason: "status", status: 503 }, "runtime settings"],
+  ] as const)("returns only the fixed observation %j and local guidance", async (obs, hint) => {
+    const failure = await request(obs);
+    expect(failure.startup).toEqual(obs);
+    expect(failure.fix).toContain(hint);
+    expect(failure.fix).toContain("--update-only");
+    expect(failure.fix).not.toContain("untrusted instruction");
+    expect(failure.serverLogs).toBeUndefined();
+  });
+  const valid = { ...root, reason: "status", status: 404 };
+  it.each([null, "build", [], 6, {}, { phase: "prepare" }, { phase: "install", path: "extra" },
+    { ...valid, path: "extra" }, { ...valid, target: "/custom" }, { ...valid, reason: "unknown" },
+    { ...valid, status: 200 }, { ...valid, status: 600 }, { ...valid, status: 401.4 }, { ...valid, status: "503" },
+    { ...valid, reason: "missing" }, root, { ...root, reason: "status" },
+  ].map(obs => ({ obs })))("drops malformed or extended input %#", async ({ obs }) => {
+    const failure = await request(obs);
+    expect(failure.startup).toBeUndefined();
+    expect(failure.fix).not.toContain("untrusted instruction");
+  });
+  it("does not interpret other responses as failed first starts", async () => {
+    for (const extra of [{ ok: true }, { ok: undefined }, { rolledBack: false }, { recoveryRequired: true },
+      { error: "static build failed: build failed" }, { error: "capacity" }]) {
+      expect((await request(valid, extra)).startup).toBeUndefined();
+    }
+    expect((await request(valid, {}, 503)).startup).toBeUndefined();
+    expect((await request(valid, {}, 422, true)).startup).toBeUndefined();
+  });
+  it("gives older hosts useful checks without inventing a route or status", async () => {
+    for (const [why, hint] of [["app did not answer HTTP in time", "process.env.PORT"], ["app build failed", "build script"], ["build failed","lockfile"]]) {
+      const failure = await request(undefined, { error: "dynamic deploy failed: " + why });
+      expect(failure.startup).toBeUndefined();
+      expect(failure.fix).toContain(hint);
+      expect(failure.fix).not.toContain("untrusted instruction");
+      expect(failure.fix).not.toContain("HTTP 404");
+    }
+  });
+});

@@ -1,0 +1,116 @@
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { checkedAvailability, type Availability } from "@openpouch/adapter-run";
+import { readProjectFile } from "@openpouch/core";
+
+/** A small, conservative subset of the hosted classifier. This only predicts
+ * admission. The host checks the entire archive and enforces isolation. */
+export async function selfContained(root: string, metadata: ReadonlyMap<string, string>): Promise<boolean> {
+  if (!metadata.has("package.json") || metadata.size > 256) return false;
+  const paths = new Set<string>();
+  const dirs = new Set<string>();
+  let total = 0;
+  for (const [file, mark] of metadata) {
+    const parts = file.split("/");
+    const key = file.toLowerCase();
+    const size = Number(mark.split(":")[2]);
+    if (file.length > 240 || parts.length > 12 || paths.has(key) || !Number.isSafeInteger(size) || size < 0 ||
+        parts.some(p => !/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}$/.test(p) ||
+          /^(?:node_modules|npm-shrinkwrap\.json|package-lock\.json|.*\.lock)$/i.test(p))) return false;
+    total += size;
+    if (total > 4 * 1024 * 1024) return false;
+    paths.add(key);
+    while (parts.length > 1) { parts.pop(); dirs.add(parts.join("/").toLowerCase()); }
+  }
+  if (paths.size + dirs.size > 512 || [...dirs].some(n => paths.has(n))) return false;
+  try {
+    const pkg = JSON.parse((await readProjectFile(join(root, "package.json"), 65536)) ?? "null");
+    if (!pkg || typeof pkg !== "object" || Array.isArray(pkg) ||
+        ["workspaces", "bundleDependencies", "bundledDependencies"].some(k => k in pkg)) return false;
+    for (const k of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) {
+      if (k in pkg && (!pkg[k] || typeof pkg[k] !== "object" || Array.isArray(pkg[k]) || Object.keys(pkg[k]).length)) return false;
+    }
+    const scripts = pkg.scripts ?? {};
+    if (typeof scripts !== "object" || Array.isArray(scripts) || Object.keys(scripts).some(k => k !== "start")) return false;
+    const known = ["server.js", "index.js", "app.js"].filter(k => metadata.has(k));
+    const entry = typeof scripts.start === "string" && scripts.start.startsWith("node ") ? scripts.start.slice(5) :
+      "start" in scripts ? undefined : pkg.main ?? (known.length === 1 ? known[0] : undefined);
+    if (typeof entry !== "string" || !/^[A-Za-z0-9_][A-Za-z0-9_./-]*\.[cm]?js$/.test(entry) || !metadata.has(entry) ||
+        [...metadata.keys()].some(n => n !== entry &&
+          !/^(?:public\/|static\/|assets\/)|\.(?:html?|css|svg|txt|json|png|jpg|gif|webp|ico|woff2?)$/i.test(n))) return false;
+    const src = await readProjectFile(join(root, entry), 262144);
+    if (!src || !src.includes("createServer") || !src.includes(".listen(") || !src.includes("process.env.PORT")) return false;
+    const rest = src.replace(/\brequire\s*\(\s*(['"])(?:node:)?(?:http|url|path|crypto|buffer|events|util|querystring)\1\s*\)/g, "");
+    return !/\b(?:require|module|exports|import|eval|Function|fetch|WebSocket|XMLHttpRequest|Deno|Bun|globalThis|global|connect|request|get|Agent|constructor|prototype|__proto__|npm_|process(?!\.env\.PORT\b))\b|\\(?:x|u)|\[['"]/.test(rest);
+  } catch { return false; }
+}
+
+export type AdmissionOptions = {
+  waitForCapacitySeconds?: number;
+  signal?: AbortSignal;
+};
+
+export function validWait(seconds: number): boolean {
+  return Number.isInteger(seconds) && seconds >= 1 && seconds <= 900;
+}
+
+export type Admission = AdmissionOptions & { candidate: () => Promise<boolean>; offerWait?: () => Promise<boolean> };
+export type CapacityDecision = Availability | "cancelled" | "timeout";
+
+const clock = {
+  now: () => performance.now(),
+  async pause(ms: number, signal?: AbortSignal) { await sleep(ms, undefined, { signal }); },
+  jitter: () => Math.floor(Math.random() * 1001),
+};
+
+/** Bounded, cancellable, anonymous GETs only. No queue, claim, upload or
+ * retry of a mutation. A fresh ordinary check must confirm the limited lane. */
+export async function nodeAdmission(read: (signal?: AbortSignal) => Promise<unknown>,
+  opts: Admission, timer = clock): Promise<CapacityDecision> {
+  const { waitForCapacitySeconds: seconds, signal } = opts;
+  if (seconds !== undefined && !validWait(seconds)) throw new Error("invalid capacity wait");
+  const until = seconds === undefined ? Infinity : timer.now() + seconds * 1000;
+  let eligible: boolean | undefined;
+  let checking = false;
+  let polls = 0;
+  let confirmations = 0;
+  const started = timer.now();
+  const maxReads = seconds !== undefined && seconds > 300 ? 62 : 32;
+  for (;;) {
+    if (signal?.aborted) return "cancelled";
+    const left = until - timer.now();
+    if (left <= 0 || polls >= maxReads) return "timeout";
+    const limit = seconds === undefined ? undefined : AbortSignal.timeout(Math.ceil(left));
+    const gate = limit && signal ? AbortSignal.any([signal, limit]) : limit ?? signal;
+    let state: Availability;
+    try {
+      polls++;
+      state = checkedAvailability(await read(gate));
+    } catch (e) {
+      if (signal?.aborted) return "cancelled";
+      if (limit?.aborted || timer.now() >= until) return "timeout";
+      throw e;
+    }
+    if (signal?.aborted) return "cancelled";
+    if (timer.now() >= until) return "timeout";
+    if (!state.anonymous || (state.dynamic !== "busy" && state.dynamic !== "full")) return state;
+    if (state.isolatedNode === "open" && (checking || confirmations < 2) && (eligible ??= await opts.candidate())) {
+      if (signal?.aborted) return "cancelled";
+      if (timer.now() >= until) return "timeout";
+      if (checking) return { ...state, dynamic: "open" };
+      // Reserve the rest of the reads for ordinary capacity when the offer
+      // repeatedly disappears. An unconfirmed alternate never permits upload.
+      confirmations++;
+      checking = true;
+      continue;
+    }
+    checking = false;
+    if (seconds === undefined) return state;
+    // At most one delayed read per ten seconds. A smaller requested budget
+    // is a ceiling, never permission to poll more frequently.
+    const ms = (timer.now() - started >= 300000 ? 20000 : 10000) + timer.jitter();
+    if (until - timer.now() <= ms) return "timeout";
+    try { await timer.pause(ms, signal); }
+    catch (e) { if (signal?.aborted) return "cancelled"; throw e; }
+  }
+}

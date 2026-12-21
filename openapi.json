@@ -38,7 +38,7 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "description": "A successful read can report full capacity. Additional properties may appear. Ignore them and validate the eight fields below.",
+                  "description": "A successful read can report full capacity. Validate the eight fields below and ignore unrecognized properties. For a hosted non-browser read the optional automaticNode=open signal applies only to compatible anonymous ordinary Node previews. See the project and receipt checks in the API guide. It does not change standard dynamic capacity.",
                   "required": [
                     "ok",
                     "version",
