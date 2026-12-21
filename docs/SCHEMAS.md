@@ -1,6 +1,6 @@
 # JSON Schemas — the machine-readable contract
 
-**Reviewed** 2026-12-21 (0.6.0) · **Location:** [`docs/schemas/`](schemas/) · **Live URLs:** `https://openpouch.dev/docs/schemas/<name>.schema.json`
+**Reviewed** 2026-12-21 (0.7.0) · **Location:** [`docs/schemas/`](schemas/) · **Live URLs:** `https://openpouch.dev/docs/schemas/<name>.schema.json`
 
 Use these JSON Schema 2020-12 contracts for the results below. The availability contract is embedded in OpenAPI. Check the command documentation for other operations.
 
@@ -50,3 +50,7 @@ Only a dynamic `busy` or `full` preflight with `uploaded: false` can include the
 ## Optional first-start observation
 
 The nested `error.startup` object in [error.schema.json](schemas/error.schema.json) follows [the HTTP definition](API.md#first-dynamic-deployment-failures). The outer error remains additive. Clients discard an invalid or extended nested observation in full. An absent observation implies no specific cause. An observed failure can travel without log lines. Never infer that a deployment was unsent from this field.
+
+## Optional private update wait
+
+The bounded wait object on an anonymous refusal remains specific to first deployments. A failed [owned update wait](CLI.md#waiting-for-an-owned-node-update) reports `error.preflight.lane = "dynamic"`, `uploaded = false` and a reason such as `timeout`, `unknown`, `cancelled`, `disabled`, `unavailable`, `check-owner` or `files-changed` when this check stops the operation. It never uses the anonymous wait offer. The [older hosted controller](API.md#older-hosted-controller) uses this same owned-update result. The ordinary usage, authentication, selection and post-upload errors still apply.

@@ -471,3 +471,94 @@ describe("trusted startup observations", () => {
     }
   });
 });
+
+describe("private exact update availability", () => {
+  const apiBase = "https://box.example";
+  const request = { slug: "demo", revision: "a".repeat(32), url: "https://demo.box.example", app: "studio" };
+  const expected = { ok: true, version: 1, scope: "update", kind: "dynamic", ...request, capacity: "open" };
+  const apiKey = "fixture";
+  it.each(["open", "busy", "full", "unavailable", "disabled"])("gets only the reviewed target when %s", async capacity => {
+    let count = 0;
+    const adapter = createRunAdapter({ apiBase, apiKey, fetchImpl: async (url, init) => {
+      count++;
+      expect(url).toBe(apiBase + "/api/deployments/demo/update-availability");
+      expect(init).toMatchObject({ method: "GET", credentials: "omit", redirect: "error", cache: "no-store",
+        headers: { authorization: "Bearer " + apiKey, "x-openpouch-app": "studio", "x-openpouch-base-revision": request.revision } });
+      expect(init?.signal).toBeDefined();
+      expect(init?.body).toBeUndefined();
+      return Response.json({ ...expected, capacity });
+    }});
+    expect(await adapter.updateAvailability!(request)).toBe(capacity);
+    expect(count).toBe(1);
+  });
+  it.each([{scope:"new"}, {slug:"other"}, {app:"other"}, {revision:"f".repeat(32)}, {kind:"static"}, {version:2},
+    {ok:false}, {url: request.url + "/"}, {url:"https://demo.bad.example"}, {capacity:"open "}, {capacity:true},
+    {capacity:undefined}, {auto:"fixture-private"}])("rejects a conflicting reply %j", async wrong => {
+    const a = createRunAdapter({ apiBase, apiKey, fetchImpl: async () => Response.json({ ...expected, ...wrong }) });
+    await expect(a.updateAvailability!(request)).rejects.toThrow(/^update availability unknown$/);
+  });
+  it("fails closed on foreign traffic, contradictory fields, redirects, failures and oversized responses", async () => {
+    const good = JSON.stringify(expected);
+    const headers = { "content-type": "application/json" };
+    for (const response of [
+      new Response(good), new Response(good,{ status: 201, headers }),
+      new Response(" ".repeat(4096) + good, { headers }), new Response("["+good+"]", { headers }),
+      new Response(good.replace("{", '{"c\\u0061pacity":"full",'), { headers }),
+      Response.redirect("https://redirect.invalid"), new Response("private response", {status:401, headers}),
+      new Response("{", {headers}), new Response("null", {headers}),
+    ]) {
+      const reader = createRunAdapter({ apiBase, apiKey, fetchImpl: async () => response });
+      await expect(reader.updateAvailability!(request)).rejects.toThrow(/^update availability unknown$/);
+    }
+  });
+  it("validates identity and endpoint before sending any authorization", async () => {
+    let hits = 0;
+    const fetchImpl = async () => { hits++; return Response.json(expected); };
+    for (const base of ["http://box.example","https://box.example/#test","https://box.example/query",
+      "https://user@box.example","https://box.example?query","file:///tmp/box"]) {
+      await expect(createRunAdapter({ apiKey, apiBase:base, fetchImpl }).updateAvailability!(request)).rejects.toThrow();
+    }
+    await expect(createRunAdapter({ apiBase, fetchImpl }).updateAvailability!(request)).rejects.toThrow();
+    const a = createRunAdapter({ apiKey, apiBase, fetchImpl });
+    for (const invalid of [{slug:"../other"},{url:"https://demo.box.example/page"}, {app:"x\nheader"},{revision:"0"}]) {
+      await expect(a.updateAvailability!({ ...request, ...invalid })).rejects.toThrow();
+    }
+    await expect(a.updateAvailability!(request, AbortSignal.abort())).rejects.toThrow();
+    expect(hits).toBe(0);
+  });
+});
+
+describe("older hosted exact-update route", () => {
+  const apiBase = "https://openpouch.sh";
+  const request = { slug:"demo", app:"studio", revision:"a".repeat(32), url:"https://demo.openpouch.sh" };
+  const expected = { ok:false, error:"no such route" };
+  it("recognizes only the older hosted optional route, never an update decision", async () => {
+    const trace:string[]=[];
+    const a=createRunAdapter({apiKey:"fixture",apiBase,fetchImpl:async (url, init)=>{
+      trace.push(String(url));
+      expect(init?.method).toBe("GET");
+      return Response.json(expected,{status:404});
+    }});
+    expect(await a.updateAvailability!(request)).toBe("hosted-legacy");
+    expect(trace).toEqual([apiBase+"/api/deployments/demo/update-availability"]);
+  });
+  it("stops on private target errors, wrong hosts, bad media, extra fields or ambiguous status", async () => {
+    const headers={"content-type":"application/json"};
+    for (const [base,url,reply] of [
+      ["https://custom.example","https://demo.custom.example",Response.json(expected,{status:404})],
+      [apiBase,"https://demo.other.example",Response.json(expected,{status:404})],
+      [apiBase,request.url,Response.json({ok:false,error:"no matching live link"},{status:404})],
+      [apiBase,request.url,Response.json({...expected,capacity:"open"},{status:404})],
+      [apiBase,request.url,Response.json({...expected,ok:true},{status:404})],
+      [apiBase,request.url,Response.json(expected,{status:401})],
+      [apiBase,request.url,Response.json(expected,{status:500})],
+      [apiBase,request.url,Response.json(expected,{status:200})],
+      [apiBase,request.url,new Response(JSON.stringify(expected),{status:404})],
+      [apiBase,request.url,new Response('{"ok":true,"ok":false,"error":"no such route"}',{status:404,headers})],
+      [apiBase,request.url,new Response(" ".repeat(4096)+JSON.stringify(expected),{status:404,headers})],
+    ] as const){
+      const a=createRunAdapter({apiKey:"fixture",apiBase:base,fetchImpl:async()=>reply});
+      await expect(a.updateAvailability!({...request,url})).rejects.toThrow(/^update availability unknown$/);
+    }
+  });
+});

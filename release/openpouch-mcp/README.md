@@ -6,6 +6,8 @@ As of 0.5.1, `openpouch_deploy` checks new preview capacity before sending an ar
 
 In 0.6.0, request `waitForCapacitySeconds: 120` on `openpouch_deploy` only for an authorized, new anonymous Node preview on OpenPouch. The optional wait (1 to 900 seconds) checks public availability before upload. It reserves no slot. A full or busy response with `error.preflight.wait` offers this choice. Keep the same reviewed folder and settings. Never replay a write automatically.
 
+In 0.7.0, `openpouch_update` also accepts `waitForCapacitySeconds` for a reviewed Node update. Get the exact link and revision from the owning account. Keep the same `slug`, `app`, reviewed `ifRevision`, folder and settings. The client checks ownership again before one upload. Replacing the process can interrupt live sessions. Never replay a write after an uncertain result or replace an update with a new link.
+
 For a failed first start, use `error.startup` when present and the local checks in `error.fix`. Keep logs private. Check the original URL before any new attempt.
 
 > Most agents don't need this — the `openpouch` CLI (`openpouch deploy`) works in any shell. Use the MCP server when you want the typed tool surface in an MCP client.

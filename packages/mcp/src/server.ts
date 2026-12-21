@@ -231,6 +231,7 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
         app: name.describe("Current app name or an unused name for an unnamed link."),
         slug: z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/).describe("Exact owned deployment slug from openpouch_list, without a domain or URL."),
         ifRevision: z.string().regex(/^[a-f0-9]{32}$/).optional().describe("Reviewed code revision from openpouch_list. Required without a local base. Cannot override a mismatch."),
+        waitForCapacitySeconds: z.number().int().min(1).max(900).optional().describe("Only for an authorized, exact owned Node update with unchanged settings. Check that target before one upload. Recheck the account and revision. Never repeat an uncertain upload."),
         volume: z.boolean().optional().describe("May only confirm an existing mount. Cannot attach new storage."),
       }),
     },

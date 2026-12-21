@@ -114,3 +114,46 @@ export async function nodeAdmission(read: (signal?: AbortSignal) => Promise<unkn
     catch (e) { if (signal?.aborted) return "cancelled"; throw e; }
   }
 }
+
+/** Prefer the authenticated route with the target's own slot and placement.
+ * A specific older hosted response can only add a conservative delay to
+ * the ordinary exact write. A general snapshot never authorizes a change. */
+export async function revisionAdmission(read: (signal: AbortSignal) => Promise<unknown>,
+  seconds: number, signal?: AbortSignal, timer = clock,
+  older?: (signal: AbortSignal) => Promise<unknown>):
+  Promise<"open" | "cancelled" | "timeout" | "disabled" | "unavailable" | "unknown"> {
+  if (!validWait(seconds)) throw new Error("invalid capacity wait");
+  const started = timer.now(), until = started + seconds * 1000;
+  let compatible = false;
+  for (let reads = 0; reads < 60; reads++) {
+    if (signal?.aborted) return "cancelled";
+    const left = until - timer.now();
+    if (left <= 0) return "timeout";
+    const limit = AbortSignal.timeout(Math.ceil(left));
+    let state: unknown;
+    const gate = signal ? AbortSignal.any([signal, limit]) : limit;
+    try {
+      if (compatible && older) {
+        const status = checkedAvailability(await older(gate));
+        // Ignore separate preview placements. Only ordinary room can end
+        // the delay. The exact owner and code guards remain mandatory.
+        if (status.supportsExactUpdate) state = status.dynamic;
+      } else {
+        state = await read(gate);
+      }
+    } catch { state = undefined; }
+    if (signal?.aborted) return "cancelled";
+    if (limit.aborted || timer.now() >= until) return "timeout";
+    if (!reads && older && state === "hosted-legacy") {
+      compatible = true;
+      continue;
+    }
+    if (state === "open" || state === "disabled" || state === "unavailable") return state;
+    if (state !== "busy" && state !== "full") return "unknown";
+    const ms = (timer.now() - started >= 300000 ? 20000 : 10000) + timer.jitter();
+    if (reads === 59 || until - timer.now() <= ms) return "timeout";
+    try { await timer.pause(ms, signal); }
+    catch { return signal?.aborted ? "cancelled" : "unknown"; }
+  }
+  return "timeout";
+}

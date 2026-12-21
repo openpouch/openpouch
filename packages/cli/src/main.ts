@@ -83,7 +83,7 @@ const USAGE = [
   "  --limit <n>    (logs) number of log lines, default: 50",
   "  --var K=V      (deploy) set an env var in the deployed app (repeatable); the value never appears in output/logs/evidence",
   "  --app <name>   (deploy) create or update by account name",
-  "  --wait-for-capacity <seconds> (deploy) check capacity for a new anonymous hosted Node app, 1–900",
+  "  --wait-for-capacity <seconds> (deploy) new anonymous or exact owned Node target, 1–900",
   "  --update-only <slug> (deploy) require this exact owned link with --app, never create",
   "  --if-revision <id>   (deploy) reviewed code revision for --update-only, required without a recorded revision",
   "  --env-file <f> (deploy) load env vars from a dotenv file (KEY=value per line)",
@@ -138,7 +138,7 @@ const COMMAND_HELP: Record<string, string[]> = {
     "                   A conflicting local revision stops the update. Never change only the ID or erase history to retry.",
     "                   Example  openpouch deploy . --app studio --update-only studio-abc123 --if-revision <reviewed-id> --json",
     "  --var K=V        set an env var in the deployed app (repeatable; value never surfaces)",
-    "  --wait-for-capacity <seconds>  fresh anonymous hosted Node only, 1–900. Checks capacity before a single upload. No queue or replay.",
+    "  --wait-for-capacity <seconds>  1–900 seconds for a fresh anonymous hosted Node preview or an owned Node --update-only target. One upload. No queue or replay.",
     "  --env-file <f>   load env vars from a dotenv file (KEY=value per line)",
     "  --health-path <p> extra health check: after `/` answers, GET <p> must return 200 too (e.g. /api/health); recorded in the manifest so `verify` re-checks it",
     "  --redact-secrets compatibility flag: claim links are always omitted; .openpouch/claim.json is a secret-free pointer",
@@ -408,7 +408,7 @@ export async function run(argv: string[], ctx: CliContext): Promise<CliResult> {
       (wait !== undefined && (command !== "deploy" || parsed.positionals.length > 2 || !/^[1-9][0-9]{0,2}$/.test(wait) ||
         Number(wait) > 900 || parsed.tokens.filter(t => t.kind === "option" && t.name === "wait-for-capacity").length !== 1))) {
     return render(errorResult(EXIT.USAGE, "usage", "invalid capacity wait",
-      "Use --wait-for-capacity once with 1 to 900 whole seconds for a fresh anonymous Node deployment."), json);
+      "Use --wait-for-capacity once with 1 to 900 whole seconds for a new anonymous Node preview or an exact owned Node update."), json);
   }
   const updateOnly = parsed.values["update-only"];
   const ifRevision = parsed.values["if-revision"];

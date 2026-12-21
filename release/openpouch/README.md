@@ -6,6 +6,8 @@ Since 0.5.1 the CLI checks capacity before it uploads a new preview. A compatibl
 
 With 0.6.0, use `openpouch deploy . --wait-for-capacity 120 --json` only for an authorized, new anonymous Node preview on OpenPouch. The optional wait (1 to 900 seconds) checks public availability before upload. It reserves no slot. A full or busy response with `error.preflight.wait` offers this choice. Keep the same reviewed folder and settings. Never replay a write automatically.
 
+For an approved update in 0.7.0, use `openpouch deploy . --app NAME --update-only SLUG --if-revision REVIEWED_REVISION --wait-for-capacity 120 --json` from the reviewed Node project. Take the exact name, slug and revision from the owning account after reviewing the current code. Keep settings, local files and credentials fixed. The same link can outlive a restarted process. Let live sessions finish first. A capacity check cannot reserve space. No other link is created.
+
 For a failed first start, use `error.startup` when present and the local checks in `error.fix`. Keep logs private. Check the original URL before any new attempt.
 
 ```bash

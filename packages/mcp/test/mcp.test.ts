@@ -418,7 +418,7 @@ it("before the archive, openpouch_deploy reports the same typed capacity stop ov
   } finally {await client.close();await server.close();}
 });
 
-it("lets agents wait only for a fresh deploy and preserves the strict update contract", async () => {
+it("checks anonymous waiting separately and preserves the strict update contract", async () => {
   const cwd = await mkdtemp(join(tmpdir(),"op-guest-tool-"));
   const home = await mkdtemp(join(tmpdir(),"op-guest-tool-home-"));
   await writeFile(join(cwd,"package.json"), JSON.stringify({name:"demo"}));
@@ -448,7 +448,7 @@ it("lets agents wait only for a fresh deploy and preserves the strict update con
     const tools=(await client.listTools()).tools;
     const props=(n:string)=>tools.find(t=>t.name===n)?.inputSchema.properties;
     expect(props(name)).toMatchObject({waitForCapacitySeconds:{minimum:1,maximum:900,type:"integer"}});
-    expect(props("openpouch_update")).not.toHaveProperty("waitForCapacitySeconds");
+    expect(props("openpouch_update")).toMatchObject({waitForCapacitySeconds:{minimum:1,maximum:900,type:"integer"}});
     expect((await client.callTool({name:"openpouch_update",arguments:{cwd,app:"demo",slug:"demo-ab12cd",waitForCapacitySeconds:1}})).isError).toBe(true);
     for(const seconds of ["20",0,901,1.5]) {
       expect((await client.callTool({name,arguments:{cwd,waitForCapacitySeconds:seconds}})).isError).toBe(true);
@@ -496,4 +496,53 @@ it("passes a structured startup result to an agent with no second upload", async
     expect(data.error.fix).toContain("health path");
     expect(uploads).toBe(1);
   } finally { await client.close(); await server.close(); }
+});
+
+it.each([false,true])("rechecks the original owner before one exact upload with earlier host %s", async older => {
+  const cwd = await mkdtemp(join(tmpdir(),"op-reviewed-update-"));
+  await writeFile(join(cwd,"package.json"),JSON.stringify({name:"demo",main:"server.js"}));
+  await writeFile(join(cwd,"server.js"),"console.log(1)");
+  const calls:string[] = [];
+  const slug="old-abc123", app="studio", revision="a".repeat(32);
+  const item={id:slug,slug,app,status:"live",url:"https://"+slug+".openpouch.sh",kind:"dynamic",runtimeStatus:"stopped",
+    supportsExactUpdate:true,revision,expiresAt:"2099-01-02T03:04:05.000Z"};
+  let state="full";
+  const adapter={
+    ...stubAdapter,id:"openpouch-run" as const,
+    listDeployments:async () => { calls.push("owner");return [item]; },
+    updateAvailability:async (expected:unknown) => {
+      expect(expected).toEqual({app,slug,url:item.url,revision});
+      calls.push("read");
+      return older ? "hosted-legacy" : state;
+    },
+    availability:async () => {
+      calls.push("ordinary");
+      return {ok:true,version:1,scope:"new",anonymous:true,static:"open",build:"open",
+        dynamic:state,supportsExactUpdate:true};
+    },
+    instantDeploy:async (_:Uint8Array,opts:unknown) => {
+      calls.push("update");
+      expect(opts).toMatchObject({app,updateOnly:slug,baseRevision:revision});
+      return {...item,updated:true,ownership:"account",revision:"b".repeat(32)};
+    },
+  };
+  const server=createOpenpouchServer({baseCtx:{cwd,env:{OPENPOUCH_API_KEY:"fixture"},createAdapter:()=>adapter,
+    probeUrl: async () => ({ healthy: true, status: 200, detail: "accepted" })}});
+  const [a,b]=InMemoryTransport.createLinkedPair();
+  const client=new Client({name:"test-update",version:"0"});
+  await server.connect(b);
+  await client.connect(a);
+  try{
+    const request=(waitForCapacitySeconds:unknown)=>client.callTool({name:"openpouch_update",
+      arguments:{slug,app,ifRevision:revision,waitForCapacitySeconds}});
+    for(const seconds of ["20",0,901,1.5])expect((await request(seconds)).isError).toBe(true);
+    expect(calls).toEqual([]);
+    const timeout=await request(1);
+    expect(timeout.isError).toBe(true);
+    expect(parseText(timeout)).toMatchObject({ok:false,error:{preflight:{lane:"dynamic",reason:"timeout",uploaded:false}}});
+    expect(calls.splice(0)).toEqual(older?["owner","read","ordinary"]:["owner","read"]);
+    state="open";
+    expect(parseText(await request(900))).toMatchObject({ok:true,updated:true,url:item.url,app});
+    expect(calls).toEqual(older?["owner","read","ordinary","owner","update"]:["owner","read","owner","update"]);
+  }finally{await client.close();await server.close();}
 });

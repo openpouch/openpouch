@@ -185,3 +185,29 @@ Clients from 0.6.0 also recognize these optional fields from the hosted service.
 | Other failing readiness check | Same phase and target with only `reason` equal to `timeout`, `unreachable`, `stopped`, `missing` or `unverified` |
 
 `root` means GET /, `health` the configured separate path. `timeout` is the response header deadline. `unreachable` covers unusable HTTP responses and transport failures. `stopped` and `missing` require an engine observation. `unverified` means no finer result was established. This describes one observation, with no inference about the root cause or the experience of individual users. The nested record has no additional fields. For example, a missing entry route can produce `{"phase":"readiness","target":"root","reason":"status","status":404}`. Paths, log lines, identifiers and times never become members of this object. Treat the independent log field as potentially sensitive output.
+
+## Owned update capacity
+
+**Optional hosted extension supported by clients from 0.7.0.** The server in this source snapshot does not implement this route. This is an advisory read for a specific owned dynamic link. Make a GET to `/api/deployments/:slug/update-availability` with the owning Bearer key and the same `X-Openpouch-App` and `X-Openpouch-Base-Revision` headers as for [exact updates](#exact-link-updates). Use a bare path with no query. The slug is a lowercase DNS label of 1–63 characters, the app name uses 1–40 and the reviewed revision is exactly 32 lowercase hexadecimal characters. The URL, slug and revision come from the owned list. Keep the requested name for an unnamed link. Never pass credentials to another origin or follow redirects.
+
+A successful 200 response is JSON with exactly nine fields. This example uses a fictional origin.
+
+```json
+{"ok":true,"version":1,"scope":"update","kind":"dynamic","slug":"island","app":"game","revision":"1234567890abcdef1234567890abcdef","url":"https://island.example.invalid","capacity":"open"}
+```
+
+| Result | Meaning and action |
+| --- | --- |
+| 401 | No authorized account or the original credential changed. Stop. |
+| 400 | Malformed request on this route. Review headers and path. |
+| 404 | No matching owned live record, expired link or unsupported route. Stop. |
+| 409 | Wrong kind, stale revision, name mismatch or conflict. Compare the source and ownership before a new decision. |
+| 200 open | The target can currently fit on its assigned host. Recheck files and ownership, then issue at most one exact POST with the original identity. |
+| 200 busy or full | Work is in progress or there is insufficient room. The optional [bounded wait](CLI.md#waiting-for-an-owned-node-update) may repeat only the check. |
+| 200 disabled or unavailable | Updates disabled or readiness uncertain. Stop without uploading. |
+
+The adapter rejects responses over 4096 bytes, redirects, malformed bodies, duplicate or extra properties and any difference in the identity. Unknown outcomes stop the wait. This check issues no lease and consumes no deployment or upload. A concurrent deployment can win the place before the POST. Approval, the normal quotas, install validation, backup, live session risks and the final revision check still apply. An unknown POST result must be investigated without replay.
+
+### Older hosted controller
+
+**Built in the client.** For the [reviewed update flow](CLI.md#waiting-for-an-owned-node-update) only, the first response from the canonical hosted origin may be an unredirected HTTP 404 with JSON content type and exactly `{"ok":false,"error":"no such route"}`. Keep the size and duplicate-key checks. This signals the absence of the route, never an authorization. Other 404 bodies, later route loss, custom origins, invalid identities and failures do not enable compatibility. For this one case, use a separate anonymous GET of `/api/availability`, require the exact update capability, and consider only ordinary dynamic availability. The same wait clock, limit and abort signal apply. Re-authenticate the same target before the single revision-guarded POST. No POST is allowed by a public capacity response alone.

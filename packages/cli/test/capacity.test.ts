@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { nodeAdmission, selfContained, validWait } from "../src/capacity.js";
+import { nodeAdmission, revisionAdmission, selfContained, validWait } from "../src/capacity.js";
 
 const full = { ok: true, version: 1, scope: "new", anonymous: true, static: "open", build: "open",
   dynamic: "full", supportsExactUpdate: true };
@@ -128,5 +128,77 @@ describe("predicting an isolated Node preview", () => {
     const many = new Map([["package.json","0:1:9"]]);
     for (let i=0;i<256;i++) many.set(i+".txt","0:1:9");
     expect(await selfContained("/absent", many)).toBe(false);
+  });
+});
+
+describe("bounded exact revision wait", () => {
+  it("uses a single shared read budget on a confirmed earlier hosted release",async()=>{
+    const t=clock();
+    const at:number[]=[];
+    const result=await revisionAdmission(async s=>{expect(s.aborted).toBe(false);at.push(t.now());return "hosted-legacy";},
+      900,undefined,t,async s=>{expect(s.aborted).toBe(false);at.push(t.now());return offer;});
+    expect(result).toBe("timeout");
+    expect(at).toHaveLength(60);
+    expect(at.slice(0,4)).toEqual([0,0,10000,20000]);
+    expect(at.at(-1)).toBeLessThan(900000);
+  });
+  it("waits for ordinary capacity and ignores a separate offer for a fresh app",async()=>{
+    const t=clock();
+    const steps=[offer, busy, free];
+    let reads=0;
+    expect(await revisionAdmission(async()=>{reads++;return "hosted-legacy";},21,undefined,t,
+      async()=>steps.shift())).toBe("open");
+    expect(reads).toBe(1);
+    expect(t.now()).toBe(20000);
+  });
+  it.each([undefined,"open",null,{}, { ...free, supportsExactUpdate:false }, { ...free,scope:"update" },
+    { ...free,build:"busy" },{ ...free,version:2 }])("refuses incompatible status %j",async value=>{
+    expect(await revisionAdmission(async()=>"hosted-legacy",20,undefined,clock(),async()=>value)).toBe("unknown");
+  });
+  it("respects cancellation, a changed route and the remaining time on both reads",async()=>{
+    let n=0;
+    const t=clock();
+    const pull=async()=>{n++;return free;};
+    const ctl=new AbortController();
+    expect(await revisionAdmission(async()=>{ctl.abort();return "hosted-legacy";},20,ctl.signal,t,pull)).toBe("cancelled");
+    expect(await revisionAdmission(async()=>{await t.pause(1000);return "hosted-legacy";},1,undefined,t,pull)).toBe("timeout");
+    expect(await revisionAdmission(async()=>"hosted-legacy",1,undefined,t)).toBe("unknown");
+    const states=["full","hosted-legacy"];
+    expect(await revisionAdmission(async()=>states.shift(),11,undefined,t,pull)).toBe("unknown");
+    expect(n).toBe(0);
+    expect(await revisionAdmission(async()=>"hosted-legacy",1,undefined,t,
+      async()=>{await t.pause(1000);return free;})).toBe("timeout");
+    const aborted = new AbortController();
+    expect(await revisionAdmission(async()=>"hosted-legacy",30,aborted.signal,t,
+      async()=>{aborted.abort();return free;})).toBe("cancelled");
+  });
+  it.each([1, 10, 11, 120, 300, 301, 900])("limits all reads to the %i second budget", async seconds => {
+    const timer = clock(), at:number[] = [];
+    const result = await revisionAdmission(async signal => {
+      expect(signal.aborted).toBe(false);
+      at.push(timer.now());
+      return at.length % 2 ? "full" : "busy";
+    }, seconds, undefined, timer);
+    expect(result).toBe("timeout");
+    expect(at[0]).toBe(0);
+    expect(at.length).toBeLessThanOrEqual(60);
+    expect(at.at(-1)).toBeLessThan(seconds*1000);
+    for(let i=1;i<at.length;i++) expect(at[i]! - at[i-1]!).toBe(at[i-1]!<300000 ? 10000 : 20000);
+  });
+  it("only allows a live open decision and ignores time spent after the deadline",async () => {
+    const timer = clock();
+    const states = ["busy","full","open"];
+    expect(await revisionAdmission(async () => states.shift(), 21, undefined, timer)).toBe("open");
+    expect(timer.now()).toBe(20000);
+    expect(await revisionAdmission(async () => { await timer.pause(1000); return "open"; },1,undefined,timer)).toBe("timeout");
+  });
+  it("does not spin or swallow abort on a failing check or wait", async () => {
+    const ctl = new AbortController();
+    const timer = { ...clock(), pause: async () => { ctl.abort(); throw new Error(); } };
+    expect(await revisionAdmission(async () => "full",60,ctl.signal,timer)).toBe("cancelled");
+    expect(await revisionAdmission(async () => "open",1,ctl.signal,timer)).toBe("cancelled");
+    expect(await revisionAdmission(async () => "busy",60,undefined,timer)).toBe("unknown");
+    expect(await revisionAdmission(async () => { throw new Error(); },60,undefined,timer)).toBe("unknown");
+    await expect(revisionAdmission(async () => "open",901)).rejects.toThrow("invalid capacity wait");
   });
 });

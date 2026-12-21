@@ -277,7 +277,7 @@ export function checkedAvailability(value: unknown): Availability {
         data.supportsExactUpdate ? { isolatedNode: "open" as const } : {}) };
 }
 
-async function readAvailability(response: Response, hosted: boolean): Promise<Availability> {
+async function readCapacityBody(response: Response): Promise<Record<string, unknown> | null> {
   const bytes = new Uint8Array(4096);
   let length = 0;
   for await (const chunk of streamBody(response)) {
@@ -300,8 +300,12 @@ async function readAvailability(response: Response, hosted: boolean): Promise<Av
       scope.add(field);
     }
   }
+  return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
+}
+
+async function readAvailability(response: Response, hosted: boolean): Promise<Availability> {
   // Wire data cannot set the normalized field itself. Never copy or act on text.
-  const wire = parsed as Record<string, unknown> | null;
+  const wire = await readCapacityBody(response);
   const offered = hosted && wire?.["automaticNode"] === "open" && wire["secondaryOptIn"] === "open" &&
     wire["secondaryPreviews"] === true && typeof wire["secondaryInstructions"] === "string" &&
     wire["secondaryInstructions"].trim().length > 0;
@@ -326,7 +330,9 @@ export interface RunAdapter extends ProviderAdapter {
   /** The browser URL to start GitHub signup. */
   githubStartUrl(): string;
   /** List the account's own live deployments (B3 self-service). Throws RunApiError(401) without a valid key. */
-  listDeployments(): Promise<OwnedDeployment[]>;
+  listDeployments(signal?: AbortSignal): Promise<OwnedDeployment[]>;
+  /** Private capacity for a reviewed exact update. Does not reserve a place. */
+  updateAvailability?(expected: { slug: string; url: string; revision: string; app: string }, signal?: AbortSignal): Promise<PreviewCapacity | "hosted-legacy">;
   /** Delete one of the account's own deployments by slug → frees a quota slot. Throws RunApiError(401 no key / 403 not owner / 404 unknown). */
   deleteDeployment(slug: string): Promise<{ slug: string; kind?: string }>;
   /** L13 data channel: replace a named app's /data volume with the tarball's contents (owner-only; container stop-write-restart). */
@@ -464,6 +470,51 @@ export function createRunAdapter(config: RunAdapterConfig): RunAdapter {
       throw new Error("availability unknown");
     },
 
+    async updateAvailability(expected, signal) {
+      // Only a configured origin. Never send a credential or revision through
+      // the public availability reader, a custom path or a redirect.
+      try {
+        const { slug, app, revision, url } = expected;
+        const endpoint = new URL(base);
+        if (!config.apiKey || base !== endpoint.origin || (endpoint.protocol !== "https:" &&
+            !(endpoint.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(endpoint.hostname))) ||
+            typeof slug !== "string" || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(slug) ||
+            typeof app !== "string" || !/^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/.test(app) ||
+            typeof revision !== "string" || !/^[a-f0-9]{32}$/.test(revision) ||
+            typeof url !== "string" || !url.startsWith("https://" + slug + ".") || new URL(url).origin !== url ||
+            signal?.aborted) throw new Error();
+        const response = await doFetch(base + "/api/deployments/" + slug + "/update-availability", {
+          method: "GET", headers: { ...authHeader, "x-openpouch-app": app, "x-openpouch-base-revision": revision },
+          credentials: "omit", cache: "no-store", redirect: "error",
+          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(6000)]) : AbortSignal.timeout(6000),
+        });
+        // The older hosted controller has exact, revision-checked writes but
+        // no private advisory route. Never confuse that response with a lost
+        // link or an access failure. This signal is NOT admission.
+        if (base === "https://openpouch.sh" && url === "https://" + slug + ".openpouch.sh" &&
+            response.status === 404 && !response.ok && !response.redirected &&
+            response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() === "application/json") {
+          const missing = await readCapacityBody(response);
+          if (!signal?.aborted && missing && Object.keys(missing).length === 2 &&
+              missing["ok"] === false && missing["error"] === "no such route") return "hosted-legacy";
+          throw new Error();
+        }
+        if (response.status !== 200 || !response.ok || response.redirected ||
+            response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
+          await response.body?.cancel().catch(() => {});
+          throw new Error();
+        }
+        const data = await readCapacityBody(response);
+        if (!data || Object.keys(data).length !== 9 || data["ok"] !== true ||
+            data["version"] !== 1 || data["scope"] !== "update" || data["kind"] !== "dynamic" ||
+            data["slug"] !== slug || data["app"] !== app || data["revision"] !== revision || data["url"] !== url ||
+            !isCapacity(data["capacity"])) throw new Error();
+        return data["capacity"];
+      } catch {
+        throw new Error("update availability unknown");
+      }
+    },
+
     async instantDeploy(tarball, opts) {
       const headers: Record<string, string> = { "content-type": "application/gzip" };
       if (opts?.projectHint) headers["x-openpouch-project"] = opts.projectHint;
@@ -518,8 +569,9 @@ export function createRunAdapter(config: RunAdapterConfig): RunAdapter {
       return (await api("/api/account")) as AccountStatus;
     },
 
-    async listDeployments(): Promise<OwnedDeployment[]> {
-      const { deployments } = (await api("/api/deployments", { redirect: "error", signal: AbortSignal.timeout(6000) })) as { deployments: OwnedDeployment[] };
+    async listDeployments(signal?: AbortSignal): Promise<OwnedDeployment[]> {
+      const { deployments } = (await api("/api/deployments", { redirect: "error", cache: "no-store",
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(6000)]) : AbortSignal.timeout(6000) })) as { deployments: OwnedDeployment[] };
       return deployments;
     },
 

@@ -55,7 +55,8 @@ function verifyDiscovery() {
     throw new Error("Missing or inconsistent server discovery metadata");
   }
   // Update user-facing links only when the two tested downloads are live.
-  const published = server.version;
+  const published = "0.6.0"; // Keep all install paths pinned until new assets pass a signed-out install.
+  if (server.version !== "0.7.0") throw new Error("Unexpected candidate client version");
   const root = "https://github.com/openpouch/openpouch/releases/";
   const archiveBase = root + "download/v" + published + "/";
   const current = "use-the-" + published.replaceAll(".", "") + "-release";
@@ -394,6 +395,14 @@ try {
     if (!result.cliGuest || result.bundle !== bundle || result.stats.length !== 7 || !result.clean)
       throw new Error("Incomplete local admission checks");
     results.push(result);
+    const update = spawnSync(process.execPath, [entry("scripts/revision-admission.mjs"), ...(bundle ? ["--bundle"] : [])],
+      { cwd: home, env, timeout: 90000, encoding: "utf8" });
+    if (update.status !== 0) throw new Error("Local owned update rehearsal failed");
+    const receipt = JSON.parse(update.stdout);
+    if (!receipt.older || !receipt.exact || receipt.bundle !== bundle || !receipt.protected ||
+        !receipt.sameLink || !receipt.oneWrite || receipt.delayMs < 10000 || !receipt.clean)
+      throw new Error("Incomplete local owned update checks");
+    results.push(receipt);
   }
   console.log(JSON.stringify({ passed: true, results }, null, 2));
 } catch (e) {

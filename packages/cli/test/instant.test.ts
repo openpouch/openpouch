@@ -1774,3 +1774,190 @@ it.each([true, false])("validates startup data even when there are no logs, vali
   expect(JSON.stringify(result)).not.toContain("untrusted path");
   await expect(lstat(join(cwd, "deploy.manifest.json"))).rejects.toMatchObject({ code: "ENOENT" });
 });
+
+describe("owned exact capacity check", () => {
+  const slug = "atelier-abc123", app = "studio", revision = "a".repeat(32);
+  const url = "https://" + slug + ".openpouch.sh";
+  const item = { id: slug, slug, url, status: "live", kind: "dynamic", supportsExactUpdate: true, revision,
+    app, expiresAt: "2099-01-02T03:04:05.000Z" };
+  const args = ["deploy", ".", "--app", app, "--update-only", slug, "--if-revision", revision, "--wait-for-capacity", "1", "--json"];
+  async function setup() {
+    const cwd = await tmpProject("test-studio");
+    await writeFile(join(cwd, "server.js"), "console.log('demo')");
+    const events: string[] = [];
+    const fixture = {
+      current: [{ ...item }] as Array<Record<string, unknown>>,
+      read: async (): Promise<unknown> => "open",
+      change: async (): Promise<void> => {},
+      failed: false,
+    };
+    const adapter = {
+      ...mockRunAdapter(),
+      availability: async () => { events.push("wrong-lane"); throw new Error(); },
+      listDeployments: async () => {
+        events.push("owner");
+        if (events.length > 1) await fixture.change();
+        return structuredClone(fixture.current);
+      },
+      updateAvailability: async (target: unknown, signal: AbortSignal) => {
+        expect(target).toEqual({ slug, app, revision, url });
+        expect(signal.aborted).toBe(false);
+        events.push("read");
+        return fixture.read();
+      },
+      instantDeploy: async (_tar: Uint8Array, opts: unknown) => {
+        events.push("update");
+        expect(opts).toMatchObject({ updateOnly: slug, app, baseRevision: revision });
+        if (fixture.failed) throw new Error("uncertain");
+        return { ...item, revision: "b".repeat(32), ownership: "account", updated: true };
+      },
+    };
+    const ctx: CliContext = { cwd, env: { OPENPOUCH_API_KEY: "fixture", OPENPOUCH_HOME: cwd },
+      createAdapter: () => adapter, probeUrl: healthyProbe };
+    return { fixture, ctx, events, cwd, adapter };
+  }
+  it.each(["running", "stopped"])("waits conservatively for a %s link on an earlier hosted release", async runtimeStatus => {
+    const t = await setup();
+    t.fixture.current[0]!["runtimeStatus"] = runtimeStatus;
+    t.fixture.read = async () => "hosted-legacy";
+    const snapshot = { ok:true, version:1, scope:"new", anonymous:true, build:"open", static:"open",
+      dynamic:"open", supportsExactUpdate:true };
+    Object.assign(t.adapter,{availability:async () => { t.events.push("ordinary"); return snapshot; }});
+    const result=await run(args,t.ctx);
+    expect(JSON.parse(result.output)).toMatchObject({ok:true,url,updated:true});
+    expect(t.events).toEqual(["owner","read","ordinary","owner","update"]);
+  });
+  it.each(["capacity", "identity", "expiry", "origin", "revision", "source", "name", "state", "key", "legacy-owner"])(
+    "stops a legacy update on %s without writing or creating another app", async condition => {
+      const t=await setup();
+      const original=t.fixture.current[0]!;
+      original["runtimeStatus"]="stopped";
+      if(condition==="state") original["runtimeStatus"]="failed";
+      if(condition==="legacy-owner") delete original["supportsExactUpdate"];
+      if(condition==="origin") t.ctx.env["OPENPOUCH_RUN_API"]="https://example.invalid";
+      t.fixture.read=async () => "hosted-legacy";
+      Object.assign(t.adapter,{availability:async () => {
+        t.events.push("ordinary");
+        if(condition==="identity") t.fixture.current=[];
+        if(condition==="expiry")original["expiresAt"]="2000-01-01T00:00:00Z";
+        if(condition==="revision")original["revision"]="c".repeat(32);
+        if(condition==="source")await writeFile(join(t.cwd,"server.js"),"console.log(1234)");
+        if(condition==="name")original["app"]="another";
+        if(condition==="key")t.ctx.env["OPENPOUCH_API_KEY"]="changed";
+        return {ok:true,version:1,scope:"new",anonymous:true,build:"open",static:"open",supportsExactUpdate:true,
+          dynamic:condition==="capacity"?"full":"open",isolatedNode:"open"};
+      }});
+      const result=await run(args,t.ctx);
+      expect(result.exitCode).not.toBe(0);
+      expect(t.events).not.toContain("update");
+      if(["state","origin","legacy-owner"].includes(condition))expect(t.events).not.toContain("ordinary");
+      else expect(t.events).toContain("ordinary");
+      if(condition==="capacity")expect(JSON.parse(result.output).error.preflight).toEqual({
+        lane:"dynamic",reason:"timeout",uploaded:false,
+      });
+    });
+  it("detects edited source during the first owner read before checking capacity", async () => {
+    const t = await setup();
+    const before = t.adapter.listDeployments;
+    t.adapter.listDeployments = async () => {
+      const owned = await before();
+      if (t.events.length === 1) await writeFile(join(t.cwd, "server.js"), "console.log('unreviewed')");
+      return owned;
+    };
+    const out = await run(args, t.ctx);
+    expect(JSON.parse(out.output)).toMatchObject({ ok: false, error: {
+      preflight: { reason: "files-changed", uploaded: false },
+    } });
+    expect(t.events).toEqual(["owner"]);
+  });
+  it("rechecks the original owner after packaging and sends exactly one guarded upload", async () => {
+    const t = await setup();
+    const out = await run(args, t.ctx);
+    expect(JSON.parse(out.output)).toMatchObject({ ok: true, url, updated: true, revision: "b".repeat(32) });
+    expect(t.events).toEqual(["owner", "read", "owner", "update"]);
+    expect(JSON.parse(await readFile(join(t.cwd,"deploy.evidence.json"),"utf8")).deployments[0].revision).toBe("b".repeat(32));
+  });
+  it("keeps a successful unnamed first update tied to its URL", async () => {
+    const t = await setup();
+    delete t.fixture.current[0]!["app"];
+    expect((await run(args,t.ctx)).exitCode).toBe(0);
+    expect(t.events).toEqual(["owner","read","owner","update"]);
+  });
+  it.each(["full","busy","disabled","unavailable","unsupported","foreign response","old-server","secret"])(
+    "stops before uploading on %s", async state => {
+      const t = await setup();
+      if (state === "old-server") Reflect.deleteProperty(t.adapter,"updateAvailability");
+      t.fixture.read = async () => {
+        if (state === "secret") throw new Error("private response");
+        return state === "foreign response" ? { dynamic:"open" } : state;
+      };
+      const out = await run(args, t.ctx);
+      expect(out.exitCode).not.toBe(0);
+      expect(JSON.parse(out.output).error.preflight).toEqual({lane:"dynamic", uploaded:false,
+        reason: state === "full" || state === "busy" ? "timeout" :
+          state === "disabled" || state === "unavailable" ? state : "unknown"});
+      expect(out.output).not.toContain("private response");
+      expect(t.events).toEqual(state === "old-server" ? ["owner"] : ["owner","read"]);
+      await expect(lstat(join(t.cwd,"deploy.evidence.json"))).rejects.toMatchObject({code:"ENOENT"});
+    });
+  it.each(["account", "origin", "changed", "policy", "evidence", "unreadable", "during confirmation"])(
+    "keeps local settings stable before and after the wait for %s", async condition => {
+      const t = await setup();
+      t.fixture.read = async () => {
+        if (condition === "changed") await writeFile(join(t.cwd, "server.js"),"new");
+        if (condition === "account") t.ctx.env["OPENPOUCH_API_KEY"]="other-fixture";
+        if (condition === "origin") t.ctx.env["OPENPOUCH_RUN_API"]="https://example.invalid";
+        if (condition === "policy") await writeFile(join(t.cwd, "deploy.policy.json"),"{}");
+        if (condition === "evidence") await writeFile(join(t.cwd, "deploy.evidence.json"),"{}");
+        if (condition === "unreadable") await unlink(join(t.cwd,"package.json"));
+        return "open";
+      };
+      if (condition === "during confirmation") t.fixture.change = async () => writeFile(join(t.cwd,"file.js"),"");
+      const out=await run(args,t.ctx);
+      expect(out.exitCode).not.toBe(0);
+      expect(JSON.parse(out.output).error.preflight).toMatchObject({ uploaded:false, reason:"files-changed" });
+      expect(t.events).not.toContain("update");
+    });
+  it.each(["duplicate","missing","support","revoked","revision","different-kind","relinked","wrong-name","expired","other-id","same-name"])(
+    "refuses to upload after a changed target %s", async change => {
+      const t=await setup();
+      t.fixture.change=async () => {
+        const a=t.fixture.current[0]!;
+        if(change==="missing") t.fixture.current.length=0;
+        if(change==="duplicate") t.fixture.current.push({...a});
+        if(change==="same-name") t.fixture.current.push({...a,id:"other",slug:"other",url:"https://other.invalid"});
+        if(change==="support") a["supportsExactUpdate"]=false;
+        if(change==="revoked") throw new Error("not authorized");
+        if(change==="revision") a["revision"]="c".repeat(32);
+        if(change==="relinked") a["url"]="https://changed.invalid";
+        if(change==="wrong-name") a["app"]="name";
+        if(change==="different-kind") a["kind"]="static";
+        if(change==="expired") a["expiresAt"]="2020-01-01T00:00:00Z";
+        if(change==="other-id") a["id"]="other";
+      };
+      const out=await run(args,t.ctx);
+      expect(JSON.parse(out.output).error.preflight).toMatchObject({ uploaded:false, reason:"check-owner" });
+      expect(t.events).toEqual(["owner","read","owner"]);
+    });
+  it("never repeats a lost update or treats it as a guaranteed preflight failure", async () => {
+    const t = await setup();
+    t.fixture.failed=true;
+    const out=await run(args,t.ctx);
+    expect(out.exitCode).not.toBe(0);
+    expect(JSON.parse(out.output).error).not.toHaveProperty("preflight");
+    expect(t.events).toEqual(["owner","read","owner","update"]);
+  });
+  it("cancels the owned read and keeps exactly zero uploads",async () => {
+    const t=await setup(), c=new AbortController();
+    t.fixture.read=async () => { c.abort(); return "open"; };
+    const out=await instantCommand(t.ctx,".",{app,updateOnly:slug,ifRevision:revision,signal:c.signal,waitForCapacitySeconds:120});
+    expect(out.json).toMatchObject({ error:{preflight:{reason:"cancelled",uploaded:false}} });
+    expect(t.events).toEqual(["owner","read"]);
+  });
+  it.each([["--volume"],["--always-on"],["--var","X=1"],["--env-file","credentials"],["--app",app],["--wait-for-capacity","5"]].map(extra => ({extra})))(
+    "rejects unsafe combinations before the private read %j",async ({extra})=>{
+      const t=await setup();
+      expect((await run([...args,...extra],t.ctx)).exitCode).not.toBe(0);
+      expect(t.events).toEqual([]);
+    });
+});
