@@ -55,7 +55,7 @@ function verifyDiscovery() {
     throw new Error("Missing or inconsistent server discovery metadata");
   }
   // Update user-facing links only when the two tested downloads are live.
-  const published = "0.6.0"; // Keep all install paths pinned until new assets pass a signed-out install.
+  const published = "0.7.0"; // Keep all install paths pinned until new assets pass a signed-out install.
   if (server.version !== "0.7.0") throw new Error("Unexpected candidate client version");
   const root = "https://github.com/openpouch/openpouch/releases/";
   const archiveBase = root + "download/v" + published + "/";
@@ -80,6 +80,7 @@ function verifyDiscovery() {
   if (stamps.length !== 2 || new Set(stamps.map(r => r[1])).size !== 2 ||
       ["openpouch", "openpouch-mcp"].some(name => !stamps.some(r => r[2] === name + "-" + published + ".tgz")) ||
       !setup.includes("## Use the " + published + " release\n") ||
+      !setup.includes("## Use the 0.6.0 release\n") ||
       !setup.includes("## Use the 0.5.1 release\n") ||
       !setup.includes("## Use the 0.5.0 release\n") ||
       !setup.includes("](#" + current + ")")) {
@@ -89,7 +90,8 @@ function verifyDiscovery() {
   for (const dir of ["claude-code", "claude-code-plugin", "kimi-plugin", "openclaw"]) {
     const guide = read("integrations/" + dir + "/README.md");
     if (!guide.includes("0.4.0") || !guide.includes("openpouch_availability") ||
-        !guide.includes("openpouch_update") || !guide.includes("--update-only")) {
+        !guide.includes("openpouch_update") || !guide.includes("--update-only") ||
+        !guide.includes("`ifRevision`") || !guide.includes("`waitForCapacitySeconds`")) {
       throw new Error("Unversioned installation or revision guidance for " + dir);
     }
     texts.push(guide);

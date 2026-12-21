@@ -1,6 +1,6 @@
 # Review a preview without uploading
 
-**Available in this source.** The [portable skill](../skills/openpouch-deploy/SKILL.md) includes a [local checker](../skills/openpouch-deploy/scripts/check.mjs). No npm install, OpenPouch account, application script or service call is required for the local check. The standalone CLI and MCP archives omit this helper. The [built-in capacity check in 0.6.0](CLI.md#capacity-before-the-archive) runs during a real deployment and can contact the service. Use a reviewed copy of the skill or the repository. Install only if the user requests it.
+**Available in this source.** The [portable skill](../skills/openpouch-deploy/SKILL.md) includes a [local checker](../skills/openpouch-deploy/scripts/check.mjs). No npm install, OpenPouch account, application script or service call is required for the local check. The standalone CLI and MCP archives omit this helper. The [built-in capacity check in 0.7.0](CLI.md#capacity-before-the-archive) runs during a real deployment and can contact the service. Use a reviewed copy of the skill or the repository. Install only if the user requests it.
 
 ## What should I recommend?
 
