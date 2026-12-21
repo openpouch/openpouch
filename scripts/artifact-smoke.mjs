@@ -55,8 +55,7 @@ function verifyDiscovery() {
     throw new Error("Missing or inconsistent server discovery metadata");
   }
   // Update user-facing links only when the two tested downloads are live.
-  // A release candidate may temporarily pin the previous distribution here.
-  const published = server.version === "0.6.0" ? "0.5.1" : server.version;
+  const published = server.version;
   const root = "https://github.com/openpouch/openpouch/releases/";
   const archiveBase = root + "download/v" + published + "/";
   const current = "use-the-" + published.replaceAll(".", "") + "-release";
@@ -80,6 +79,7 @@ function verifyDiscovery() {
   if (stamps.length !== 2 || new Set(stamps.map(r => r[1])).size !== 2 ||
       ["openpouch", "openpouch-mcp"].some(name => !stamps.some(r => r[2] === name + "-" + published + ".tgz")) ||
       !setup.includes("## Use the " + published + " release\n") ||
+      !setup.includes("## Use the 0.5.1 release\n") ||
       !setup.includes("## Use the 0.5.0 release\n") ||
       !setup.includes("](#" + current + ")")) {
     throw new Error("Check release hashes, version and legacy setup links");
@@ -98,7 +98,10 @@ function verifyDiscovery() {
     const launch = (dir === "kimi-plugin" ? plugin : metadata("integrations/" + dir + "/.mcp.json")).mcpServers.openpouch;
     const archive = archiveBase + "openpouch-mcp-" + published + ".tgz";
     const label = dir === "kimi-plugin" ? "Kimi plugin " : "Claude Code plugin ";
-    if (!setup.includes(label + plugin.version)) throw new Error("Mismatched plugin version for " + dir);
+    const pinned = setup.split("\n").filter(line => line.includes("pin the " + published + " MCP archive."));
+    if (pinned.length !== 1 || !pinned[0].includes(label + plugin.version + " ")) {
+      throw new Error("Mismatched plugin version for " + dir);
+    }
     if (launch.command !== "npx" || launch.args?.join(" ") !== "--yes --package=" + archive + " openpouch-mcp" ||
         !/public preview/i.test(plugin.description)) throw new Error("Check plugin package and description for " + dir);
     texts.push(plugin.description, plugin.interface?.shortDescription ?? "");

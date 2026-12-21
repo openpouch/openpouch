@@ -1,6 +1,6 @@
 # WORKFLOWS — the agent-legible recipes (PRD R9)
 
-**As of:** 2026-12-15 (0.5.1 client source) · derived from the actual CLI/MCP code in this repo. On any conflict, the code + tests win and this doc must be fixed.
+**As of:** 2026-12-21 (0.6.0 client source) · derived from the actual CLI/MCP code in this repo. On any conflict, the code + tests win and this doc must be fixed.
 
 openpouch's surfaces (CLI, MCP, `AGENTS.md`, `llms.txt`) list *verbs*. This doc lists the **workflows** — the ordered sequences those verbs combine into — so an agent runs a recipe, not a guess. R9 ("agent-legibility") treats this as a standing requirement: every multi-step thing an agent should do has a named recipe here, written so any harness can follow it.
 
@@ -227,7 +227,7 @@ Check permission and the intended provider. If the user needs a specific existin
 
 Workflows 1–10 are the recipes openpouch's own surfaces should teach. The agent-facing surfaces point here:
 
-- In 0.5.1, `openpouch init` leaves `AGENTS.md` alone by default. With permission, use `openpouch init --agents` or `openpouch_init` with `agents: true` to request a marked section in this project. The section describes deployment checks and approval boundaries. It grants no permissions.
+- In 0.6.0, `openpouch init` leaves `AGENTS.md` alone by default. With permission, use `openpouch init --agents` or `openpouch_init` with `agents: true` to request a marked section in this project. The section describes deployment checks and approval boundaries. It grants no permissions.
 - The MCP `openpouch_logs` tool description names the self-repair loop (workflow 2) as its purpose.
 - [Harness routing](HARNESSES.md#route-the-request) and the repo-root `llms.txt` point at this doc for the full set.
 
@@ -253,4 +253,6 @@ A new copy of the portable skill can [compare a reviewed revision and the alread
 
 ## Full host or wrong folder
 
-Use the [client 0.5.1 checks](CLI.md#capacity-before-the-archive). A stop with `error.preflight.uploaded: false` leaves the files on the operator's machine. Preserve the last working link and project history. Reconfirm the intended address or a complete backend before another attempt. A separate `availability` call is safe for new-link advice. Never invoke a deployment as a probe.
+Use the [client 0.6.0 checks](CLI.md#capacity-before-the-archive). A stop with `error.preflight.uploaded: false` leaves the files on the operator's machine. Preserve the last working link and project history. Reconfirm the intended address or a complete backend before another attempt. A separate `availability` call is safe for new-link advice. Never invoke a deployment as a probe.
+
+For a fresh, anonymous Node preview on the hosted service, an agent with permission to deploy can [wait before the first upload](CLI.md#new-anonymous-node-preview-during-temporary-pressure). Set `--wait-for-capacity 120` or MCP `waitForCapacitySeconds: 120` for up to two minutes of capacity checks. The optional limit is 1–900 seconds. A timeout does not reserve a place. Never retry a submission with an unknown outcome.

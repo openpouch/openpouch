@@ -1,6 +1,6 @@
 {
   "name": "openpouch",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Deploy public previews of static sites and supported Node.js apps. Review the project before upload and verify the link after a change with compatible tools.",
   "keywords": [
     "deployment",
@@ -22,7 +22,7 @@
   "mcpServers": {
     "openpouch": {
       "command": "npx",
-      "args": ["--yes", "--package=https://github.com/openpouch/openpouch/releases/download/v0.5.1/openpouch-mcp-0.5.1.tgz", "openpouch-mcp"]
+      "args": ["--yes", "--package=https://github.com/openpouch/openpouch/releases/download/v0.6.0/openpouch-mcp-0.6.0.tgz", "openpouch-mcp"]
     }
   },
   "interface": {
