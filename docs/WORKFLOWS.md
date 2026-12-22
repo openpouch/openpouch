@@ -174,7 +174,7 @@ Check permission and the intended provider. If the user needs a specific existin
 1. `npm create vite@latest my-app -- --template react` → `cd my-app` → `npm install express`.
 2. Add `server.js`: serve the built frontend from `dist/` and expose your API — at minimum `GET /api/health` returning `{ "ok": true }`.
 3. In `package.json` set `"start": "node server.js"` and keep Vite's `"build"`. openpouch detects a dynamic app, builds on deploy (`vite build`), then runs `start`.
-4. Local check: `npm run build && npm start` → `/` and `/api/health` both return 200. (In permission-restricted sandboxes the local `npm start` may fail with `listen EPERM` on bind — skip the local run check then, it doesn't predict the deploy; step 5 + `verify` prove it live.)
+4. On an isolated local copy of this build confirm that unauthenticated `GET /` and `GET /api/health` each return 200 without redirects. [Check both responses before upload](PREFLIGHT.md#check-a-node-app-before-upload). A `listen EPERM` error leaves the local run unverified. Keep private routes protected.
 5. `openpouch deploy . --json --health-path /api/health --redact-secrets` (redaction keeps the private claim link out of your report JSON — field agents paste raw results into docs and chats; use a protected `--env-file` outside the project for secrets; use `--var NAME=value` only for nonsecret configuration — names are recorded in evidence, values never).
 6. Continue as workflow 1 (verify the app and summarize the result); `openpouch verify --json` re-checks `/` AND the recorded health path.
 

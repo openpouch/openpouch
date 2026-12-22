@@ -158,7 +158,9 @@ For a later session, use [resume after changing assistants](PREFLIGHT.md#resume-
 
 For a claimed preview or an older project, [check the reviewed base and update result](PREFLIGHT.md#check-an-update-at-the-original-address). This optional skill path starts with desktop plugin 0.3.0, Claude Code plugin 0.5.0 and Kimi plugin 0.8.0. Only use `--receipt` with an already captured result. Do a separate owner read and verify the actual app after the change. The installed skill script implements the additional checks.
 
-Claude Code plugin 0.5.2 and Kimi plugin 0.8.2 pin the 0.7.0 MCP archive. Check the launch URL and `tools/list` in the installed copy. Older catalogs can still launch an earlier version. The desktop plugin has no bundled server.
+In desktop plugin 0.4.0, Claude Code plugin 0.6.0 and Kimi plugin 0.9.0 the [offline checker](PREFLIGHT.md#check-a-node-app-before-upload) reports the direct HTTP 200 requirement for a Node app. It optionally compares locally observed root and health status codes. This does not start the app or make network requests.
+
+Claude Code plugin 0.6.0 and Kimi plugin 0.9.0 pin the 0.7.0 MCP archive. Check the launch URL and `tools/list` in the installed copy. Older catalogs can still launch an earlier version. The desktop plugin has no bundled server.
 
 **Codex.** Use a client with `codex plugin` support. The [catalog](../.agents/plugins/marketplace.json) exposes a [skills-only desktop plugin](../plugins/openpouch/plugin.json). It contains no hook or MCP launcher. It includes a local Node.js checker. The OpenPouch CLI is separate.
 

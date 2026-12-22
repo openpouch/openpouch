@@ -35,6 +35,12 @@ openpouch list --json | node "$CHECK" --keep https://example-123.openpouch.sh --
 
 For a named app, keep its exact name. On the first owner read you can omit `--app` if a name is already assigned. An unsuccessful preflight or exit 2 means stop before upload. A normal deploy can consume another slot even in the same folder. Report the reason, preserve all history and resolve it first. `review-original-source` requires the manual review in step 2 below. An older installation without the helper can use the checks below directly. The checker only understands hosted OpenPouch roots. No checker result grants permission.
 
+## Node startup for new and existing previews
+
+Before uploading a Node app, check an already running, isolated local copy. Send a credential-free `GET /` without following redirects. Require exactly HTTP 200. A separate health route must also return 200. Passing `--health-path` cannot repair a failing root. Keep private routes protected. For an API without a public root, agree on a safe landing response or stop. Never remove authentication to pass a check.
+
+If you have the local results, add `--root-status "$ROOT_STATUS"` and, for a separate route, `--health-status "$HEALTH_STATUS"` to the same **checker** command (except `--receipt`). Supply only three-digit statuses. The offline helper gives a `startup` hint on failure. It never starts the app, contacts a server or verifies a live deployment. Stop on failure and retest after a local fix.
+
 ## New preview
 
 Use the smallest complete target. For a built static site use `openpouch deploy dist --redact-secrets --json` (replace `dist` with the actual public folder). For an app with its own Node.js server, deploy the complete project with a start script listening on `PORT`. Use `openpouch deploy . --health-path /api/health --redact-secrets --json` with the real readiness path. A static frontend alone will lose the backend. For a build-only app, check the build lane, the build script and its output directory. MCP equivalent is `openpouch_deploy` with `dir`, optional `healthPath` and redaction enabled. A named first deployment requires an account and an unused name. A normal deploy can create another URL.

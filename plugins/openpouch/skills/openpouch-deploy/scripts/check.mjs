@@ -352,18 +352,48 @@ function matchReceipt(result, url, slug, app, reviewed, local, prior) {
   output.baseSource=prior.revision===undefined?"reviewed":"recorded";
   output.next="verify-live-behavior-and-owner";
 }
+// Compare only status codes the caller has already observed on an isolated
+// local copy. No paths, response bodies, redirect targets or probes accepted.
+function checkStartup(lane, local, v) {
+  const rootStatus=v["root-status"], extra=v["health-status"];
+  const supplied=rootStatus!==undefined || extra!==undefined;
+  if (lane!=="dynamic") {
+    check(!supplied, "dynamic-status-only");
+    return;
+  }
+  const additionalPath=(local?.healthPath!==undefined && local.healthPath!=="/") || extra!==undefined;
+  const startup=output.startup={method:"GET",path:"/",expectStatus:200,followRedirects:false,
+    additionalPath,source:supplied?"supplied":"requirements",verified:false};
+  if (!supplied) return;
+  const valid=s=>typeof s==="string" && s.length===3 && /^[1-5][0-9]{2}$/.test(s);
+  check(valid(rootStatus) && (extra===undefined || valid(extra)), "invalid-startup-status");
+  function expectOK(code, which) {
+    if (code==="200") return;
+    if (code==="401" || code==="403") startup.hint="keep-protected-routes-private";
+    else if (code==="404") startup.hint=which==="root"?"check-root-route-and-built-files":"check-health-route";
+    else if (code.startsWith("3")) startup.hint=which==="root"?"serve-root-without-redirect":"check-health-redirect";
+    else if (code.startsWith("5")) startup.hint="check-server-startup";
+    else startup.hint="require-exact-200";
+    fail(which+"-not-ready");
+  }
+  expectOK(rootStatus,"root");
+  check(!additionalPath || extra!==undefined, "missing-health-status");
+  if (extra!==undefined) expectOK(extra,"health");
+}
 async function main() {
   root = process.cwd();
   const { values: v, tokens } = parseArgs({options:{
     new:{type:"boolean"}, resume:{type:"boolean"}, keep:{type:"string"}, dir:{type:"string",default:"."}, app:{type:"string"},
     capacity:{type:"boolean"}, owner:{type:"boolean"}, receipt:{type:"boolean"}, "if-revision":{type:"string"},
+    "root-status":{type:"string"}, "health-status":{type:"string"},
   },tokens:true,allowPositionals:false,strict:true});
   check(tokens.every(t=>t.kind==="option"), "choose-one-mode");
   check(tokens.length === new Set(tokens.map(t=>t.name)).size, "duplicate-option");
   const reviewed=v["if-revision"];
   check([v.new, v.resume, v.keep!==undefined].filter(Boolean).length===1 && !(v.capacity && !v.new) && !(v.owner && v.new) &&
       (v.app===undefined || ((v.owner || v.receipt) && validApp(v.app))) &&
-      (!v.receipt || (!v.owner && v.app!==undefined && reviewed!==undefined)) &&
+      (!v.receipt || (!v.owner && v.app!==undefined && reviewed!==undefined &&
+        v["root-status"]===undefined && v["health-status"]===undefined)) &&
       (reviewed===undefined || (v.keep!==undefined && (v.owner || v.receipt) && revision(reviewed))), "choose-one-mode");
   const explicit=v.keep?.replace(/\/$/,"");
   const explicitSlug=hostedSlug(explicit);
@@ -372,6 +402,7 @@ async function main() {
   const target=await targetPath(v.dir);
   const { keep, slug, local, prior }=await handoff(explicit,explicitSlug,v.resume,reviewed!==undefined);
   const lane=await inspectTree(target);
+  if (!v.receipt) checkStartup(lane,local,v);
   if (keep) {
     if (local?.kind!==undefined) check(local.kind===(lane==="dynamic"?"dynamic":"static"), "different-app-kind");
     if (v.receipt) matchReceipt(await stdinJSON(),keep,slug,v.app,reviewed,local,prior);

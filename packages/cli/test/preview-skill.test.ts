@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, linkSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -317,6 +318,67 @@ describe("portable skill, no installation or uploads",()=>{
     for(const args of [["--resume","--keep",url],["--resume","--new"],["--resume","--resume"],["--resume","--capacity"],["--resume","--app","demo"]]){
       expect(check(args).ok).toBe(false);
     }
+  });
+
+  it("catches an unusable root before upload even when the API answers 200", {timeout:30000},async()=>{
+    write("package.json",{scripts:{start:"touch sensitive"}});
+    const before=readdirSync(dir,{recursive:true});
+    const basic={method:"GET",path:"/",expectStatus:200,followRedirects:false,verified:false};
+    expect(check(["--new"])).toMatchObject({ok:true,lane:"dynamic",startup:{...basic,source:"requirements",additionalPath:false}});
+    const runWith=(status:string,extra="200")=>check(["--new","--root-status",status,"--health-status",extra]);
+    const server=createServer((req,res)=>{
+      if(req.url==="/") res.writeHead(code,{location:"/api/health"});
+      else res.writeHead(req.url==="/api/health"?200:500);
+      res.end("sensitive");
+    });
+    let code=404;
+    try{
+      await new Promise<void>((resolve,reject)=>server.once("error",reject).listen(0,"127.0.0.1",resolve));
+      const address=server.address();
+      if(!address || typeof address==="string") throw new Error("local server unavailable");
+      const local="http://127.0.0.1:"+address.port;
+      const status=async(path:string)=>{
+        const res=await fetch(local+path,{redirect:"manual",signal:AbortSignal.timeout(2000)});
+        await res.body?.cancel();
+        return String(res.status);
+      };
+      for(const [response,hint] of [[404,"check-root-route-and-built-files"],[302,"serve-root-without-redirect"],
+          [401,"keep-protected-routes-private"],[403,"keep-protected-routes-private"],[500,"check-server-startup"],
+          [204,"require-exact-200"]] as const){
+        code=response;
+        const actual=runWith(await status("/"),await status("/api/health"));
+        expect(actual).toMatchObject({ok:false,reason:"root-not-ready",startup:{...basic,source:"supplied",hint}});
+      }
+      code=200;
+      expect(runWith(await status("/"),await status("/api/health"))).toMatchObject({
+        ok:true,next:"check-capacity",startup:{...basic,source:"supplied",additionalPath:true}});
+      expect(runWith("200","503")).toMatchObject({ok:false,reason:"health-not-ready",startup:{hint:"check-server-startup"}});
+    } finally {server.closeAllConnections();server.close();}
+    expect(readdirSync(dir,{recursive:true})).toEqual(before);
+    expect(check([...create,"--root-status","200"],cap)).toMatchObject({ok:false,reason:"lane-full"});
+    expect(check([...create,"--root-status","404"],cap)).toMatchObject({ok:false,reason:"root-not-ready"});
+  });
+
+  it("does not mistake supplied startup statuses for proof or accept arbitrary input", {timeout:30000},()=>{
+    const root=["--root-status","200"];
+    expect(check(["--new",...root])).toMatchObject({ok:false,reason:"dynamic-status-only"});
+    write("package.json",{scripts:{build:"noop"}});
+    expect(check(["--new",...root])).toMatchObject({ok:false,reason:"dynamic-status-only"});
+    write("server.mjs");
+    expect(check(["--new",...root])).toMatchObject({ok:true,startup:{source:"supplied",verified:false,additionalPath:false}});
+    for(const args of [["--health-status","200"],[...root,...root],[...root,"--receipt"],[...root,"--health-status","200\n"],
+      ...["sensitive","sensitive.html","000","099","600"," 200","200.0","200,404","200\n","２００","2e2"].map(n=>["--root-status",n])]){
+      expect(check(["--new",...args]).ok).toBe(false);
+    }
+    write("deploy.manifest.json",{version:0,project:{name:"demo"},healthcheck:{path:"/sensitive"},environments:{
+      preview:{provider:"openpouch-run",serviceId:slug,url}}});
+    history({...log,kind:"dynamic",healthStatus:"healthy",healthPath:"/sensitive"});
+    expect(check(["--resume"])).toMatchObject({ok:true,startup:{source:"requirements",additionalPath:true}});
+    expect(check(["--resume",...root])).toMatchObject({ok:false,reason:"missing-health-status"});
+    expect(check(["--resume",...root,"--health-status","200"])).toMatchObject({ok:true,previousHealth:"healthy",
+      startup:{source:"supplied",additionalPath:true,verified:false},next:"confirm-original-address-and-check-owner"});
+    expect(check(["--resume","--root-status","401","--health-status","200"])).toMatchObject({ok:false,
+      reason:"root-not-ready",startup:{hint:"keep-protected-routes-private"}});
   });
 
   it("classifies only, skips private local context and installed skills, and never executes project scripts",()=>{

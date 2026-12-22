@@ -117,7 +117,7 @@ function verifySkillCopies() {
   const skill = (p) => readFileSync(entry(p), "utf8").replace(/\r\n/g, "\n");
   const main = skill("skills/openpouch-deploy/SKILL.md");
   const helper = skill("skills/openpouch-deploy/scripts/check.mjs");
-  for (const word of ["--keep", "--owner", "--resume", "--if-revision", "--receipt", "receiptMatches", "nameSource"]) {
+  for (const word of ["--keep", "--owner", "--resume", "--if-revision", "--receipt", "receiptMatches", "nameSource", "--root-status", "--health-status", "startup"]) {
     if (!main.includes(word) || !skill("docs/PREFLIGHT.md").includes(word)) throw new Error("Missing skill contract " + word);
   }
   if (!helper.includes("receiptMatches") || !helper.includes("stop-and-review-current-state")) {

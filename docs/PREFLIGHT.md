@@ -37,6 +37,28 @@ openpouch list --json | node "$CHECK" --keep https://example-123.openpouch.sh --
 
 For the last two examples, replace the URL with the confirmed root. For a named app retain its exact name. For an unnamed one agree on a new, unused name. Use only a fresh, complete response from the trusted CLI. Arbitrary JSON, cached data or a local success cannot authenticate an owner. Check both exit codes. A host or project may change after the check.
 
+## Check a Node app before upload
+
+The hosted service waits for a direct, unauthenticated `GET /` to return **HTTP 200**. A working API is only part of that check. If the root returns 404, verify that the server actually serves the intended entry file or route. A redirect to a welcome page is still a redirect. Keep private endpoints protected. If the root must require login, stop and agree on a safe public entry point or use a compatible environment.
+
+Use only an already running, disposable local copy of the exact build. In this example the known port is 3000 and the app defines a separate, public, read-only `/api/health`. Never scan ports or guess a health path. Inspect the intended response locally without printing credentials or player data. These commands record only the response status, without cookies, HTTP redirects or a proxy.
+
+```sh
+ROOT_STATUS=$(curl --disable --noproxy '*' --max-time 5 --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:3000/) &&
+HEALTH_STATUS=$(curl --disable --noproxy '*' --max-time 5 --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:3000/api/health) &&
+node "$CHECK" --new --root-status "$ROOT_STATUS" --health-status "$HEALTH_STATUS"
+```
+
+If any command fails, stop. For a root-only app, omit the second request and `--health-status`. When keeping an existing link, use the same local `--resume` or `--keep "$URL"` review and its verified health path. Do not start a new project to bypass a failed check. Without local measurements the helper returns the requirements alone. An allowed upload still needs a permission check, capacity or ownership checks as applicable, the correct project and a real post-deploy verification.
+
+| Observation | Result and action |
+|---|---|
+| Root 404, API 200 | `root-not-ready`. Fix routing or missing built files and retest. |
+| Root 301 or 302 | Serve the intended public entry directly. Do not follow the redirect to manufacture a pass. |
+| Either responds 401 or 403 | Preserve authentication and stop for review. |
+| Root 200, API 503 | `health-not-ready`. Check backend startup and dependencies. |
+| Both return 200 | Continue the original review. Verify actual behavior separately. An HTML fallback can return 200 for a missing API. |
+
 ## Resume after changing assistants
 
 To examine a previously deployed project when you do not have the link in front of you, use the newer standalone helper in this skill. `--resume` belongs to the reviewed script. It is not a CLI deploy option.
@@ -95,6 +117,8 @@ A plausible file can be stale or forged. A receipt establishes only that the sup
 
 Choose one of `--new [--capacity]`, `--keep URL [--owner [--app NAME] [--if-revision BASE]]`, `--keep URL --app NAME --if-revision BASE --receipt` and `--resume [--owner [--app NAME]]`, optionally with one `--dir DIR` (defaults to `.`). Use slash-separated children with no dot, empty, hidden, option-like, drive or parent components. Supply a single JSON object on stdin only with `--capacity`, `--owner` or `--receipt`. The checker accepts the hosted HTTPS origin, optionally followed by one slash, with one lower-case DNS label other than `api` or `www`. App names are 1–40 lower-case alphanumerics or internal hyphens. Duplicate and unknown options fail.
 
+For dynamic pre-upload checks only, append `--root-status NNN [--health-status NNN]` to the chosen mode. Both inputs must be exactly three ASCII digits in the range 100–599. Supply the root first or together with the other status. If the project records a distinct health path, a supplied root 200 also requires the second status. Any non-200 fails, with the root taking priority. An absent status for a known additional path is `missing-health-status`, malformed input is `invalid-startup-status` and status options on static or build targets give `dynamic-status-only`. No status options are permitted with `--receipt`.
+
 The checker prints one JSON object. Successful review exits 0. A blocked or invalid input exits 2 with `ok: false`, a short `reason` and `next: "stop-before-upload"` or `next: "stop-and-review-current-state"` for a receipt check. On an invocation or runtime error with no valid result, stop as well.
 
 | Field | Meaning |
@@ -102,6 +126,7 @@ The checker prints one JSON object. Successful review exits 0. A blocked or inva
 | `version`, `ok` | Schema 1 and whether the requested checks completed |
 | `uploaded`, `writes`, `network`, `permissionGranted` | Always false for the helper. The separate CLI read has its own network behavior. |
 | `intent`, `lane` | When known, `new`, `keep` or `resume` and `static`, `build` or `dynamic` |
+| `startup` | For dynamic pre-upload review. `method: "GET"`, `path: "/"`, `expectStatus: 200`, `followRedirects: false`, `verified: false`. `source` is `requirements` or `supplied`. `additionalPath` is true if a distinct check was recorded or supplied. A failed comparison also includes a `hint`. No status value, project-specific path, body or redirect location is returned. |
 | `files`, `uncompressedBytes` | When available, regular files and their total size in bytes after local selection. No archive or compressed-size prediction. |
 | `addressSource`, `confirmOriginalAddress` | For a resolved `resume` or reviewed-base candidate, `manifest-and-evidence` and `true`. The checker never prints the URL, revision or name. |
 | `previousHealth`, `customCheck` | On a matched handoff, the recorded deployment health (`healthy`, `degraded`, `unverified` or `unknown`) and whether a custom path is recorded. Later smoke checks are separate. |
