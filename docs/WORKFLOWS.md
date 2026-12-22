@@ -8,6 +8,8 @@ Check the actual CLI help and MCP tool list. For tools that wrap the same CLI op
 
 ---
 
+When a new anonymous Node project meets a full or busy lane, [review one bounded pre-upload wait](PREFLIGHT.md#when-the-node-lane-is-full). Check the local root and any separate health route. The client must confirm any isolated offer. Existing links remain on the owner path. Never repeat an upload after uncertainty.
+
 ## The workflow-spec schema
 
 Every workflow here is written in one shape, so it's mechanically followable:

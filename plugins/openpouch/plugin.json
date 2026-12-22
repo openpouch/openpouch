@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "openpouch",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Check a web project locally before sharing it as a public preview. Plan a static or Node.js deployment or an update at the same OpenPouch URL.",
   "author": {
     "name": "OpenPouch",

@@ -153,6 +153,7 @@ function decision(pkg, hasFile) {
 async function inspectTree(target) {
   const paths = new Set();
   let examined = 0, bytes = 0;
+  let freshRoot = target === root;
   async function walk(prefix, depth) {
     check(depth < 48, "review-large-tree");
     const entries = await readdir(join(target, prefix));
@@ -168,6 +169,7 @@ async function inspectTree(target) {
       const key = item.toLowerCase();
       check(!names.has(key.normalize("NFC")), "ambiguous-path");
       names.add(key.normalize("NFC"));
+      if (projectState.includes(key) || /^\.env(?:\.|$)/.test(key)) freshRoot = false;
       if (omittedName(key) || (!depth && ignoreAtRoot.has(key))) continue;
       check(plain(item) && (!["index.html", "package.json", ...packageEntries].includes(key) || key === item), "ambiguous-path");
       check(!key.startsWith(".") || key === ".well-known", "review-hidden-material");
@@ -198,7 +200,7 @@ async function inspectTree(target) {
     check(!paths.has("package.json") && !paths.has("package-lock.json") &&
       ![...paths].some(p=>/^src\/|(?:^|\/)(?:server\.[cm]?js|package\.json|Dockerfile|go\.mod)$|\.(?:tsx?|jsx|vue|svelte|py|rb|php|go|rs|sh|java)$|^(?:api|server|backend|functions)\//i.test(p)), "review-unbuilt-source");
   }
-  return lane;
+  return { lane, freshRoot };
 }
 async function handoff(keep, slug, resume, pinned) {
   const strict = resume || pinned;
@@ -401,7 +403,7 @@ async function main() {
   output.intent=v.new?"new":v.resume?"resume":"keep";
   const target=await targetPath(v.dir);
   const { keep, slug, local, prior }=await handoff(explicit,explicitSlug,v.resume,reviewed!==undefined);
-  const lane=await inspectTree(target);
+  const { lane, freshRoot }=await inspectTree(target);
   if (!v.receipt) checkStartup(lane,local,v);
   if (keep) {
     if (local?.kind!==undefined) check(local.kind===(lane==="dynamic"?"dynamic":"static"), "different-app-kind");
@@ -414,6 +416,16 @@ async function main() {
       typeof state.supportsExactUpdate==="boolean" && ["static","build","dynamic"].every(k=>["open","busy","full","disabled","unavailable"].includes(state[k])), "unknown-capacity");
     check((state.build===state.static || state.build==="disabled") &&
       (state.dynamic===state.build || (state.build==="open" && state.dynamic==="full")), "unknown-capacity");
+    // A hint stays on the failed check. The trusted client must independently
+    // verify the project, credentials and current offer before its first POST.
+    const offered=state.isolatedNode==="open" && state.dynamic==="full" &&
+      state.build==="open" && state.supportsExactUpdate===true && state.anonymous===true;
+    check(state.isolatedNode===undefined || offered, "unknown-capacity");
+    if (lane==="dynamic" && freshRoot && v["root-status"]==="200" && state.anonymous &&
+        (state.dynamic==="full" || state.dynamic==="busy")) {
+      output.wait={scope:"fresh-anonymous-node",minSeconds:1,suggestedSeconds:120,maxSeconds:900,
+        capacityReserved:false,requiresReview:true,isolatedOffer:offered};
+    }
     check(state[lane]==="open", "lane-"+state[lane]);
     output.next=state.anonymous?"review-public-files-and-permission":"check-account-required";
   } else output.next="check-capacity";

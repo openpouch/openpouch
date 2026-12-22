@@ -59,6 +59,36 @@ If any command fails, stop. For a root-only app, omit the second request and `--
 | Root 200, API 503 | `health-not-ready`. Check backend startup and dependencies. |
 | Both return 200 | Continue the original review. Verify actual behavior separately. An HTML fallback can return 200 for a missing API. |
 
+## When the Node lane is full
+
+Run a fresh capacity read and the local [startup check](#check-a-node-app-before-upload) for the intended project. Use only a trusted client and status codes from a separate local test.
+
+```sh
+openpouch availability --json | node "$CHECK" --new --capacity --root-status "$ROOT_STATUS"
+```
+
+Add `--health-status "$HEALTH_STATUS"` for a separate route. A `lane-full` or `lane-busy` result still exits 2 with `ok: false`, `next: "stop-before-upload"`, `uploaded: false`, `permissionGranted: false`, `network: false` and `writes: false`. There is no queue. The following optional property can guide a separate review before any upload.
+
+```json
+{
+  "wait": {
+    "scope": "fresh-anonymous-node",
+    "minSeconds": 1,
+    "suggestedSeconds": 120,
+    "maxSeconds": 900,
+    "capacityReserved": false,
+    "requiresReview": true,
+    "isolatedOffer": true
+  }
+}
+```
+
+Require a consistent version 1 `new` read, anonymous publishing enabled, the project root, a Node decision and a supplied HTTP 200 on the root and on any additional route tested. Suppress the hint on selected dotenv or project state, even for an allowing local policy. An optional `isolatedNode` must be exactly `"open"` with standard Node full, build open, anonymous support and exact updates. Any contradictory offer stops with `unknown-capacity`. Its absence leaves `isolatedOffer: false`. An offer alone cannot establish that this app qualifies. The offline checker neither inspects credentials nor proves the origin of pasted data.
+
+For a **new authorized public preview** on the exact hosted base with a compatible trusted client, verify there is no key, existing link, local handoff, policy, environment option, target, name, volume or always-on. Never remove state or bypass a protection. Verify any restricted runtime will work for the app. It requires a self-contained Node server, no outgoing network and only temporary scratch writes. Allow time for startup beyond the requested wait.
+
+Choose one [pre-upload wait](CLI.md#new-anonymous-node-preview-during-temporary-pressure) via `openpouch deploy . --wait-for-capacity 120 --redact-secrets --json` or `openpouch_deploy` with `waitForCapacitySeconds: 120`. Keep the separate health path if required. The client must validate the current state and files before the first POST. A freshly open ordinary lane also suffices. Stop on timeout, cancellation, changed input, missing capability or uncertainty. Do not start a second wait or replay a POST. Verify the resulting link and a feature before sharing. Existing projects keep their original address and their separate owner checks.
+
 ## Resume after changing assistants
 
 To examine a previously deployed project when you do not have the link in front of you, use the newer standalone helper in this skill. `--resume` belongs to the reviewed script. It is not a CLI deploy option.
@@ -126,6 +156,7 @@ The checker prints one JSON object. Successful review exits 0. A blocked or inva
 | `version`, `ok` | Schema 1 and whether the requested checks completed |
 | `uploaded`, `writes`, `network`, `permissionGranted` | Always false for the helper. The separate CLI read has its own network behavior. |
 | `intent`, `lane` | When known, `new`, `keep` or `resume` and `static`, `build` or `dynamic` |
+| `wait` | Optional [fresh Node wait parameters](#when-the-node-lane-is-full) on a failed check. Advisory only. |
 | `startup` | For dynamic pre-upload review. `method: "GET"`, `path: "/"`, `expectStatus: 200`, `followRedirects: false`, `verified: false`. `source` is `requirements` or `supplied`. `additionalPath` is true if a distinct check was recorded or supplied. A failed comparison also includes a `hint`. No status value, project-specific path, body or redirect location is returned. |
 | `files`, `uncompressedBytes` | When available, regular files and their total size in bytes after local selection. No archive or compressed-size prediction. |
 | `addressSource`, `confirmOriginalAddress` | For a resolved `resume` or reviewed-base candidate, `manifest-and-evidence` and `true`. The checker never prints the URL, revision or name. |
@@ -147,7 +178,7 @@ The checker prints one JSON object. Successful review exits 0. A blocked or inva
 
 | Condition | Safe response |
 |---|---|
-| `lane-full`, `lane-busy`, `lane-disabled`, `lane-unavailable` or unknown capacity | Wait or discuss an alternative. No automatic purchase or substitute upload. |
+| `lane-full`, `lane-busy`, `lane-disabled`, `lane-unavailable` or unknown capacity | Stop. Only full or busy can suggest a separately reviewed [pre-upload wait](#when-the-node-lane-is-full). No automatic purchase or substitute upload. |
 | `possible-backend-loss`, `review-unbuilt-source` or `review-static-entry` | Review the whole project, build script, complete output and required server. |
 | `different-project`, `existing-link-or-mapping` or `review-policy` | Preserve local state. Check the intended provider, ownership, permissions and latest evidence. |
 | `confirm-original-link`, `ambiguous-history`, `multiple-preview-links` or `check-readiness-path` | Preserve local evidence. Confirm the original address and complete backend with the owner. Reconcile the exact health check before changing anything. |

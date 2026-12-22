@@ -11,7 +11,7 @@ Confirm the user's goal first. For advice, explain fit, limits and alternatives 
 
 - Ask for the intended address if it is unclear whether a new URL is acceptable. For a revision, follow the existing-link steps below, even when the current folder contains a manifest.
 - Check `openpouch --version` and the installed command help, or list the connected MCP tools. The commands below use the trusted CLI on PATH. An approved npm client can use the corresponding pinned package. Do not assume a repository feature is released.
-- For a **new link**, use `openpouch availability --json` or `openpouch_availability` first. Only `open` means there may be room. Check `anonymous` and whether an existing account key will be used. No capacity is reserved. If the check is missing, full, disabled or unclear, report that constraint before a transfer. Never trigger a paid upgrade as a retry.
+- For a **new link**, use `openpouch availability --json` or `openpouch_availability` first. Only `open` means a lane may have room. Check `anonymous` and whether an account key will be used. No capacity is reserved. Report constraints before transfer. Stop on unknown, disabled, unavailable or inconsistent status. Never upgrade a plan to retry.
 - A public preview may expose its files or app to anyone with the URL. Inspect content locally. Use a clean, dedicated folder and keep private files, credentials, data dumps, agent configurations and local deployment state outside the upload. Avoid whole workspaces and linked files. Pass required runtime secrets via a protected file outside the project using `--env-file` or MCP `envFile`. Never include secret values in chat, arguments or logs.
 
 ## Local preflight
@@ -40,6 +40,12 @@ For a named app, keep its exact name. On the first owner read you can omit `--ap
 Before uploading a Node app, check an already running, isolated local copy. Send a credential-free `GET /` without following redirects. Require exactly HTTP 200. A separate health route must also return 200. Passing `--health-path` cannot repair a failing root. Keep private routes protected. For an API without a public root, agree on a safe landing response or stop. Never remove authentication to pass a check.
 
 If you have the local results, add `--root-status "$ROOT_STATUS"` and, for a separate route, `--health-status "$HEALTH_STATUS"` to the same **checker** command (except `--receipt`). Supply only three-digit statuses. The offline helper gives a `startup` hint on failure. It never starts the app, contacts a server or verifies a live deployment. Stop on failure and retest after a local fix.
+
+## A full Node lane
+
+For a fresh, anonymous hosted Node preview, a checked `full` or `busy` can still allow a short wait **before** the first upload. Pipe the trusted availability result to `node "$CHECK" --new --capacity --root-status "$ROOT_STATUS"`, adding the local health status when relevant. Exit 2 still stops the upload. A `wait` hint only suggests a separate review. `isolatedOffer: true` signals possible room for a small, self-contained app. This profile has no outbound network and only temporary scratch writes. Check whether the app works under those limits. The client must confirm eligibility and a fresh offer.
+
+Only with user authorization for this public preview, enough time and a client that supports waiting, choose **one** `openpouch deploy . --wait-for-capacity 120 --redact-secrets --json` or `openpouch_deploy` with `waitForCapacitySeconds: 120`. Keep any reviewed health path. The client checks again before upload. Require the exact hosted base and a clean new project without credentials, prior state, a target, a name, environment options, volume or always-on. Never remove state or bypass a policy. Stop on cancellation, timeout, a changed project or uncertain result. Never restart a wait or replay a POST. Verify any successful link normally.
 
 ## New preview
 

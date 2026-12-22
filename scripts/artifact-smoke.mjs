@@ -117,10 +117,10 @@ function verifySkillCopies() {
   const skill = (p) => readFileSync(entry(p), "utf8").replace(/\r\n/g, "\n");
   const main = skill("skills/openpouch-deploy/SKILL.md");
   const helper = skill("skills/openpouch-deploy/scripts/check.mjs");
-  for (const word of ["--keep", "--owner", "--resume", "--if-revision", "--receipt", "receiptMatches", "nameSource", "--root-status", "--health-status", "startup"]) {
+  for (const word of ["--keep", "--owner", "--resume", "--if-revision", "--receipt", "receiptMatches", "nameSource", "--root-status", "--health-status", "startup", "isolatedOffer", "--wait-for-capacity", "waitForCapacitySeconds"]) {
     if (!main.includes(word) || !skill("docs/PREFLIGHT.md").includes(word)) throw new Error("Missing skill contract " + word);
   }
-  if (!helper.includes("receiptMatches") || !helper.includes("stop-and-review-current-state")) {
+  if (!helper.includes("suggestedSeconds:120") || !helper.includes("capacityReserved:false") || !helper.includes("receiptMatches") || !helper.includes("stop-and-review-current-state")) {
     throw new Error("Missing local result checks");
   }
   if (!main.startsWith("---\nname: openpouch-deploy\ndescription: ") ||

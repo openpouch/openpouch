@@ -417,7 +417,7 @@ describe("portable skill, no installation or uploads",()=>{
     expect(check(["--new"]).reason).toBe("possible-backend-loss");
   });
 
-  it("never substitutes another application when the name, kind, history or owner is unclear",()=>{
+  it("checks the owning account and kind before updating a named application",()=>{
     expect(check(["--keep",url]).next).toBe("check-owning-account");
     expect(check(keep,list(item)).reason).toBe("review-original-source");
     const named = {...item,app:"demo"};
@@ -427,11 +427,21 @@ describe("portable skill, no installation or uploads",()=>{
     expect(check(keep,list({...named,supportsExactUpdate:false})).reason).toBe("exact-update-unavailable");
     expect(check(keep,list({...named,kind:"dynamic"})).reason).toBe("different-app-kind");
     expect(check(keep,list({...named,revision:"c".repeat(32)})).reason).toBe("stale-checkout");
+  });
+
+  it("requires a unique live address and never substitutes another name",()=>{
+    const named = {...item,app:"demo"};
+    history(log);
     expect(check(keep,list({...named,expiresAt:"2001-01-01T00:00:00Z"})).reason).toBe("no-unique-live-url");
     expect(check(keep,list(named,named)).reason).toBe("no-unique-live-url");
     expect(check(keep,list({...named,url:url+".invalid"})).reason).toBe("no-unique-live-url");
     expect(check([...keep,"--app","other"],list(named)).reason).toBe("different-app-name");
     expect(check([...keep,"--app","demo"],list(item,{...named,id:"other",slug:"other",url:"https://other.invalid"})).reason).toBe("name-in-use");
+  });
+
+  it("stops when the project history differs, is incomplete or has a pending result",()=>{
+    const named = {...item,app:"demo"};
+    history(log);
     history({...log,id:"previous"}, log);
     expect(check(keep,list(named)).reason).toBe("different-project");
     history({...log,revision:undefined},log);
@@ -448,6 +458,62 @@ describe("portable skill, no installation or uploads",()=>{
     write("deploy.manifest.json",{version:0,project:{name:"demo"},environments:{
       preview:{provider:"openpouch-run",url,serviceId:slug},production:{provider:"render"}}});
     expect(check(keep,list(item)).reason).toBe("different-project");
+  });
+
+  it("explains one bounded capacity wait for a fresh Node project while retaining the stop", {timeout:30000},()=>{
+    write("package.json",{scripts:{start:"node server.mjs"}});
+    write("server.mjs","sensitive");
+    const start=[...create,"--root-status","200"];
+    const expected={scope:"fresh-anonymous-node",minSeconds:1,suggestedSeconds:120,maxSeconds:900,
+      capacityReserved:false,requiresReview:true,isolatedOffer:false};
+    const before=readdirSync(dir,{recursive:true});
+    const full=check(start,cap);
+    expect(full).toMatchObject({ok:false,reason:"lane-full",next:"stop-before-upload",lane:"dynamic"});
+    expect(full.wait).toEqual(expected);
+    expect(check([...start,"--health-status","200"],{...cap,isolatedNode:"open",command:"sensitive"}).wait)
+      .toEqual({...expected,isolatedOffer:true});
+    expect(check(start,{...cap,static:"busy",build:"busy",dynamic:"busy"}))
+      .toMatchObject({ok:false,reason:"lane-busy",wait:expected});
+    expect(check(start,{...cap,static:"full",build:"full"}).wait).toEqual(expected);
+    expect(check(start,{...cap,dynamic:"open"})).not.toHaveProperty("wait");
+    expect(check(start,{...cap,dynamic:"open"}).ok).toBe(true);
+    expect(readdirSync(dir,{recursive:true})).toEqual(before);
+  });
+
+  it("never suggests a capacity wait on uncertain input, a different intent or startup failure", {timeout:30000},()=>{
+    const start=[...create,"--root-status","200"];
+    const offered={...cap,isolatedNode:"open"};
+    expect(check(create,{...cap,static:"full",build:"full"})).not.toHaveProperty("wait");
+    write("package.json",{scripts:{build:"sensitive"}});
+    expect(check(create,{...cap,static:"busy",build:"busy",dynamic:"busy"})).not.toHaveProperty("wait");
+    write("package.json",{scripts:{start:"node server.mjs"}});
+    write("server.mjs","sensitive");
+    for (const data of [{...cap,anonymous:false},{...cap,static:"unavailable",build:"unavailable",dynamic:"unavailable"},
+      {...cap,build:"disabled",dynamic:"disabled"},{...cap,version:2},{...cap,scope:"update"},{...cap,ok:false},
+      {...offered,supportsExactUpdate:false},{...offered,isolatedNode:"sensitive"},{...offered,isolatedNode:true},
+      {...offered,build:"full",static:"full"},{...offered,static:"busy",build:"busy",dynamic:"busy"}]) {
+      const result=check(start,data);
+      expect(result.ok).toBe(false);
+      expect(result).not.toHaveProperty("wait");
+    }
+    for (const args of [create,[...create,"--root-status","404"],[...start,"--health-status","500"],
+      [...start,"--keep",url],[...start,"--resume"],[...start,"--receipt"],[...start,"--app","demo"]]) {
+      expect(check(args,offered)).not.toHaveProperty("wait");
+    }
+    rmSync(join(dir,"server.mjs"));
+    rmSync(join(dir,"package.json"));
+    write("nested/package.json",{scripts:{start:"node server.mjs"}});
+    write("nested/server.mjs","sensitive");
+    expect(check([...start,"--dir","nested"],offered)).toMatchObject({ok:false,reason:"lane-full",lane:"dynamic"});
+    expect(check([...start,"--dir","nested"],offered)).not.toHaveProperty("wait");
+    write("package.json",{scripts:{start:"node nested/server.mjs"}});
+    write("nested/.env.local","sensitive");
+    expect(check(start,offered)).not.toHaveProperty("wait");
+    rmSync(join(dir,"nested/.env.local"));
+    write("deploy.policy.json",{version:0,environments:{preview:{allow:["deploy-preview"]}}});
+    expect(check(start,offered)).not.toHaveProperty("wait");
+    write("deploy.manifest.json",{version:0});
+    expect(check(start,offered)).not.toHaveProperty("wait");
   });
 
   it("stops on missing, inconsistent, constrained and oversized service responses",()=>{

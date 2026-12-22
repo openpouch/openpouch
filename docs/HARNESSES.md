@@ -160,7 +160,9 @@ For a claimed preview or an older project, [check the reviewed base and update r
 
 In desktop plugin 0.4.0, Claude Code plugin 0.6.0 and Kimi plugin 0.9.0 the [offline checker](PREFLIGHT.md#check-a-node-app-before-upload) reports the direct HTTP 200 requirement for a Node app. It optionally compares locally observed root and health status codes. This does not start the app or make network requests.
 
-Claude Code plugin 0.6.0 and Kimi plugin 0.9.0 pin the 0.7.0 MCP archive. Check the launch URL and `tools/list` in the installed copy. Older catalogs can still launch an earlier version. The desktop plugin has no bundled server.
+The desktop plugin 0.5.0, Claude Code plugin 0.7.0 and Kimi plugin 0.10.0 add the [optional capacity wait hint](PREFLIGHT.md#when-the-node-lane-is-full). Check for support in the installed client. This skill update does not install a CLI or grant permission.
+
+Claude Code plugin 0.7.0 and Kimi plugin 0.10.0 pin the 0.7.0 MCP archive. Check the launch URL and `tools/list` in the installed copy. Older catalogs can still launch an earlier version. The desktop plugin has no bundled server.
 
 **Codex.** Use a client with `codex plugin` support. The [catalog](../.agents/plugins/marketplace.json) exposes a [skills-only desktop plugin](../plugins/openpouch/plugin.json). It contains no hook or MCP launcher. It includes a local Node.js checker. The OpenPouch CLI is separate.
 

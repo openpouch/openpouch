@@ -1,7 +1,7 @@
 {
   "name": "openpouch",
   "description": "Deploy public previews of static sites and supported Node.js apps. Check capacity, verify the result and protect an existing URL with compatible MCP tools.",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "author": {
     "name": "openpouch",
     "url": "https://openpouch.dev"

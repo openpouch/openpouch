@@ -52,6 +52,8 @@ When the standard check stops the command, `error.preflight` has `lane` (`static
 
 ### New anonymous Node preview during temporary pressure
 
+The [offline skill check](PREFLIGHT.md#when-the-node-lane-is-full) can suggest a time budget. A local hint never grants permission or confirms capacity. The CLI repeats its own checks.
+
 **Available in the 0.6.0 client.** Version 0.5.1 lacks this option. Check installed help and tool input before using new flags. Never translate a request to update an existing URL into a new deployment.
 
 A current hosted client can still send a single ordinary upload if the standard Node lane is full. The [wire signal](API.md#ordinary-guest-placement) must be confirmed twice. It advertises a possible isolated runtime. Only a fresh anonymous project on the exact hosted base qualifies. No name, target, key or key file, local handoff or policy file, claim directory, environment options, dotenv in the selection, mount or always-on setting. The project root and selected subfolder both have to be new. A first check sees the ordinary lane. If the isolated offer arrives, reread the status after the local source check. A newly open standard lane also suffices. Any doubt retains the standard preflight. There is no new destination, secondary header, retry after a POST or speculative claim.
