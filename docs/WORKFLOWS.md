@@ -1,6 +1,6 @@
 # WORKFLOWS — the agent-legible recipes (PRD R9)
 
-**As of:** 2026-12-21 (0.7.0 client source) · derived from the actual CLI/MCP code in this repo. On any conflict, the code + tests win and this doc must be fixed.
+**As of:** 2026-12-23 (0.7.1 client source) · derived from the actual CLI/MCP code in this repo. On any conflict, the code + tests win and this doc must be fixed.
 
 openpouch's surfaces (CLI, MCP, `AGENTS.md`, `llms.txt`) list *verbs*. This doc lists the **workflows** — the ordered sequences those verbs combine into — so an agent runs a recipe, not a guess. R9 ("agent-legibility") treats this as a standing requirement: every multi-step thing an agent should do has a named recipe here, written so any harness can follow it.
 
@@ -249,10 +249,10 @@ A new copy of the portable skill can [compare a reviewed revision and the alread
 
 ## Full host or wrong folder
 
-Use the [client 0.7.0 checks](CLI.md#capacity-before-the-archive). A stop with `error.preflight.uploaded: false` leaves the files on the operator's machine. Preserve the last working link and project history. Reconfirm the intended address or a complete backend before another attempt. A separate `availability` call is safe for new-link advice. Never invoke a deployment as a probe.
+Use the [client 0.7.1 checks](CLI.md#capacity-before-the-archive). A stop with `error.preflight.uploaded: false` leaves the files on the operator's machine. Preserve the last working link and project history. Reconfirm the intended address or a complete backend before another attempt. A separate `availability` call is safe for new-link advice. Never invoke a deployment as a probe.
 
 For a fresh, anonymous Node preview on the hosted service, an agent with permission to deploy can [wait before the first upload](CLI.md#new-anonymous-node-preview-during-temporary-pressure). Set `--wait-for-capacity 120` or MCP `waitForCapacitySeconds: 120` for up to two minutes of capacity checks. The optional limit is 1–900 seconds. A timeout does not reserve a place. Never retry a submission with an unknown outcome.
 
 ## Wait for an existing Node update
 
-With an authorized replacement and a verified account, follow [the 0.7.0 update procedure](CLI.md#waiting-for-an-owned-node-update). Wait for active rooms to end. Preserve the exact URL and reviewed revision. An anonymous capacity read can only delay an update. Check who owns the link again after waiting. On timeout, stop and preserve the original. Never switch to a new name to avoid a refusal.
+With an authorized replacement and a verified account, follow [the 0.7.1 update procedure](CLI.md#waiting-for-an-owned-node-update). Wait for active rooms to end. Preserve the exact URL and reviewed revision. An anonymous capacity read can only delay an update. Check who owns the link again after waiting. On timeout, stop and preserve the original. Never switch to a new name to avoid a refusal.
