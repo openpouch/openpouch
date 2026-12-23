@@ -4,7 +4,7 @@
   "title": "OpenPouch · Deploy a web preview",
   "description": "Deploy public previews of static sites and Node.js apps. Verify health and update an owned URL.",
   "websiteUrl": "https://openpouch.dev",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "repository": {
     "url": "https://github.com/openpouch/openpouch",
     "source": "github"
@@ -14,7 +14,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@openpouch/mcp",
-      "version": "0.7.0",
+      "version": "0.7.1",
       "transport": {
         "type": "stdio"
       }

@@ -187,17 +187,11 @@ Check permission and the intended provider. If the user needs a specific existin
 
 ## 9. Upgrade to a paid tier (human pays)
 
-- **Goal:** more capacity or operating-class features — always-on apps, a persistent `/data` volume, higher deploy/live limits.
-- **When:** a deploy hits an honest 403/429 naming a tier limit (`quota`/`upgrade` in the fix), or the human asks for persistence guarantees.
+1. Check purchase availability. When paused, stop. A hosting incident needs support. A free-tier limit is no authorization to buy anything.
+2. Confirm the owning account privately with `openpouch whoami`. Only on an explicit request for one exact plan may you request a link once with [`openpouch upgrade --plan <name> --json`](CLI.md#openpouch-upgrade-030) or `openpouch_upgrade`. Use a context where the entire result can stay private.
+3. Give any valid link privately to the owner. Never open it on their behalf. They review the price, renewal terms and merchant in their own browser. Never collect payment details.
+4. If the owner pays, compare the receipt with the account status after the signed billing event. Confirm the requested capability separately. For any conflict, missing link, delay or ambiguous outcome, stop and ask support without exposing the link. Never repeat the checkout to fix an existing purchase.
 
-**Steps:**
-
-1. `openpouch upgrade --plan <starter|pro|scale|business> --json` → the result carries a **`checkoutUrl`**.
-2. Hand that URL to your human. **Payment is deliberately a human step** (same class as `approve` and claiming): the human pays in the browser at our Merchant of Record — there is no pay command, and card data never touches an agent surface.
-3. After payment the account tier updates automatically (signed webhook). Confirm with `openpouch whoami --json` (`tier` field), then rerun whatever hit the limit.
-
-- **Done when:** `whoami` shows the paid tier and the blocked action succeeds.
-- **Note:** paid features at deploy time: `openpouch deploy --always-on` (never idle-stopped) and `openpouch deploy --volume` (persistent `/data`, keyed to account + project — it survives redeploys). Both return honest, agent-readable denials on tiers that lack them.
 
 ---
 

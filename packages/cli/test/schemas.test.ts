@@ -111,7 +111,7 @@ function mockRunAdapter() {
       ok: true,
       plan,
       founderPricing: false,
-      checkoutUrl: "https://sandbox-pay.example/txn_sch111",
+      checkoutUrl: "https://openpouch.dev/pricing?_ptxn=txn_" + "a".repeat(26),
       summary: `Checkout link for the ${plan} plan: hand this URL to the human who pays.`,
     }),
   };

@@ -201,6 +201,14 @@ const COMMAND_HELP: Record<string, string[]> = {
     "example: openpouch activate --account acct_123 --token tok_456",
     "common failure: token expired/used → request a new signup mail, or add --recover for an active account",
   ],
+  upgrade: [
+    "usage: openpouch upgrade --plan <name> [--json]",
+    "",
+    "Only request one private link for the exact plan the owner chose.",
+    "Check availability first. Only the owner reviews the price and pays in a browser.",
+    "If the service is paused or the reply is unclear, stop. Do not retry.",
+    "Check the account privately with openpouch whoami and compare any payment receipt.",
+  ],
   whoami: [
     "usage: openpouch whoami [--json]",
     "",
@@ -400,6 +408,15 @@ export async function run(argv: string[], ctx: CliContext): Promise<CliResult> {
     return { exitCode: command === undefined && parsed.values.help !== true ? EXIT.USAGE : EXIT.OK, output: USAGE };
   }
 
+  if (command === "upgrade") {
+    const options = parsed.tokens.filter(t => t.kind === "option");
+    if (parsed.positionals.length !== 1 || options.filter(t => t.name === "plan").length > 1 ||
+        options.some(t => t.name !== "plan" && t.name !== "json")) {
+      return render(errorResult(EXIT.USAGE, "usage", "ambiguous checkout request",
+        "Use upgrade with one --plan and optionally --json. Confirm the exact plan with the owner first."), json);
+    }
+  }
+
   if (parsed.values.agents && command !== "init") {
     return render(errorResult(EXIT.USAGE, "usage", "--agents is only for init", "Use openpouch init --agents with project permission."), json);
   }
@@ -491,7 +508,8 @@ export async function run(argv: string[], ctx: CliContext): Promise<CliResult> {
       case "whoami":
         return render(await whoamiCommand(ctx), json, ctx.env);
       case "upgrade":
-        return render(await upgradeCommand(ctx, typeof parsed.values.plan === "string" ? parsed.values.plan : undefined), json, ctx.env);
+        // Keep private billing questions out of the generic feedback outbox.
+        return render(await upgradeCommand(ctx, typeof parsed.values.plan === "string" ? parsed.values.plan : undefined), json);
       case "data":
         return render(await dataCommand(ctx, parsed.positionals[1], parsed.positionals[2], parsed.positionals[3]), json, ctx.env);
       case "list":

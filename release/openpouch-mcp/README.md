@@ -8,6 +8,8 @@ In 0.6.0, request `waitForCapacitySeconds: 120` on `openpouch_deploy` only for a
 
 In 0.7.0, `openpouch_update` also accepts `waitForCapacitySeconds` for a reviewed Node update. Get the exact link and revision from the owning account. Keep the same `slug`, `app`, reviewed `ifRevision`, folder and settings. The client checks ownership again before one upload. Replacing the process can interrupt live sessions. Never replay a write after an uncertain result or replace an update with a new link.
 
+Since 0.7.1, `openpouch_upgrade` handles checkout privately. Check availability first. Only request a link for the exact plan the owner expressly chose. Keep all output private. If checkout is paused, fails or has an uncertain outcome, stop. Do not request another link. Only the owner may review the price and pay. Compare the payment receipt with `openpouch_whoami` to check activation.
+
 For a failed first start, use `error.startup` when present and the local checks in `error.fix`. Keep logs private. Check the original URL before any new attempt.
 
 > Most agents don't need this — the `openpouch` CLI (`openpouch deploy`) works in any shell. Use the MCP server when you want the typed tool surface in an MCP client.

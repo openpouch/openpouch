@@ -464,7 +464,7 @@ export function whoamiSummary(i: WhoamiSummaryInput): string {
     i.liveDeployments !== undefined && i.maxLive !== undefined
       ? ` You're using ${i.liveDeployments} of your ${i.maxLive} live apps.`
       : "";
-  return `You're signed in to openpouch on the ${i.tier} plan.${using} Everything looks fine.`;
+  return `You're signed in to openpouch on the ${i.tier} plan.${using}`;
 }
 
 export interface ListDeploymentsSummaryInput {

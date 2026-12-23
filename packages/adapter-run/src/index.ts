@@ -558,11 +558,17 @@ export function createRunAdapter(config: RunAdapterConfig): RunAdapter {
     },
 
     async createCheckout(plan: string): Promise<CheckoutResult> {
-      return (await api("/api/billing/checkout", {
+      const reply = await rawApi("/api/billing/checkout", {
         method: "POST",
+        redirect: "error",
+        cache: "no-store",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ plan }),
-      })) as CheckoutResult;
+      });
+      if (reply.status !== 201) {
+        throw new RunApiError(502, "checkout outcome unconfirmed", "Check the account before any new checkout request.");
+      }
+      return (await reply.json()) as CheckoutResult;
     },
 
     async whoami(): Promise<AccountStatus> {

@@ -56,7 +56,7 @@ function verifyDiscovery() {
   }
   // Update user-facing links only when the two tested downloads are live.
   const published = "0.7.0"; // Keep all install paths pinned until new assets pass a signed-out install.
-  if (server.version !== "0.7.0") throw new Error("Unexpected candidate client version");
+  if (server.version !== "0.7.1") throw new Error("Unexpected candidate client version");
   const root = "https://github.com/openpouch/openpouch/releases/";
   const archiveBase = root + "download/v" + published + "/";
   const current = "use-the-" + published.replaceAll(".", "") + "-release";

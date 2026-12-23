@@ -325,8 +325,9 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
     "openpouch_upgrade",
     {
       description:
-        "Request a paid-plan checkout link only on the owner's explicit request for that plan. A link does not confirm capacity, payment or activation. Keep it private. The owner handles payment in the browser. Confirm activation via openpouch_whoami. Do not start a checkout to bypass a quota.",
-      inputSchema: { plan: z.string().describe("Paid tier to buy, e.g. starter | pro | scale | business") },
+        "Request a paid-plan checkout link only on the owner's explicit request for that plan. A link does not confirm capacity, payment or activation. Keep it private. The owner handles payment in the browser. Confirm activation via openpouch_whoami. If paused or unconfirmed, stop. Do not retry or start a checkout to bypass a quota.",
+      inputSchema: { plan: z.string().describe("Exact paid plan explicitly chosen by the owner") },
+      annotations: { readOnlyHint: false, idempotentHint: false, openWorldHint: true },
     },
     async ({ plan }) => runTool(() => upgradeCommand(makeCtx(), plan)),
   );

@@ -2,7 +2,7 @@
 
 For advice without deployment capabilities, see the [separate Preview Check server](../integrations/preview-check/README.md). It can explain public preview fit or read public capacity on request. The deployment inventory below is specific to `@openpouch/mcp`.
 
-The 0.7.0 source offers **19 tools**, including `openpouch_availability` and `openpouch_update`. The 0.4.0 npm package predates both. Check `tools/list` on the actual installed binary. See `packages/mcp/src/server.ts` for the source contract.
+The 0.7.1 source offers **19 tools**, including `openpouch_availability` and `openpouch_update`. The 0.4.0 npm package predates both. Check `tools/list` on the actual installed binary. See `packages/mcp/src/server.ts` for the source contract.
 
 Use the [pinned 0.7.0 install and client configuration](HARNESSES.md#use-the-070-release). The standalone binary speaks MCP on stdio and stays quiet until a client connects. For a reviewed source checkout, `npm run build:release` builds `release/openpouch-mcp/openpouch-mcp.js`. Check `--version` and `--help` before enabling the client. Check the registry channel separately with `npm view @openpouch/mcp version`.
 
@@ -42,7 +42,7 @@ For `openpouch_update` use the [owned Node update procedure](CLI.md#waiting-for-
 | `openpouch_logs` | `environment?`, `limit?: int ≤500` | `logsCommand` | structured `{timestamp?, message}`; the tool description names it the entry point of the self-repair loop (logs → fix → redeploy → verify). Note: the MCP `limit` is schema-capped at 500; the CLI `--limit` has no upper cap |
 | `openpouch_rollback` | `environment?` | `rollbackCommand` | anchor-commit redeploy, approval-gated |
 | `openpouch_whoami` | — | `whoamiCommand` | read-only account status (tier + usage), or anonymous; key from env/file, never echoed (B3, [ACCOUNTS.md](ACCOUNTS.md)) |
-| `openpouch_upgrade` | `plan: string` | `upgradeCommand` | mints a hosted-checkout URL for a paid tier — **payment itself is human-only**: the agent hands `checkoutUrl` to its human, who pays at the Merchant of Record; no pay tool, no card data on any agent surface; unknown plan → error names `availablePlans`; needs an account key (added in 0.3.0) |
+| `openpouch_upgrade` | `plan: string` | `upgradeCommand` | On explicit request by the owner for this plan, request one private link if purchases are available. The tool can create a transaction. Never retry automatically. Only the human may pay. |
 | `openpouch_list` | — | `listCommand` | read-only: your own live instant-lane apps (name/kind/status/URL/expiry); needs an account key, anonymous → empty + signup pointer; never a token (D7) |
 | `openpouch_delete` | `slug: string` | `deleteCommand` | Ends an owned app's URL. Match the exact slug and URL, check backups and get explicit permission. Never use as automatic quota recovery. |
 | `openpouch_list_approvals` | — | `approveCommand(undefined)` | list pending only — approving is not exposed |
@@ -100,7 +100,7 @@ Full MCP round-trip from a real Claude Code session (stdio, registered server) a
 
 ## Added in 0.3.0
 
-- **`openpouch_upgrade`** — mints a hosted-checkout URL for a paid tier (`plan` input). Payment is deliberately a HUMAN step: the agent hands the `checkoutUrl` to its human, who pays in the browser at the Merchant of Record; there is no pay tool and no card data ever reaches an agent surface. The account tier updates via signed webhook; verify with `openpouch_whoami`. Added in 0.3.0.
+This tool requires a signed-in account. See the [CLI contract](CLI.md#openpouch-upgrade-030) for inputs, response checks and errors. From 0.7.1 the description and annotations indicate that a repeated request can create another transaction. Keep the JSON with `checkoutUrl` private. The leading summary omits the link. On a pause, conflict or uncertain outcome, stop and check `openpouch_whoami` privately. A link, a receipt and an activated plan each establish a different fact.
 
 ## Current source additions (2026-09-06; 0.5.0)
 

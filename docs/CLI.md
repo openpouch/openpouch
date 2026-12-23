@@ -1,6 +1,6 @@
 # CLI specification — command by command
 
-**Derived from:** `packages/cli/src/` (actual implementation) · **As of:** 2026-12-21 (0.7.0 source) · Built: `availability`, `deploy`, `list`, `delete`, `signup`, `activate`, `whoami`, `upgrade`, `data`, `init`, `inspect`, `plan`, `preview`, `prod`, `approve`, `verify`, `logs`, `rollback`, `feedback` (+ `--version`/`-v`/`version`, `help [command]`). The MCP server (BUILT, see MCP.md) wraps these same command functions. Account/API-key/quota subsystem (B3, SSOT D16): full spec in [ACCOUNTS.md](ACCOUNTS.md).
+**Derived from:** `packages/cli/src/` (actual implementation) · **As of:** 2026-12-22 (0.7.1 source) · Built: `availability`, `deploy`, `list`, `delete`, `signup`, `activate`, `whoami`, `upgrade`, `data`, `init`, `inspect`, `plan`, `preview`, `prod`, `approve`, `verify`, `logs`, `rollback`, `feedback` (+ `--version`/`-v`/`version`, `help [command]`). The MCP server (BUILT, see MCP.md) wraps these same command functions. Account/API-key/quota subsystem (B3, SSOT D16): full spec in [ACCOUNTS.md](ACCOUNTS.md).
 
 For the pinned CLI, follow the [0.7.0 installation guide](HARNESSES.md#use-the-070-release) and verify `openpouch --version`. npm 0.4.0 lacks the availability and exact-update commands.
 
@@ -302,7 +302,13 @@ Verified live (2026-06-12): in a fresh directory named like a real Render servic
 
 ## `openpouch upgrade` (0.3.0+)
 
-`openpouch upgrade --plan <starter|pro|scale|business> [--json]` — returns a hosted-checkout URL for a paid tier. Requires an API key (anonymous → auth error with the signup fix). Payment is a HUMAN moment (same class as `approve`/claim): the agent relays the URL; the human pays at the Merchant of Record in the browser; the tier flips via webhook (`openpouch whoami` confirms). Unknown plan → usage error listing `availablePlans`. Added in 0.3.0.
+Use `openpouch upgrade --help` without creating a transaction. Check [purchase availability](https://openpouch.dev/#pricing) first. If purchases are paused, stop. A blocked deployment is a support issue. An agent needs the owner's explicit request for one exact plan before running `openpouch upgrade --plan <name> [--json]`. No enrollment, payment, fallback to another plan or browser launch happens automatically.
+
+**0.7.1.** Missing, ambiguous or malformed choices fail locally with exit 2. A guest receives exit 4 before the request. The adapter sends one authenticated `POST /api/billing/checkout` with `{ "plan": "<name>" }`, disables redirects and requests no caching. Require HTTP 201, `ok: true`, the chosen plan, a boolean `founderPricing` and an HTTPS `checkoutUrl`. The hosted link must match the reviewed [payment page](https://developer.paddle.com/build/transactions/default-payment-link/) on `openpouch.dev/pricing` with only the `_ptxn` transaction parameter. A self-hosted operator supplies its own HTTPS destination without credentials. Verify the destination and terms independently before payment.
+
+On success the output contains a private link, even with `--json`. Keep the output out of logs, tickets and shared chats. The summary omits the link. Only the owner may open it in a trusted private context and decide whether to pay. Match a payment receipt to the plan shown by `openpouch whoami`. A plan alone can reflect a manual grant.
+
+HTTP 401 returns exit 4. Other provider and transport errors return exit 5. Confirm the plan with the owner on 400. On 409 check the existing subscription, on 413 or 429 stop at the limit, and on 503 stop while checkout is unavailable. Treat lost, incomplete, redirected and inconsistent responses as unconfirmed. Stop without requesting a second link. Check the owning account and contact the operator privately if a question remains. Billing replies use local guidance and never relay arbitrary server instructions.
 
 ### Runtime health and environment on updated run-d (0.5.0 source)
 
