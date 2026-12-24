@@ -502,6 +502,28 @@ function updateStopped(reason: "cancelled" | "timeout" | "disabled" | "unavailab
     message + " No files were uploaded. " + hint, ["openpouch deploy"]);
 }
 
+// Only a deployment refusal from the shared service can identify these
+// limits. A full host, a rate limit and an unauthenticated request need
+// different recovery steps. Keep the text local and do not send anything.
+function planRefusal(
+  status: number | undefined, message: string, opts?: { alwaysOn?: boolean; volume?: boolean },
+): string | undefined {
+  if (status === 403) {
+    if (opts?.alwaysOn && message === "openpouch-run 403: always-on is not part of the free tier")
+      return "This plan does not keep an idle app awake.";
+    if (opts?.alwaysOn && /^openpouch-run 403: you already run \d+ always-on app\(s\); the (?:free|starter|pro) tier allows \d+$/.test(message))
+      return "This account has reached its limit for apps that stay awake.";
+    if (opts?.volume && message === "openpouch-run 403: persistent /data volumes are not part of the free tier")
+      return "This plan does not include persistent storage at /data.";
+  }
+  if (status === 429) {
+    if (/^openpouch-run 429: you already run \d+ dynamic app\(s\); the (?:free|starter|pro) tier allows \d+$/.test(message))
+      return "This account has reached its dynamic app limit. Sleeping apps still count.";
+    if (/^openpouch-run 429: you already have \d+ live deployment\(s\); the (?:free|starter|pro) tier allows \d+$/.test(message))
+      return "This account has reached its live app limit.";
+  }
+}
+
 export async function instantCommand(
   ctx: CliContext,
   dir?: string,
@@ -874,6 +896,7 @@ export async function instantCommand(
     if (!authenticated || await hasProjectClaim(ctx.cwd)) saveClaim = await prepareClaimStorage(ctx.cwd, ctx.env);
   }
   catch { return errorResult(EXIT.MANIFEST, "env", "private claim storage is unavailable or unsafe", "Use a writable OPENPOUCH_HOME outside this project; preserve and recover existing private state before deploying."); }
+  let posting = false;
   try {
     if (exactWait) {
       // Re-read the owner after packaging. Do not copy a newer revision into
@@ -893,6 +916,7 @@ export async function instantCommand(
     }
     if (protectedGuest && !await unchanged(true)) return beforeUpload(lane, "files-changed");
     if (envOpts?.signal?.aborted) return beforeUpload(lane, "cancelled");
+    posting = true;
     const result = await adapter.instantDeploy(tarball, {
       projectHint: hint,
       ...(healthPath !== undefined ? { healthPath } : {}),
@@ -902,6 +926,7 @@ export async function instantCommand(
       ...(appName !== undefined ? { app: appName } : {}),
       ...(target !== undefined ? { updateOnly: target, baseRevision } : {}),
     });
+    posting = false;
     if (result?.revision !== undefined && !validRevision(result.revision)) {
       return errorResult(EXIT.PROVIDER, "provider", "deployment returned an invalid code revision", checkLink);
     }
@@ -1239,6 +1264,22 @@ export async function instantCommand(
         }
         return safe;
       };
+      const refusal = posting && authenticated &&
+        (ownerBase === "https://openpouch.sh" || ownerBase === "https://openpouch.sh/") &&
+        (e as { serverLogs?: unknown }).serverLogs === undefined
+        ? planRefusal(e.status, e.message, envOpts) : undefined;
+      if (refusal) {
+        const fix = [
+          "Check openpouch whoami and openpouch list privately.",
+          ...(target !== undefined ? [checkLink] : []),
+          "Do not remove apps, drop required options or change plans to retry.",
+          "For help, the owner can contact kontakt@openpouch.dev with the needed capability.",
+          "Keep keys, links and customer data private.",
+        ].join(" ");
+        const message = clean(e.message);
+        return summarized(EXIT.PROVIDER, { ok: false, error: { category: e.category, message, fix } },
+          refusal + " " + fix, [`error [${e.category}]: ${message}`]);
+      }
       let base = errorResult(isNoFiles ? EXIT.USAGE : EXIT.PROVIDER, isNoFiles ? "usage" : e.category,
         clean(e.message), target !== undefined
           ? ((e as { status?: number }).status === 409 && /revision/i.test(e.message) ? conflictHint : checkLink)

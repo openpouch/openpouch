@@ -1471,6 +1471,95 @@ describe("before the archive", () => {
       }) };
     return { events, ctx, cwd, home };
   }
+  const needsAwake = "always-on is not part of the free tier";
+  const tooMany = "you already run 2 dynamic app(s); the free tier allows 2";
+  const tooManyLive = "you already have 25 live deployment(s); the free tier allows 25";
+  const occupied = "you already run 1 always-on app(s); the starter tier allows 1";
+  const noStorage = "persistent /data volumes are not part of the free tier";
+  const ownHost = "https://openpouch.sh";
+  it.each([
+    [403, needsAwake, "exact", true],
+    [403, needsAwake, "create", true],
+    [403, occupied, "exact", true],
+    [403, occupied, "create", true],
+    [403, noStorage, "volume", true],
+    [429, tooMany, "create", true],
+    [429, tooManyLive, "create", true],
+    [429, tooMany, "trailing-slash", true],
+    [429, tooMany, "anonymous", false],
+    [429, tooMany, "custom", false],
+    [403, needsAwake, "custom", false],
+    [403, needsAwake, "with-output", false],
+    [403, needsAwake, "anonymous", false],
+    [429, tooMany, "with-output", false],
+    [429, tooMany, "exact", true],
+    [403, needsAwake, "without-request", false],
+    [403, noStorage, "create", false],
+    [403, "this operation is not allowed", "exact", false],
+    [403, needsAwake + "\nextra", "exact", false],
+    [403, "sign in first", "create", false],
+    [429, tooMany + " apps", "create", false],
+    [429, "too many requests", "create", false],
+    [429, "dynamic lane is full", "create", false],
+    [429, "you already run 2 dynamic app(s); the special tier allows 2", "create", false],
+    [503, tooMany, "create", false],
+    [503, "dynamic capacity is full", "exact", false],
+    [401, needsAwake, "exact", false],
+    [409, "the live revision changed", "exact", false],
+    [413, "file too large", "create", false],
+    [422, needsAwake, "create", false],
+  ] as const)("hosted plan help for %i %s (%s)", async (status, detail, mode, help) => {
+    const { ctx, events, cwd, home } = await fixture({ ...capacity, dynamic: "open" }, [existing]);
+    const make = ctx.createAdapter!;
+    const custom: CliContext = { ...ctx, env: { ...ctx.env,
+      ...(mode === "anonymous" ? { OPENPOUCH_API_KEY: "anonymous" } : {}),
+      ...(mode === "custom" ? { OPENPOUCH_RUN_API: ownHost + ".example.org" } : {}),
+      ...(mode === "trailing-slash" ? { OPENPOUCH_RUN_API: ownHost + "/" } : {}),
+    }, createAdapter: (id, key) => ({
+      ...make(id, key),
+      instantDeploy: async () => {
+        events.push("attempt");
+        throw Object.assign(new Error("openpouch-run " + status + ": " + detail), {
+          status, category: status === 429 || status === 413 ? "quota" : status === 401 ? "auth" : "provider",
+          ...(mode === "with-output" ? { serverLogs: "log entry" } : {}),
+          fix: "Check openpouch whoami.",
+        });
+      },
+    }) };
+    const exact = mode === "exact";
+    const args = exact ? { app: existing.app, updateOnly: existing.slug, ifRevision: existing.revision, alwaysOn: true }
+      : mode === "anonymous" ? {} : { app: "peer", volume: mode === "volume",
+        alwaysOn: mode !== "volume" && mode !== "without-request" && status === 403 };
+    const result = await instantCommand(custom, ".", args);
+    expect(events.filter(e => e === "attempt")).toHaveLength(1);
+    expect(result.exitCode).toBe(5);
+    const error = result.json.error as { fix: string; suggestedCommand?: string };
+    expect(error.suggestedCommand).toBeUndefined();
+    if (help) expect(result.json.error).toMatchObject({
+      category: status === 429 ? "quota" : "provider",
+      message: "openpouch-run " + status + ": " + detail,
+    });
+    for (const text of [error.fix, String(result.json.summary), result.human.join("\n")]) {
+      expect(text.includes("kontakt@openpouch.dev")).toBe(help);
+      expect(text).not.toContain("local-only");
+      if (exact) {
+        expect(text).toContain("--update-only");
+        expect(text).toMatch(status === 409 ? /never retry by changing only the revision/i : /never retry as a create/i);
+      }
+      if (help) {
+        expect(text).toContain("openpouch whoami");
+        expect(text).toContain("openpouch list");
+        expect(text).toMatch(/owner/i);
+        expect(text).toMatch(/private/i);
+        expect(text).not.toMatch(/openpouch (upgrade|delete)|https?:|provider ran into a problem/i);
+      }
+    }
+    if (mode === "anonymous") {
+      // Anonymous uploads prepare private storage in advance. No receipt is issued on denial.
+      await expect(lstat(join(cwd, ".openpouch", "claim.json"))).rejects.toMatchObject({code:"ENOENT"});
+    } else await unchanged(cwd, home);
+  });
+
   async function unchanged(cwd: string, home: string) {
     for (const name of ["deploy.manifest.json", "deploy.policy.json", "deploy.evidence.json", "DEPLOYMENT.md", ".openpouch"]) {
       await expect(lstat(join(cwd,name))).rejects.toMatchObject({code:"ENOENT"});

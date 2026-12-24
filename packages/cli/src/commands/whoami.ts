@@ -52,7 +52,8 @@ export async function whoamiCommand(ctx: CliContext): Promise<CommandResult> {
       [
         `openpouch whoami ✓ ${status.account.id} [${status.tier.name}]`,
         `  identities: ${identities}`,
-        `  live apps:  ${status.usage.liveDeployments}/${status.tier.maxLiveDeployments} (${status.usage.dynamicDeployments} running)`,
+        `  live apps:  ${status.usage.liveDeployments}/${status.tier.maxLiveDeployments} (${status.usage.dynamicDeployments} dynamic)`,
+        ...(status.usage.dynamicDeployments > 0 ? ["  Check openpouch list privately for each app’s reported runtime status."] : []),
         `  deploys:    ${status.usage.deploysLastHour}/hour, ${status.usage.deploysLastDay}/day`,
       ],
     );

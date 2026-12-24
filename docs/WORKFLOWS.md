@@ -1,8 +1,10 @@
 # WORKFLOWS — the agent-legible recipes (PRD R9)
 
-**As of:** 2026-12-23 (0.7.1 client source) · derived from the actual CLI/MCP code in this repo. On any conflict, the code + tests win and this doc must be fixed.
+**As of:** 2026-12-24 (0.7.2 client source) · derived from the actual CLI/MCP code in this repo. On any conflict, the code + tests win and this doc must be fixed.
 
 openpouch's surfaces (CLI, MCP, `AGENTS.md`, `llms.txt`) list *verbs*. This doc lists the **workflows** — the ordered sequences those verbs combine into — so an agent runs a recipe, not a guess. R9 ("agent-legibility") treats this as a standing requirement: every multi-step thing an agent should do has a named recipe here, written so any harness can follow it.
+
+**When an account limit stops a request.** Read the [0.7.2 refusal](CLI.md#account-limits-during-deployment) with the owner. Check the plan and list privately. A sleeping Node app still uses an app slot. A host capacity error is a separate condition. Keep the existing URL and required options. Only the owner decides whether to seek support. A request for help creates no order.
 
 Check the actual CLI help and MCP tool list. For tools that wrap the same CLI operation, inspect the JSON and check the MCP error flag. Production approval, payment and several account steps require the human. For a first review, the [local preflight](PREFLIGHT.md) can flag a partial upload, an existing URL or a stale checkout before a transfer.
 

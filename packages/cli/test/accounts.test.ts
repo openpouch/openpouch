@@ -68,6 +68,10 @@ describe("openpouch whoami", () => {
     expect(seenKey).toBe("op_live_abcdef0123456789_sek");
     expect((result.json.tier as { name: string }).name).toBe("pro");
     expect((result.json.usage as { liveDeployments: number }).liveDeployments).toBe(3);
+    const details = result.human.join("\n");
+    expect(details).toContain("1 dynamic");
+    expect(details).not.toContain("1 running");
+    expect(details).toContain("openpouch list");
   });
 });
 

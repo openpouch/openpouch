@@ -1,6 +1,6 @@
 # CLI specification — command by command
 
-**Derived from:** `packages/cli/src/` (actual implementation) · **As of:** 2026-12-22 (0.7.1 source) · Built: `availability`, `deploy`, `list`, `delete`, `signup`, `activate`, `whoami`, `upgrade`, `data`, `init`, `inspect`, `plan`, `preview`, `prod`, `approve`, `verify`, `logs`, `rollback`, `feedback` (+ `--version`/`-v`/`version`, `help [command]`). The MCP server (BUILT, see MCP.md) wraps these same command functions. Account/API-key/quota subsystem (B3, SSOT D16): full spec in [ACCOUNTS.md](ACCOUNTS.md).
+**Derived from:** `packages/cli/src/` (actual implementation) · **As of:** 2026-12-24 (0.7.2 source) · Built: `availability`, `deploy`, `list`, `delete`, `signup`, `activate`, `whoami`, `upgrade`, `data`, `init`, `inspect`, `plan`, `preview`, `prod`, `approve`, `verify`, `logs`, `rollback`, `feedback` (+ `--version`/`-v`/`version`, `help [command]`). The MCP server (BUILT, see MCP.md) wraps these same command functions. Account/API-key/quota subsystem (B3, SSOT D16): full spec in [ACCOUNTS.md](ACCOUNTS.md).
 
 For the pinned CLI, follow the [0.7.1 installation guide](HARNESSES.md#use-the-071-release) and verify `openpouch --version`. npm 0.4.0 lacks the availability and exact-update commands.
 
@@ -135,6 +135,14 @@ JSON output: `{ok, summary, url, authenticated, ownership?, expiryPolicy?, tellY
 The probe **polls** `GET /` until 200 or a budget elapses, because a dynamic container can briefly 502/404 right after "live". Budget: env `OPENPOUCH_INSTANT_SMOKE_TIMEOUT_MS` (ms, default `15000`); set `0` to disable the check (then a live deploy is reported `"unverified"` without probing).
 
 Account keys select the account's quota. For upload size (413) review file selection. For a rate limit (429) wait for the window to reset. For other quota errors (429) check `whoami` and `list` as the owner. For anonymous uploads wait and check public availability. These cases are in the `quota` category. Service capacity (503) is separate. An account or plan cannot guarantee a free slot. Keep existing links and check exact revisions independently. Do not delete, change ownership or purchase anything to work around an error.
+
+## Account limits during deployment
+
+**BUILT in 0.7.2.** On the shared service, check `openpouch whoami --json` privately for the account limits. `usage.dynamicDeployments` counts dynamic apps, including sleeping ones. Use `openpouch list` for reported runtime status when available. `--always-on` requests an eligible Node app that stays awake when idle. `--volume` requests persistent storage for an eligible dynamic app. An exact update cannot attach a new volume. Neither flag can be combined with `--wait-for-capacity`.
+
+After a signed-in upload to `https://openpouch.sh` (optional final slash), the client recognizes specific hosted refusals. HTTP 403 covers a requested idle guarantee or volume excluded on Free and the requested always-on count limit. HTTP 429 covers dynamic or live app count limits. The client matches the complete response message, status, known tier and relevant request flag. It skips replies with server logs. The signed-in app counts include sleeping apps. Other hosts, guest uploads, capacity failures, rate limits and revision conflicts keep their usual recovery path.
+
+The exit code stays 5. JSON keeps `ok: false`, the sanitized message, the original category (`provider` for 403 and `quota` for 429), `error.fix` and a relayable `summary`. Explain the limit and check app usage privately. If the owner needs help, they can describe the required capability to kontakt@openpouch.dev. Keep links, account output, keys and customer material private. Preserve `--update-only` and the original address. This path sends no support message, requests no checkout, retries no upload and offers no executable command.
 
 ## `openpouch signup [--email <addr>] [--github] [--recover] [--json]`
 

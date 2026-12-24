@@ -2,11 +2,15 @@
 
 For advice without deployment capabilities, see the [separate Preview Check server](../integrations/preview-check/README.md). It can explain public preview fit or read public capacity on request. The deployment inventory below is specific to `@openpouch/mcp`.
 
-The 0.7.1 source offers **19 tools**, including `openpouch_availability` and `openpouch_update`. The 0.4.0 npm package predates both. Check `tools/list` on the actual installed binary. See `packages/mcp/src/server.ts` for the source contract.
+The 0.7.2 source offers **19 tools**, including `openpouch_availability` and `openpouch_update`. The 0.4.0 npm package predates both. Check `tools/list` on the actual installed binary. See `packages/mcp/src/server.ts` for the source contract.
 
 Use the [pinned 0.7.1 install and client configuration](HARNESSES.md#use-the-071-release). The standalone binary speaks MCP on stdio and stays quiet until a client connects. For a reviewed source checkout, `npm run build:release` builds `release/openpouch-mcp/openpouch-mcp.js`. Check `--version` and `--help` before enabling the client. Check the registry channel separately with `npm view @openpouch/mcp version`.
 
 **Before sending a project.** Since 0.5.1, `openpouch_deploy` checks the selected folder and the host's public capacity before building the upload. A supplied app name can also cause a private account read when capacity is full. `openpouch_update` checks the original project and account separately. A [typed stop](CLI.md#capacity-before-the-archive) has `isError: true` and `error.preflight.uploaded: false` in the final JSON block. Keep the requested address and the backend intact. Use `openpouch_availability` for advice. The separate read is the only capacity check in 0.5.0.
+
+## Plan refusals during deploy and update
+
+**BUILT in 0.7.2.** `openpouch_deploy` and `openpouch_update` use the [CLI account-limit rules](CLI.md#account-limits-during-deployment). Keep `isError` on a refused call. Relay the reason and the safe next step to the owner. Use `openpouch_whoami` and `openpouch_list` privately to distinguish app counts from current runtime status. An exact update must keep its slug, name and revision checks. Do not retry as a create, omit a required flag, send mail or start a purchase. The owner can ask for help with just the capability they need. The tool inventory, inputs and success results are unchanged.
 
 ## A bounded wait before sending a project
 

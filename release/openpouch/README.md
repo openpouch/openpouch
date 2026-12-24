@@ -8,6 +8,8 @@ With 0.6.0, use `openpouch deploy . --wait-for-capacity 120 --json` only for an 
 
 For an approved update in 0.7.0, use `openpouch deploy . --app NAME --update-only SLUG --if-revision REVIEWED_REVISION --wait-for-capacity 120 --json` from the reviewed Node project. Take the exact name, slug and revision from the owning account after reviewing the current code. Keep settings, local files and credentials fixed. The same link can outlive a restarted process. Let live sessions finish first. A capacity check cannot reserve space. No other link is created.
 
+In 0.7.2, a signed-in deployment that reaches a hosted app limit or is denied a requested plan option explains how the owner can get help. Check the plan and app list privately. Sleeping apps still count. Keep the original link and required options. The client sends no message and starts no purchase in response to a refusal.
+
 Since 0.7.1, `openpouch upgrade` handles checkout privately. Check availability first. Only request a link for the exact plan the owner expressly chose. Keep all output private. If checkout is paused, fails or has an uncertain outcome, stop. Do not request another link. Only the owner may review the price and pay. Compare the payment receipt with `openpouch whoami` to check activation.
 
 For a failed first start, use `error.startup` when present and the local checks in `error.fix`. Keep logs private. Check the original URL before any new attempt.
