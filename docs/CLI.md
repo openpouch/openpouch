@@ -2,7 +2,7 @@
 
 **Derived from:** `packages/cli/src/` (actual implementation) · **As of:** 2026-12-24 (0.7.2 source) · Built: `availability`, `deploy`, `list`, `delete`, `signup`, `activate`, `whoami`, `upgrade`, `data`, `init`, `inspect`, `plan`, `preview`, `prod`, `approve`, `verify`, `logs`, `rollback`, `feedback` (+ `--version`/`-v`/`version`, `help [command]`). The MCP server (BUILT, see MCP.md) wraps these same command functions. Account/API-key/quota subsystem (B3, SSOT D16): full spec in [ACCOUNTS.md](ACCOUNTS.md).
 
-For the pinned CLI, follow the [0.7.1 installation guide](HARNESSES.md#use-the-071-release) and verify `openpouch --version`. npm 0.4.0 lacks the availability and exact-update commands.
+For the pinned CLI, follow the [0.7.2 installation guide](HARNESSES.md#use-the-072-release) and verify `openpouch --version`. npm 0.4.0 lacks the availability and exact-update commands.
 
 ## Invocation & global behavior
 
@@ -312,7 +312,7 @@ Verified live (2026-06-12): in a fresh directory named like a real Render servic
 
 Use `openpouch upgrade --help` without creating a transaction. Check [purchase availability](https://openpouch.dev/#pricing) first. If purchases are paused, stop. A blocked deployment is a support issue. An agent needs the owner's explicit request for one exact plan before running `openpouch upgrade --plan <name> [--json]`. No enrollment, payment, fallback to another plan or browser launch happens automatically.
 
-**0.7.1.** Missing, ambiguous or malformed choices fail locally with exit 2. A guest receives exit 4 before the request. The adapter sends one authenticated `POST /api/billing/checkout` with `{ "plan": "<name>" }`, disables redirects and requests no caching. Require HTTP 201, `ok: true`, the chosen plan, a boolean `founderPricing` and an HTTPS `checkoutUrl`. The hosted link must match the reviewed [payment page](https://developer.paddle.com/build/transactions/default-payment-link/) on `openpouch.dev/pricing` with only the `_ptxn` transaction parameter. A self-hosted operator supplies its own HTTPS destination without credentials. Verify the destination and terms independently before payment.
+**Since 0.7.1.** Missing, ambiguous or malformed choices fail locally with exit 2. A guest receives exit 4 before the request. The adapter sends one authenticated `POST /api/billing/checkout` with `{ "plan": "<name>" }`, disables redirects and requests no caching. Require HTTP 201, `ok: true`, the chosen plan, a boolean `founderPricing` and an HTTPS `checkoutUrl`. The hosted link must match the reviewed [payment page](https://developer.paddle.com/build/transactions/default-payment-link/) on `openpouch.dev/pricing` with only the `_ptxn` transaction parameter. A self-hosted operator supplies its own HTTPS destination without credentials. Verify the destination and terms independently before payment.
 
 On success the output contains a private link, even with `--json`. Keep the output out of logs, tickets and shared chats. The summary omits the link. Only the owner may open it in a trusted private context and decide whether to pay. Match a payment receipt to the plan shown by `openpouch whoami`. A plan alone can reflect a manual grant.
 
