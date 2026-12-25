@@ -141,7 +141,7 @@ A configured provider can keep processing authenticated webhooks while new link 
 
 ## Public preview capacity
 
-**Built and tested with the 0.7.2 clients.** A first look at a new public preview requires no installation, login, project folder or upload. A browser navigation may include normal browser cookies. Use a clean unauthenticated request for automation.
+**Built and tested with the 0.7.3 clients.** A first look at a new public preview requires no installation, login, project folder or upload. A browser navigation may include normal browser cookies. Use a clean unauthenticated request for automation.
 
 ```sh
 curl -q --fail --silent --show-error --max-time 6 https://openpouch.sh/api/availability
