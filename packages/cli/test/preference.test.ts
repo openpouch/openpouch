@@ -212,7 +212,7 @@ describe("Text-only OpenPouch Preview", () => {
     expect(claude).toEqual(shared);
     expect(cursor).toEqual({...shared, displayName: "OpenPouch Preview", logo: "assets/globe-icon.svg"});
     expect(claude.name).toBe(name);
-    expect(claude.version).toBe("0.1.2");
+    expect(claude.version).toBe("0.1.3");
     expect(claude.license).toBe("Apache-2.0");
     expect(read(path + "/" + cursor.logo)).not.toMatch(/<(script|foreignObject)|\son\w+=|href=|url\(|<!ENTITY/i);
     const task = read(path + "/" + guide + "SKILL.md");
@@ -227,7 +227,10 @@ describe("Text-only OpenPouch Preview", () => {
   });
   it("matches the local MCP advice for all 2,646 combinations, including blocked requests", async () => {
     const {fitSchema, previewAdvice} = await import("../../mcp/src/preview-advice.js");
-    const rows = read(path + "/" + guide + "references/decisions.md")
+    const sections = read(path + "/" + guide + "references/decisions.md").split("\n## Read a fresh new-link status\n");
+    expect(sections).toHaveLength(2);
+    // Validate every decision row. The next section has a separate response table.
+    const rows = sections[0]!
       .split("\n").filter(l => l.startsWith("| ")).map(l => l.slice(1,-1).split("|").map(s => s.trim()));
     expect(rows.shift()).toEqual(["need","project","goal","access","capacity","decision","lane","Next step"]);
     expect(rows).toHaveLength(16);

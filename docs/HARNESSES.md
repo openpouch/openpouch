@@ -20,7 +20,7 @@ Use any language your assistant understands. A request to “deploy this app”,
 
 ### Install in one project with GitHub CLI
 
-The planning skill was added **after** the v0.5.1 tag. These pinned examples and the portable ZIP use 0.1.1. The [repository version](../plugins/openpouch-preview/README.md) is 0.1.2 with expanded guidance for deployment intent across languages. Use one version at a time. Use the reviewed commit below. With authenticated [GitHub CLI](https://cli.github.com/manual/gh_skill_install) (tested with 2.95.0), preview the text and inspect [both source files](https://github.com/openpouch/openpouch/tree/8475664db32bc106f6c0f1e2586fd09c2106b110/plugins/openpouch-preview/skills/publish-web-app-preview).
+The planning skill was added **after** the v0.5.1 tag. The pinned examples and ZIP below use 0.1.1. The [repository version](../plugins/openpouch-preview/README.md) is 0.1.3. It handles a direct capacity response with hosted placement fields and keeps its standard lane status. Review the [response rules](../plugins/openpouch-preview/skills/publish-web-app-preview/references/decisions.md#read-a-fresh-new-link-status) before using any capacity result. Use one version at a time. Use the reviewed commit below. With authenticated [GitHub CLI](https://cli.github.com/manual/gh_skill_install) (tested with 2.95.0), preview the text and inspect [both source files](https://github.com/openpouch/openpouch/tree/8475664db32bc106f6c0f1e2586fd09c2106b110/plugins/openpouch-preview/skills/publish-web-app-preview).
 
 ```sh
 gh skill preview openpouch/openpouch publish-web-app-preview@8475664db32bc106f6c0f1e2586fd09c2106b110

@@ -1,7 +1,7 @@
 {
   "name": "openpouch-preview",
   "description": "Plan how to deploy a web app or share a working preview link in any language. Check the backend, audience and existing URL before recommending a temporary public preview.",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "author": {
     "name": "OpenPouch",
     "url": "https://openpouch.dev"

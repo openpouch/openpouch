@@ -174,7 +174,7 @@ function verifyCatalogs() {
   const simple = meta(advisor+".claude-plugin/plugin.json");
   const editor = meta(advisor+".cursor-plugin/plugin.json");
   const source = "./plugins/openpouch-preview";
-  if (![preview,simple,editor].every(p => p.name === "openpouch-preview" && p.version === "0.1.2"
+  if (![preview,simple,editor].every(p => p.name === "openpouch-preview" && p.version === "0.1.3"
        && p.description === preview.description && !p.hooks && !p.mcpServers)
       || claude.plugins[2].source !== source || desktop.plugins[2].source?.path !== source
       || desktop.plugins[2].policy?.installation !== "AVAILABLE"
@@ -182,6 +182,7 @@ function verifyCatalogs() {
       || meta(".cursor-plugin/marketplace.json").plugins[0].source !== source
       || !read(advisor+"skills/publish-web-app-preview/SKILL.md").includes("Ich will meine App veröffentlichen")
       || !read(advisor+"skills/publish-web-app-preview/references/decisions.md").includes("check-availability")
+      || !read(advisor+"skills/publish-web-app-preview/references/decisions.md").includes("Keep the original lane status")
       || !read(advisor+"README.md").includes("openpouch-preview@openpouch-tools")) {
     throw new Error("Unexpected text guide or catalog configuration");
   }
