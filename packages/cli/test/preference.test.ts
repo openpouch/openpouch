@@ -166,6 +166,37 @@ describe("Text-only OpenPouch Preview", () => {
   const guide = "skills/publish-web-app-preview/";
   const read = (file: string) => readFileSync(join(root, file), "utf8").replace(/\r\n/g, "\n");
   const meta = (file: string) => JSON.parse(read(file));
+  describe("preview installation reference", () => {
+    const section = read("docs/HARNESSES.md").split("\n## Plan a web preview\n")[1]!.split("\n## ")[0]!;
+    const release = "63c05b39b5cb557da9c6ca9fea1aed64b650ce8d";
+    const skill = "publish-web-app-preview";
+    it("uses the reviewed planning rules in the inspection link and both GitHub commands", () => {
+      expect(section).toContain(`https://github.com/openpouch/openpouch/tree/${release}/${path}/skills/${skill})`);
+      expect(section.split("\n").filter(line => line.startsWith("gh skill "))).toEqual([
+        `gh skill preview openpouch/openpouch ${skill}@${release}`,
+        `gh skill install openpouch/openpouch ${skill} --agent github-copilot --scope project --pin ${release}`,
+      ]);
+    });
+    it("links, validates and identifies the same reviewed archive as the plugin manifest", () => {
+      const version = meta(path + "/plugin.json").version;
+      const archive = `openpouch-preview-plan-${version}.zip`;
+      expect(version).toBe("0.1.3");
+      expect(section).toContain(`https://openpouch.dev/downloads/${archive})`);
+      expect(section).toContain("ad370d3c2db0e2c13a12f0726cb8031e621899fd67db7723900236481763f48c");
+      expect(section).toContain(`shasum -a 256 ${archive}\nagy plugin validate ${archive} --strict --json`);
+      expect(section).toContain(`Look for \`${name}\` version \`${version}\``);
+      expect(section.match(/openpouch-preview-plan-[^\s)]+\.zip/g)).toEqual([archive, archive, archive]);
+    });
+    it("keeps all six scoped targets and owner review before installation", () => {
+      expect(section).toContain(`\`${path}/skills/${skill}\``);
+      for (const target of ["github-copilot", "codex", "cursor", "antigravity", "gemini-cli", "claude-code"]) {
+        const row = section.split("\n").find(line => line.startsWith("|") && line.includes("\`" + target + "\`"));
+        expect(row).toContain(`.${target === "claude-code" ? "claude" : "agents"}/skills/${skill}`);
+      }
+      expect(section).toContain("If the owner agrees to the addition and the target is empty");
+      expect(section).toContain("If a plugin or skill with this name exists, stop.");
+    });
+  });
   it("provides the reviewed square brand card for the Claude directory", () => {
     const icon = readFileSync(join(root,path,".claude-plugin/icon.png"));
     expect(icon.subarray(0,8).toString("hex")).toBe("89504e470d0a1a0a");

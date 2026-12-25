@@ -20,16 +20,16 @@ Use any language your assistant understands. A request to “deploy this app”,
 
 ### Install in one project with GitHub CLI
 
-The planning skill was added **after** the v0.5.1 tag. The pinned examples and ZIP below use 0.1.1. The [repository version](../plugins/openpouch-preview/README.md) is 0.1.3. It handles a direct capacity response with hosted placement fields and keeps its standard lane status. Review the [response rules](../plugins/openpouch-preview/skills/publish-web-app-preview/references/decisions.md#read-a-fresh-new-link-status) before using any capacity result. Use one version at a time. Use the reviewed commit below. With authenticated [GitHub CLI](https://cli.github.com/manual/gh_skill_install) (tested with 2.95.0), preview the text and inspect [both source files](https://github.com/openpouch/openpouch/tree/8475664db32bc106f6c0f1e2586fd09c2106b110/plugins/openpouch-preview/skills/publish-web-app-preview).
+The planning skill was added **after** the v0.5.1 tag. The commands and archive below install [OpenPouch Preview 0.1.3](../plugins/openpouch-preview/README.md). It can read a direct capacity response with hosted placement fields while keeping the result for the standard lane. Review the [response rules](../plugins/openpouch-preview/skills/publish-web-app-preview/references/decisions.md#read-a-fresh-new-link-status) before using any capacity result. Use one version at a time. Use the reviewed commit below. With authenticated [GitHub CLI](https://cli.github.com/manual/gh_skill_install) (tested with 2.95.0), preview the text and inspect [both source files](https://github.com/openpouch/openpouch/tree/63c05b39b5cb557da9c6ca9fea1aed64b650ce8d/plugins/openpouch-preview/skills/publish-web-app-preview).
 
 ```sh
-gh skill preview openpouch/openpouch publish-web-app-preview@8475664db32bc106f6c0f1e2586fd09c2106b110
+gh skill preview openpouch/openpouch publish-web-app-preview@63c05b39b5cb557da9c6ca9fea1aed64b650ce8d
 ```
 
 From the root of a clean Git project, check for existing instructions and skill folders. If the owner agrees to the addition and the target is empty, install for one client.
 
 ```sh
-gh skill install openpouch/openpouch publish-web-app-preview --agent github-copilot --scope project --pin 8475664db32bc106f6c0f1e2586fd09c2106b110
+gh skill install openpouch/openpouch publish-web-app-preview --agent github-copilot --scope project --pin 63c05b39b5cb557da9c6ca9fea1aed64b650ce8d
 ```
 
 For another client, replace the short skill name in the install command with `plugins/openpouch-preview/skills/publish-web-app-preview` and use the matching `--agent` value.
@@ -43,11 +43,11 @@ Review the installed `SKILL.md` and `references/decisions.md`. GitHub CLI adds s
 
 ### Install for yourself with Google Antigravity CLI
 
-This [personal plugin](https://antigravity.google/docs/plugins/) can affect multiple projects. Tested on Intel macOS with CLI 1.5.31. Download the [planning ZIP](https://openpouch.dev/downloads/openpouch-preview-plan-0.1.1.zip) to a fresh folder. Check the SHA-256 first. Stop unless it equals `66fbe51ce24f6bfe23da61f6a66b268185f250d1903e9cc08fb485a7d6ec0e23`.
+This [personal plugin](https://antigravity.google/docs/plugins/) can affect multiple projects. Tested on Intel macOS with CLI 1.5.31. Download the [planning ZIP](https://openpouch.dev/downloads/openpouch-preview-plan-0.1.3.zip) to a fresh folder. Check the SHA-256 first. Stop unless it equals `ad370d3c2db0e2c13a12f0726cb8031e621899fd67db7723900236481763f48c`.
 
 ```sh
-shasum -a 256 openpouch-preview-plan-0.1.1.zip
-agy plugin validate openpouch-preview-plan-0.1.1.zip --strict --json
+shasum -a 256 openpouch-preview-plan-0.1.3.zip
+agy plugin validate openpouch-preview-plan-0.1.3.zip --strict --json
 agy plugin list --json
 ```
 
@@ -59,7 +59,7 @@ agy plugin install ./openpouch-preview
 agy plugin list --json
 ```
 
-Look for `openpouch-preview` version `0.1.1`, enabled with a single skill, `publish-web-app-preview`. To pause, use `agy plugin disable openpouch-preview`. Resume with `agy plugin enable openpouch-preview`. To remove this new copy, run `agy plugin uninstall openpouch-preview` and check the list again.
+Look for `openpouch-preview` version `0.1.3`, enabled with a single skill, `publish-web-app-preview`. To pause, use `agy plugin disable openpouch-preview`. Resume with `agy plugin enable openpouch-preview`. To remove this new copy, run `agy plugin uninstall openpouch-preview` and check the list again.
 
 ### Check the advice
 
