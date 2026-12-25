@@ -88,7 +88,7 @@
     },
     "feedbackHint": {
       "type": "string",
-      "description": "Optional, error-results only: how to send opt-in friction feedback. Never required, never blocks."
+      "description": "Optional instructions for a local note on some errors. Only OPENPOUCH_FEEDBACK_URL enables posting."
     }
   }
 }

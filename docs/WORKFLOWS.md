@@ -1,8 +1,10 @@
 # WORKFLOWS — the agent-legible recipes (PRD R9)
 
-**As of:** 2026-12-24 (0.7.2 client source) · derived from the actual CLI/MCP code in this repo. On any conflict, the code + tests win and this doc must be fixed.
+**As of:** 2026-12-25 (0.7.3 client source) · derived from the actual CLI/MCP code in this repo. On any conflict, the code + tests win and this doc must be fixed.
 
 openpouch's surfaces (CLI, MCP, `AGENTS.md`, `llms.txt`) list *verbs*. This doc lists the **workflows** — the ordered sequences those verbs combine into — so an agent runs a recipe, not a guess. R9 ("agent-legibility") treats this as a standing requirement: every multi-step thing an agent should do has a named recipe here, written so any harness can follow it.
+
+**When the owner wants a reply.** A [feedback note](CLI.md#openpouch-feedback-text---json) stays local by default. In 0.7.3 check `delivery` before reporting an outcome. For hosted support give the owner kontakt@openpouch.dev. Let them choose whether to send a separate message. Keep all private data out.
 
 **When an account limit stops a request.** Read the [0.7.2 refusal](CLI.md#account-limits-during-deployment) with the owner. Check the plan and list privately. A sleeping Node app still uses an app slot. A host capacity error is a separate condition. Keep the existing URL and required options. Only the owner decides whether to seek support. A request for help creates no order.
 

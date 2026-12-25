@@ -1,6 +1,6 @@
 # CLI specification — command by command
 
-**Derived from:** `packages/cli/src/` (actual implementation) · **As of:** 2026-12-24 (0.7.2 source) · Built: `availability`, `deploy`, `list`, `delete`, `signup`, `activate`, `whoami`, `upgrade`, `data`, `init`, `inspect`, `plan`, `preview`, `prod`, `approve`, `verify`, `logs`, `rollback`, `feedback` (+ `--version`/`-v`/`version`, `help [command]`). The MCP server (BUILT, see MCP.md) wraps these same command functions. Account/API-key/quota subsystem (B3, SSOT D16): full spec in [ACCOUNTS.md](ACCOUNTS.md).
+**Derived from:** `packages/cli/src/` (actual implementation) · **As of:** 2026-12-25 (0.7.3 source) · Built: `availability`, `deploy`, `list`, `delete`, `signup`, `activate`, `whoami`, `upgrade`, `data`, `init`, `inspect`, `plan`, `preview`, `prod`, `approve`, `verify`, `logs`, `rollback`, `feedback` (+ `--version`/`-v`/`version`, `help [command]`). The MCP server (BUILT, see MCP.md) wraps these same command functions. Account/API-key/quota subsystem (B3, SSOT D16): full spec in [ACCOUNTS.md](ACCOUNTS.md).
 
 For the pinned CLI, follow the [0.7.2 installation guide](HARNESSES.md#use-the-072-release) and verify `openpouch --version`. npm 0.4.0 lacks the availability and exact-update commands.
 
@@ -278,11 +278,19 @@ Redeploys the **rollback anchor** — the commit of the deploy that was live bef
 
 ## `openpouch feedback "<text>" [--json]`
 
-The **optional, opt-in** friction-feedback channel (PRD R10.3). It exists so an agent can, *at a friction moment*, report what tripped it up — it is never required and never part of a normal flow (R10.1: a successful command stays silent). Records **only the human's own typed note** (secret-free — never project content, never secrets, never what was deployed). JSON: `{ok, summary, recorded, sent}` (or `{ok, recorded: false, reason: "opt-out"}` when opted out). Empty text → exit 2.
+The command saves an optional note. **It does not open a support ticket.** For a reply about a hosted app or plan the owner can email kontakt@openpouch.dev separately. For a different service contact its operator. Leave out personal information, credentials, private links and customer data. No redaction is performed. A command line can also remain in shell history.
 
-- **Discovery (R10.3):** error/dead-end results carry a top-level **`feedbackHint`** field inviting this command. It appears *only* on failures (where the agent already pauses), never on success, and is omitted entirely when opted out. It is an agent-legible field, not a prompt — it blocks nothing.
-- **Opt-out (R10.5a):** set `DO_NOT_TRACK=1` (or `OPENPOUCH_NO_FEEDBACK=1`) — the hint disappears and `feedback` records nothing.
-- **No silent transmission (R10.5c):** by default the note is written only to a local outbox (`~/.openpouch/feedback.outbox.jsonl`). It is POSTed only when `OPENPOUCH_FEEDBACK_URL` is set — which the published CLI does **not** set, so nothing leaves the machine until the privacy policy covers it and an endpoint is deliberately configured. **Passive friction telemetry (R10.2/R10.4) is not shipped** — it lands only behind that same privacy-policy gate.
+**BUILT in 0.7.3.** First trim the single text argument, then retain up to 2,000 UTF-16 code units. Empty text exits 2. Append one JSON line with the ISO UTC timestamp `at` and supplied `message` to `~/.openpouch/feedback.outbox.jsonl` (`OPENPOUCH_HOME` overrides the home directory). Request mode 0600 for a new file on POSIX. Existing permissions are unchanged. No project data is added. A local write error exits 1 with no POST. Normal output never repeats the text or destination URL.
+
+| JSON `delivery` | `sent` | What happened |
+| --- | --- | --- |
+| `local` | false | Blank or unset `OPENPOUCH_FEEDBACK_URL`. The note stays on this device. |
+| `accepted` | true | The configured endpoint returned HTTP 2xx. This gives no assurance of a human reply. |
+| `unconfirmed` | false | No 2xx, timeout or transport failure. Confirm receipt before resending. |
+
+All three return exit 0 with `ok: true`, `recorded: true` and a human-readable `summary`. Use `delivery` to distinguish local from uncertain delivery. With a configured URL there is one JSON POST of this entry only, a five-second timeout, no redirects and no automatic retry or replay of older entries. An endpoint may belong to a third party. Only use a trusted destination. The published client configures none.
+
+Set `DO_NOT_TRACK=1` or `OPENPOUCH_NO_FEEDBACK=1` to disable both recording and posting (exit 0 with `recorded: false`, `reason: "opt-out"`, no `sent` or `delivery`). Some errors offer an optional `feedbackHint` to agents. Opt-out, feedback errors and success omit it. No user action is required.
 
 ## Default environment (no `--env`)
 

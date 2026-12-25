@@ -1,13 +1,11 @@
-import { EXIT, errorResult, summarized, type CliContext, type CommandResult } from "../shared.js";
+import { EXIT, errorResult, runApiBase, summarized, type CliContext, type CommandResult } from "../shared.js";
 import { feedbackEnabled, recordFeedbackLocally, tryPostFeedback, type FeedbackEntry } from "../feedback.js";
 
 /**
  * `openpouch feedback "<text>"` — the explicit, opt-in friction channel (PRD
- * R10.3). Records ONLY the human's own note (secret-free). Default-safe: the
+ * R10.3). Records only the supplied note and time. By default the
  * note is written to a local outbox and is POSTed only when OPENPOUCH_FEEDBACK_URL
- * is set (the published CLI does not set it → nothing leaves the machine until
- * the privacy policy covers it, R10.5c). Opting out (DO_NOT_TRACK) makes it a
- * no-op. It never blocks and never fails a flow (R10.1).
+ * is set by the operator. Opting out makes it a no-op (R10.1, R10.5c).
  */
 export async function feedbackCommand(ctx: CliContext, text?: string): Promise<CommandResult> {
   if (!feedbackEnabled(ctx.env)) {
@@ -25,23 +23,44 @@ export async function feedbackCommand(ctx: CliContext, text?: string): Promise<C
       EXIT.USAGE,
       "usage",
       "no feedback text",
-      'Pass what tripped you up, e.g. openpouch feedback "deploy reported live but / returned 404".',
+      'Use openpouch feedback "<text>" to save a local note. OPENPOUCH_FEEDBACK_URL enables posting. Omit private details.',
     );
   }
 
-  // Secret-free by construction: only the human's typed note + a timestamp.
+  // Never append project details, credentials or command history to a note.
   const entry: FeedbackEntry = { at: new Date().toISOString(), message: message.slice(0, 2000) };
-  await recordFeedbackLocally(ctx.env, entry);
+  try {
+    await recordFeedbackLocally(ctx.env, entry);
+  } catch {
+    return errorResult(
+      EXIT.UNEXPECTED,
+      "provider",
+      "Could not confirm a local copy. Nothing was sent.",
+      "Check write access and disk space for your local OpenPouch directory.",
+    );
+  }
 
   const url = ctx.env["OPENPOUCH_FEEDBACK_URL"]?.trim();
-  const sent = url ? await tryPostFeedback(url, entry) : false;
+  if (!url) {
+    const base = runApiBase(ctx.env);
+    const contact = base === "https://openpouch.sh" || base === "https://openpouch.sh/"
+      ? "email kontakt@openpouch.dev"
+      : "contact their hosting operator";
+    return summarized(
+      EXIT.OK,
+      { ok: true, recorded: true, sent: false, delivery: "local" },
+      `Nothing was sent. For a reply, the owner can ${contact} separately. Omit private details.`,
+      ["feedback: recorded locally"],
+    );
+  }
 
+  const sent = await tryPostFeedback(url, entry);
   return summarized(
     EXIT.OK,
-    { ok: true, recorded: true, sent },
+    { ok: true, recorded: true, sent, delivery: sent ? "accepted" : "unconfirmed" },
     sent
-      ? "Thanks — your note was sent to the openpouch team. Nothing else is needed from you."
-      : "Thanks — your note was saved. It helps us smooth out the rough edges. Nothing else is needed from you.",
-    [sent ? "feedback: recorded + sent" : "feedback: recorded locally", `  note: ${message.slice(0, 120)}${message.length > 120 ? "…" : ""}`],
+      ? "The configured feedback endpoint accepted the note. This does not confirm anyone read it."
+      : "Delivery to the configured endpoint is unconfirmed. There is no automatic retry. Check with the recipient before resending.",
+    ["feedback: recorded locally"],
   );
 }

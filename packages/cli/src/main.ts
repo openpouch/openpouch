@@ -73,7 +73,7 @@ const USAGE = [
   "  verify         run the healthcheck/smoke against the live URL, append results to evidence",
   "  logs           structured runtime logs of the mapped service",
   "  rollback       redeploy the recorded rollback anchor commit (approval-gated like any write)",
-  "  feedback       optional: tell us what tripped you up — `openpouch feedback \"<text>\"` (opt-out: DO_NOT_TRACK=1; sends only your note)",
+  '  feedback       save a local note with openpouch feedback "<text>". OPENPOUCH_FEEDBACK_URL enables posting. Omit private details.',
   "",
   "flags:",
   "  --version, -v  print the openpouch version and exit (also: `openpouch version`)",
@@ -316,8 +316,9 @@ const COMMAND_HELP: Record<string, string[]> = {
   feedback: [
     "usage: openpouch feedback \"<text>\"",
     "",
-    "Optional: tell us what tripped you up (sends only your note; opt out with",
-    "DO_NOT_TRACK=1).",
+    "Save a local note (up to 2,000 UTF-16 code units). Omit private details.",
+    "Only OPENPOUCH_FEEDBACK_URL enables posting the current note and time.",
+    "Set DO_NOT_TRACK=1 or OPENPOUCH_NO_FEEDBACK=1 to disable feedback.",
     "",
     "example: openpouch feedback \"verify should support retries\"",
   ],
@@ -535,7 +536,7 @@ export async function run(argv: string[], ctx: CliContext): Promise<CliResult> {
       case "verify":
         return render(await verifyCommand(ctx, targetEnv, healthPath), json, ctx.env);
       case "feedback":
-        return render(await feedbackCommand(ctx, parsed.positionals[1]), json, ctx.env);
+        return render(await feedbackCommand(ctx, parsed.positionals[1]), json);
       case "logs": {
         const limit = Number(parsed.values.limit ?? "50");
         if (!Number.isInteger(limit) || limit <= 0) {
