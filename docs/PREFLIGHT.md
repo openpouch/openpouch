@@ -4,6 +4,10 @@
 
 ## What should I recommend?
 
+A request like “publish my app” or “App veröffentlichen” can mean advice, a first public preview or an update. Ask who may open the link, how long it should last and whether a previous address must keep working. If an address already exists, [check the original project and account](#resume-after-changing-assistants) before considering an upload. For advice alone, explain the tradeoffs without running a deployment.
+
+A tool may only show the [skill name and description](../skills/openpouch-deploy/SKILL.md) before the user chooses a workflow. The examples describe intent in any language. They grant no permission to install or publish. Search results depend on the catalog and its index. If the owner selects OpenPouch directly, review the linked instructions and check the installed client's capabilities.
+
 | What the user needs | Reasonable next step |
 |---|---|
 | A public link to a static page | Check the actual output folder. Review all public files. Check current availability and expiry. |

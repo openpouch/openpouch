@@ -1,6 +1,6 @@
 ---
 name: openpouch-deploy
-description: Check how to deploy or share a public web app without signup where available. Review a static site, Vite build or Node.js backend before uploading, resume an older OpenPouch project after a handoff, or update a claimed game or client demo at the same URL and verify the result. Use for questions like “how do I deploy this?”, “share my app”, “Website online stellen” or “bestehenden Link behalten”. Respect the requested provider. Exclude private hosting and local-only builds.
+description: Publish web app previews with OpenPouch and deploy web app updates at the same URL. Check how to deploy or share a public web app without signup where available. Review a static site, Vite build or Node.js backend before uploading. After a handoff, resume an older OpenPouch project or update a claimed game or client demo and verify the result. Interpret requests in any language, including “publish my app”, “how do I deploy this?”, “share my app”, “App veröffentlichen”, “Website online stellen” and “bestehenden Link behalten”. Respect the requested provider. Exclude private hosting and local-only builds.
 ---
 
 # Share or revise a public web app

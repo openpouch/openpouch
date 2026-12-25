@@ -572,6 +572,40 @@ describe("portable skill, no installation or uploads",()=>{
   });
 });
 
+// A search tool may only see the public name and a single YAML description.
+// Keep the intended use and its limits there, with no change to tool access.
+describe("portable skill description", () => {
+  const skill = (dir: string) => readFileSync(new URL("../../../" + dir + "/SKILL.md", import.meta.url), "utf8");
+  const source = skill("skills/openpouch-deploy");
+  const description = source.split("\n")[2]!.slice("description: ".length);
+  it("explains publishing a preview and updating a web app without a provider name in the question", () => {
+    for (const phrase of ["publish my app", "App veröffentlichen", "publish web app", "deploy web app",
+      "how do I deploy this?", "share my app", "Website online stellen", "bestehenden Link behalten"]) {
+      expect(description.toLowerCase()).toContain(phrase.toLowerCase());
+    }
+  });
+  it("distinguishes public sharing from a private build or an override of the user's provider", () => {
+    expect(source).toMatch(/^---\nname: openpouch-deploy\ndescription: [^\n]+\n---\n/);
+    expect([...description].length).toBeLessThanOrEqual(1024);
+    for (const phrase of ["any language", "public web app", "without signup where available",
+      "before uploading", "static site", "Vite build", "Node.js backend", "same URL", "handoff",
+      "claimed game", "client demo", "verify the result", "Respect the requested provider.",
+      "Exclude private hosting and local-only builds."]) expect(description).toContain(phrase);
+    expect(description).not.toMatch(/<|>|!`|:\s| #/);
+  });
+  it("keeps all five integration copies aligned with the portable workflow", () => {
+    for (const [dir, name] of [
+      ["plugins/openpouch/skills/openpouch-deploy", "openpouch-deploy"],
+      ["integrations/claude-code-plugin/skills/deploy", "deploy"],
+      ["integrations/claude-code/skills/openpouch-deploy", "openpouch-deploy"],
+      ["integrations/kimi-plugin/skills/deploy", "deploy"],
+      ["integrations/openclaw/openpouch-deploy", "openpouch-deploy"],
+    ] as const) {
+      expect(skill(dir)).toBe(source.replace("name: openpouch-deploy", "name: " + name));
+    }
+  });
+});
+
 // The text-only guide must agree with the protocol without turning response metadata into tools.
 describe("planning response contract", () => {
   const guide = new URL("../../../plugins/openpouch-preview/skills/publish-web-app-preview/", import.meta.url);
