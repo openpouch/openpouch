@@ -106,6 +106,14 @@ The core package uses `zod ^4.6.7` at runtime. MCP also depends on `@modelcontex
 - `POST /api/billing/checkout` (Bearer key): `{plan}` → `201 {checkoutUrl, plan, founderPricing, summary}`; unknown plan → `400` with `availablePlans`; billing disabled → `503`. Founder cohort: accounts created before `OPENPOUCH_RUN_BILLING_GA_DATE` check out at launch prices.
 - `POST /api/billing/webhook` (public): Paddle-signed (`Paddle-Signature`, HMAC-SHA256 over `ts:rawBody`, small replay window). Idempotent by event id; out-of-order events are ignored via `lastEventAt`; `subscription.canceled` downgrades to `free` NON-destructively; `past_due` leaves the tier to the MoR's dunning. Invalid signature → `403` without detail.
 
+## Commit-based recovery
+
+OpenPouch's governed recovery starts a deployment from the commit on the saved anchor. In the adapter interface this is `triggerDeploy(serviceId, { environment, commitId })`. The provider's native rollback is a separate operation. Check the current release, configuration and data compatibility before either operation.
+
+- **Render.** The adapter issues [Trigger deploy](https://api-docs.render.com/reference/create-deploy) at `POST /v1/services/{serviceId}/deploys` with `commitId` for recovery. A normal deployment omits that field. Render's [Roll back deploy API](https://api-docs.render.com/reference/rollback-deploy) uses a separate path. OpenPouch does not invoke it. A deploy by commit leaves automatic deploys enabled if they were enabled. Check for pending changes.
+- **Vercel.** Recovery asks for up to 20 recent deployments scoped to the target, selects the first matching commit and passes that deployment ID to [Create a new deployment](https://vercel.com/docs/rest-api/reference/endpoints/deployments/create-a-new-deployment). Without a matching source it stops. An ordinary production deployment uses the latest eligible production source. It does not promote the preview. [Promotion](https://vercel.com/docs/deployments/promoting-a-deployment) and [Instant Rollback](https://vercel.com/docs/instant-rollback) are separate Vercel operations.
+- **Hosted preview.** The hosted service has no Git anchor for this command. Preserve the existing URL and a known good build. See [the recovery decision](WORKFLOWS.md#choose-a-release-you-can-recover).
+
 ## Provider target isolation (current hardened source)
 
 The governed pipeline always passes its policy-checked `environment` to `triggerDeploy`, including rollbacks. `createVercelAdapter` and the CLI factory also accept an environment scope for read APIs. Inspect/plan cache adapters per provider **and environment**; logs, deploy and rollback pass the selected scope.

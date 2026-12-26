@@ -44,6 +44,12 @@ The CLI and MCP share this computed response. Each configured key in `environmen
 | `environments.*.branch` | string | no | — | |
 | `environments.*.autoDeploy` | boolean | no | — | |
 
+### Verification budget
+
+The client derives this value for the current command only. It adds no stored field. The first deployment in evidence for `preview` must be `live` and `dynamic`. Both its provider and the environment provider must equal `openpouch-run`. Its ID must equal the configured service ID. Both URLs must literally equal `https://<id>.openpouch.sh` without any suffix. The ID is a single 1–63 character lowercase ASCII letter, digit or hyphen label, beginning and ending with a letter or digit and excluding `api` and `www`. With no manifest check at `/`, this selects the 25,000 ms implicit root budget. All other cases retain previous timing. Local evidence is a timing hint and grants no publishing rights.
+
+A failed smoke record whose detail begins with `request failed:` supplies no HTTP status. A failed `received 502` in the same set takes priority in the suggested next step. Neither case affects ownership, revisions, app placement or the evidence compare-before-write guard.
+
 ## 2. `deploy.policy.json` — what agents may do
 
 | Field | Type | Required | Default | Constraints |

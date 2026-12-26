@@ -482,6 +482,27 @@ describe("openpouch deploy (instant lane)", () => {
     expect(String(result.json.summary)).toContain(confirmed ? "Writes elsewhere are NOT kept" : "not confirmed by the server");
   });
 
+  it.each(["/", "/score"])("cold preview verification without an HTTP status on %s", async path=>{
+    const cwd = await tmpProject("no-status");
+    const result = await instantCommand({
+      cwd,
+      env: { OPENPOUCH_INSTANT_SMOKE_TIMEOUT_MS:"1" },
+      createAdapter: () => mockRunAdapter(),
+      probeUrl: async target => new URL(target).pathname===path
+        ? {healthy:false,detail:"request failed: offline FICTITIOUS_DETAIL"}
+        : healthyProbe(),
+    }, undefined, { healthPath:"/score" });
+    expect(result.exitCode).toBe(0);
+    expect(result.json).toMatchObject({ok:true,healthStatus:"degraded",pending:false});
+    expect(result.json.nextStep).toMatch(/same URL.*once.*verify.*stop/i);
+    expect(result.json.tellYourUser).toBeUndefined();
+    expect(result.json.summary).toMatch(/no HTTP status/i);
+    expect(result.json.summary).toContain(path==="/"?"main page":"extra check");
+    expect(result.human.join("\n")).toContain(result.json.nextStep);
+    expect([result.human.join("\n"),result.json.nextStep,result.json.summary].join(" ")).not.toMatch(
+        /fix the (app|backend)|fix it first|redeploy with|FICTITIOUS_DETAIL|paid plans|\$15/i);
+  });
+
   it.each(["/", "/score"])("same-link check after HTTP 502 on %s keeps the public address", async (path) => {
     const cwd = await tmpProject("same-address");
     const result = await instantCommand({

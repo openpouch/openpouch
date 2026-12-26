@@ -82,6 +82,16 @@ Match the requested URL, provider and service first. Set `environment` explicitl
 
 `environment` enum: `preview | production` — the two environments openpouch creates and governs; the MCP enum deliberately doesn't advertise other names an agent could pick but nothing produces (e.g. `staging`), R9.9. When **omitted**, the target is resolved from `deploy.manifest.json` via the same helper the CLI uses (`targetEnvironment`): `production` if the manifest has one, else the single mapped env (e.g. an instant-lane `preview`), else `preview` — so CLI and MCP defaults can't diverge (R9.8). It is **not** a hard `production` default.
 
+### Release and recovery
+
+For a project with an existing provider, follow [the release decision](WORKFLOWS.md#choose-a-release-you-can-recover). `openpouch_deploy_preview` and `openpouch_deploy_production` request separate deployments. Before any authorized write, confirm which commit that target will serve. Neither tool promotes a tested artifact. Stop on a mismatch. A request for approval leaves the operation pending.
+
+`openpouch_rollback` redeploys a recorded commit. Use `environment` explicitly. After approval, repeat that same tool with the same target only after checking the project and anchor. The owner approves in their own terminal. For a live result check [the response fields](CLI.md#recovery-results), deployed commit and URL. A null smoke result leaves the response unverified. Hosted previews cannot use this operation.
+
+### Checking after inactivity
+
+In 0.7.7, `openpouch_verify` calls the same [CLI verification logic](CLI.md#waiting-for-a-known-node-preview). Leave time for one root request of up to 25 seconds on a matching live Node preview and the separate configured path if present. A host timeout can still cut this short. The server does not automatically retry, restart or redeploy. Keep the owner, environment and address fixed. If a verify result or a final deployment check has no HTTP status, pass on the uncertainty and the bounded next step. A call to an app, a fresh upload or a payment is outside that step. Tool names, inputs and structured check records are unchanged.
+
 ### Report the result of a check
 
 **Built in this source.** `openpouch_verify` forwards the [HTTP status result](CLI.md#what-a-successful-check-means). The first text block contains the summary and the following block includes the detailed checks. A successful result only establishes that the expected HTTP statuses matched. Even an intentionally expected error status can pass. Report any observed action failure separately. Never submit the action again as a check. Use a disposable local copy to test a change. Apply this reading to older clients too. No additional tools, arguments or calls.

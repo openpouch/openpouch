@@ -5,7 +5,7 @@ import {
 } from "@openpouch/core";
 import { runSmokeChecks } from "../deploy-engine.js";
 import { EXIT, errorResult, loadManifest, summarized, type CliContext, type CommandResult } from "../shared.js";
-import { hasFailed502, HTTP_502_NEXT_STEP, verifySummary } from "../summary.js";
+import { hasFailed502, hasMissingStatus, HTTP_502_NEXT_STEP, NO_STATUS_NEXT_STEP, verifySummary } from "../summary.js";
 
 /**
  * Standalone live verification. Appends smoke results to the latest evidence
@@ -55,8 +55,17 @@ export async function verifyCommand(ctx: CliContext, environment: EnvironmentNam
   const latest = evidence?.deployments.find((d) => d.environment === environment);
   const matches = latest && latest.provider === cfg.provider && latest.url === cfg.url &&
     (cfg.provider !== "openpouch-run" || latest.id === cfg.serviceId);
+  // Only an implicit root check on the canonical, matching live Node
+  // preview gets the 20 s ordinary-slot window plus a bounded 5 s margin.
+  // Never infer eligibility from a hostname alone or issue another GET.
+  const wake = matches && latest?.status === "live" && latest.kind === "dynamic" &&
+    environment === "preview" && cfg.provider === "openpouch-run" &&
+    manifest.healthcheck?.path !== "/" && latest.id !== "www" && latest.id !== "api" &&
+    /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(latest.id) &&
+    cfg.url === `https://${latest.id}.openpouch.sh`;
+  const root = wake ? { path: "/", expectStatus: 200, timeoutMs: 25_000 } : rootCheck;
   const smoke = [
-    ...(await runSmokeChecks(cfg.url, rootCheck)),
+    ...(await runSmokeChecks(cfg.url, root)),
     ...(extra !== undefined && extra.path !== "/" ? await runSmokeChecks(cfg.url, extra) : []),
   ];
   const passed = smoke.every((s) => s.passed);
@@ -67,7 +76,7 @@ export async function verifyCommand(ctx: CliContext, environment: EnvironmentNam
     await writeEvidence(ctx.cwd, evidence, { expected: original });
     evidenceUpdated = true;
   }
-  const nextStep = hasFailed502(smoke) ? HTTP_502_NEXT_STEP : undefined;
+  const nextStep = hasFailed502(smoke) ? HTTP_502_NEXT_STEP : hasMissingStatus(smoke) ? NO_STATUS_NEXT_STEP : undefined;
 
   return summarized(
     passed ? EXIT.OK : EXIT.VERIFY_FAILED,

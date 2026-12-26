@@ -299,11 +299,11 @@ The governed deploy pipeline: **policy check → (approval) → rollback anchor 
    - `denied` → exit 6, category `policy-denied`.
    - `requires-approval` → looks for a usable approval (approved, matching action+environment+serviceId+project/configuration scope, unexpired, **valid HMAC signature**). Found → consumed (single use) and the deploy proceeds with `approvedBy` recorded. Not found → creates (or reuses) a pending request in `.openpouch/approvals.json` and exits 6 with category `approval-required` and `approvalRequest: {id, …}` — the fix tells the agent to ask a human for `openpouch approve <id>`.
    - `allowed` → proceeds (default policy allows preview).
-3. Records the current live deploy id as `rollbackAnchor`, triggers the deploy, polls `getDeploy` until `live`/`failed`/`canceled` or timeout.
-4. If live and the environment has a `url`: smoke check (manifest `healthcheck`, else `GET /` expecting 200).
-5. Appends a `DeploymentRecord` to `deploy.evidence.json` and rewrites `DEPLOYMENT.md` — always, also on failure.
+3. Reads the five most recent deployments through the configured adapter and records the first returned live deployment ID as `rollbackAnchor`, if any. Triggers a new deployment for the selected target and polls until live, failed, canceled or timed out. [Choosing the release](WORKFLOWS.md#choose-a-release-you-can-recover) requires checking the actual source for that target.
+4. On a live result with a resolved URL, checks the configured health path or defaults to `GET /` expecting 200. A Vercel preview uses the deployment URL. Production and Render use the configured URL first, then the returned deployment URL if available.
+5. The normal polling path records the deployment in `deploy.evidence.json` and updates `DEPLOYMENT.md`, including a terminal failure or timeout. If an adapter call throws or the write fails, reconcile with the provider before retrying. An empty local history alone cannot tell you whether a write happened.
 
-Exit: 0 live (+smoke ok) · 7 deploy failed · 8 live but smoke failed. JSON: `{ok, summary, url?, deployment: DeploymentRecord, smokePassed, smokeSkipped?, note?, evidence: [files]}` — `url` is present (top level, R5) only when the deploy went live and the environment has a URL; `summary` reflects live+healthy / live-but-unhealthy / failed, and notes when it went out with human approval. **`smokeSkipped`/`note` (R9.5):** if the deploy went live but the environment has no `url` to test, the smoke check is skipped — `smokePassed` is `null`, `smokeSkipped:true`, and `note` says how to enable it (add the env's `url`, then `openpouch verify --env <name>`). The `summary` then says it couldn't be checked rather than implying it's healthy, so "live but unchecked" is distinguishable from "live + healthy".
+The completed command returns `{ok, summary, url?, deployment: DeploymentRecord, smokePassed, smokeSkipped?, note?, evidence: [files]}` in JSON. A live result includes the top-level `url` when resolved. Exit 7 means the command did not observe a live deployment. Exit 8 means live with a failed check. Exit 0 includes both a matching response and a skipped check. With no check on a live result, `smokePassed` is null, `smokeSkipped` is true and `note` gives follow-up advice. Confirm the environment URL before using `openpouch verify --env <name>`. Verify the served version and the user journey separately.
 
 ## `openpouch approve [id] [--json]`
 
@@ -318,6 +318,14 @@ Uses the URL in the manifest and the [default environment](#default-environment-
 `openpouch verify` checks the root first. A non-root `--health-path` adds a second GET expecting 200 and overrides any manifest choice for that invocation. Without the flag, a non-root manifest `healthcheck` adds its own check alongside the default root check. Both must pass. If the manifest specifies the root itself, its settings apply to that single check. Explicit `--health-path /` checks only the default root. Redirects are never followed.
 
 For example, `{"path":"/health","expectStatus":200,"timeoutMs":10000}` is the value of the top-level `healthcheck` in `deploy.manifest.json`. See [DATA-MODEL.md](DATA-MODEL.md) for the limits. `openpouch deploy --health-path` records the path for later verification. The separate governed `preview` and `prod` smoke step checks just the manifest target, defaulting to the root. It does not configure hosted Node startup.
+
+### Waiting for a known Node preview
+
+For `verify` in 0.7.7, allow 25,000 ms for one implicit `GET /` expecting 200 when the saved preview matches the latest live dynamic OpenPouch deployment. This covers the hosted 20-second ordinary slot wait and five seconds of margin. Startup can still take longer. Check [the exact binding conditions](DATA-MODEL.md#verification-budget). The client follows no redirects and adds no requests. It keeps the original exit codes, including 8 if any check failed.
+
+An explicit manifest root check keeps its timeout, expected status and defaults when selected. A one-off health path still replaces the configured check and defaults to 10 seconds and 200. If a root was configured and then overridden, the default root remains at 10 seconds as before. Other extra paths keep their own budgets. The waits are per request and sequential. A one-off value of `/` alone adds no second request.
+
+If a request fails before the client confirms an HTTP status, the summary identifies the uncertainty. The same applies to the final health checks on an instant deployment. Do not infer a broken app or an unsuccessful upload. Preserve the address. Follow the [verification workflow](WORKFLOWS.md#when-a-check-has-no-http-status). A confirmed 502 takes precedence in a mixed result.
 
 ### Confirm the environment after a handoff
 
@@ -352,7 +360,11 @@ Structured runtime logs of the mapped service (default env when `--env` is omitt
 
 ## `openpouch rollback [--env <name>] [--json]`
 
-Redeploys the **rollback anchor** — the commit of the deploy that was live before the latest one (recorded in the latest evidence record of the environment). Provider-portable primitive: `triggerDeploy(serviceId, {commitId})` (Render has no public rollback endpoint; deploy-by-commit is the rollback). Approval-gated like any write action (default policy: production rollback requires approval). Requires a prior openpouch deploy with a recorded anchor (else exit 3). On success the new deploy is appended to evidence with `notes: "rollback to <commit> (anchor <dep>, superseding <dep>)"`. Exit codes identical to `prod`. JSON: `{ok, summary, url?, rolledBackTo: {commit, anchorDeploy}, deployment: DeploymentRecord, smokePassed}` — note it differs from `prod`'s shape (adds `rolledBackTo`, and does not include `prod`'s `evidence: [files]` array). `summary` reads "I restored your <env> app to the previous working version. It's live again at <url>."
+For an existing governed environment, the newest local record for that environment must contain a `rollbackAnchor`. The client asks the provider for that earlier deployment and redeploys its Git commit into the selected environment. The default production policy requires human approval. The approval scope includes the anchor. A missing anchor stops with exit 3. If the provider returns no commit, stop with the provider error. See [the adapter requests](API.md#commit-based-recovery) for the actual operation.
+
+### Recovery results
+
+A completed attempt returns `{ok, summary, url?, rolledBackTo: {commit, anchorDeploy}, deployment: DeploymentRecord, smokePassed}`. The command records the target commit prefix, anchor ID and superseded deployment ID in the deployment notes. `rolledBackTo` identifies the requested target even when the new deployment fails. Check the exit code, actual deployment, commit, URL and response before claiming recovery. Exit 7 means live status was not confirmed. Exit 8 means the deployed version failed a check. With exit 0 inspect `smokePassed` explicitly. A null result leaves the response unverified. There is no separate `smokeSkipped` flag on rollback.
 
 When rollback requires approval, both the text and JSON instructions repeat the original environment with `openpouch rollback --env <name>`. Recheck project and service before running that command again.
 

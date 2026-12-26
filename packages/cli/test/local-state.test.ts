@@ -79,6 +79,101 @@ describe("local approval storage boundaries", () => {
     expect(result.json.error).toMatchObject({ category: "human-required" });
   });
 });
+
+describe("cold preview verification", () => {
+  const name = "test-a", url = "https://test-a.openpouch.sh";
+  const config = { provider: "openpouch-run", serviceId: name, url };
+  const entry = { id: name, url, provider: "openpouch-run", kind: "dynamic", status: "live", deployedAt: "2026-12-26T17:00:00Z" };
+  const probe = async (option: {
+    cfg?: Record<string, unknown>; latest?: Record<string, unknown>; missing?: boolean;
+    environment?: "preview" | "production"; path?: string; extra?: object;
+    answers?: (number | "absent")[]; afterRead?: (cwd: string) => Promise<void>;
+  }) => {
+    const { environment = "preview" } = option;
+    const cwd = await mkdtemp(join(tmpdir(), "op-wake-"));
+    const manifest = { version: 0, project: { name: "test" }, environments: {
+      [environment]: { ...config, ...option.cfg },
+    }, ...(option.extra ? { healthcheck: option.extra } : {}) };
+    const current = { ...entry, environment };
+    const log = { version: 0, deployments: [{...current, ...option.latest}, current] };
+    await writeFile(join(cwd, "deploy.manifest.json"), JSON.stringify(manifest));
+    if (!option.missing) await writeFile(join(cwd, "deploy.evidence.json"), JSON.stringify(log));
+    const budgets: number[] = [];
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => {
+      budgets.push(ms);
+      return new AbortController().signal;
+    });
+    const got: string[] = [];
+    try {
+      vi.stubGlobal("fetch", async (target: string, init: RequestInit) => {
+        expect(init.redirect).toBe("manual");
+        expect(init.method ?? "GET").toBe("GET");
+        got.push(target);
+        if (option.afterRead) await option.afterRead(cwd);
+        const status = option.answers?.[got.length-1] ?? 200;
+        if (status === "absent") throw Error("offline FICTITIOUS_DETAIL");
+        return new Response(null, {status});
+      });
+      const result = await verifyCommand({cwd,env:{}}, environment, option.path);
+      expect(got).toHaveLength(budgets.length);
+      expect(result.exitCode).toBe(option.answers?.some(x=>x==="absent"||x===502) ? 8 : 0);
+      return { result, budgets, got };
+    } finally { timeout.mockRestore(); }
+  };
+  it("uses a single bounded root check for a known live Node preview", async () => {
+    const {budgets,got,result} = await probe({});
+    expect(got).toEqual([url+"/"]);
+    expect(budgets).toEqual([25_000]);
+    expect(result.json.evidenceUpdated).toBe(true);
+  });
+  it("allows wake on the implicit root but never extends the optional check", async () => {
+    expect((await probe({extra:{path:"/status",timeoutMs:1523}})).budgets).toEqual([25_000,1523]);
+    const once = await probe({path:"/score"});
+    expect(once.budgets).toEqual([25_000,10_000]);
+    expect(once.got).toEqual([url+"/",url+"/score"]);
+    expect((await probe({path:"/"})).budgets).toEqual([25_000]);
+  });
+  it.each([1,9000,10_000,16_000,40_000])("respects a manifest root timeout of %i", async timeoutMs=>{
+    const {budgets} = await probe({extra:{path:"/",expectStatus:204,timeoutMs},answers:[204]});
+    expect(budgets).toEqual([timeoutMs]);
+  });
+  it("leaves the timeout on a configured root including defaulting and one-off overrides",async()=>{
+    expect((await probe({extra:{path:"/"}})).budgets).toEqual([10_000]);
+    expect((await probe({extra:{path:"/",timeoutMs:123},path:"/"})).budgets).toEqual([10_000]);
+    expect((await probe({extra:{path:"/",timeoutMs:1203},path:"/score"})).budgets).toEqual([10_000,10_000]);
+  });
+  it.each([
+    {missing:true},{latest:{kind:"static"}},{latest:{kind:undefined}},
+    {latest:{status:"failed"}},{latest:{status:"superseded"}},{latest:{status:"pending"}},
+    {latest:{id:"other"}},{latest:{url:url+"/"}},{latest:{provider:"render"}},
+    {cfg:{serviceId:undefined}},{cfg:{serviceId:"other"}},{environment:"production" as const},
+    {cfg:{url:url+"/"},latest:{url:url+"/"}},{cfg:{provider:"render"},latest:{provider:"render"}},
+    ...["api","www","-demo","a.b","a-","a".repeat(64)].map(id=>{
+      const address="https://"+id+".openpouch.sh";
+      return {cfg:{url:address,serviceId:id},latest:{url:address,id}};
+    }),
+    ...["http://test-a.openpouch.sh","https://test-a.openpouch.sh:443","https://test-a.openpouch.sh.invalid",
+      "https://test-a.openpouch.sh?target=fixture","https://TEST-A.openpouch.sh",
+      "https://other.openpouch.sh","https://example.org"].map(address=>({cfg:{url:address},latest:{url:address}})),
+  ])("leaves independent verifications alone %#",async option=>{
+    expect((await probe(option)).budgets).toEqual([10_000]);
+  });
+  it.each([["absent",200],[200,"absent"],["absent","absent"]] as const)("avoids blaming the app on %s and %s", async (a,b)=>{
+    const {result,got}=await probe({path:"/score", answers:[a,b]});
+    expect(result.json.summary).toMatch(/no HTTP status/i);
+    expect(result.json.summary).not.toMatch(/FICTITIOUS_DETAIL|has a problem|fix the|deployed again/i);
+    expect(result.json.nextStep).toMatch(/same URL.*once.*verify.*stop/i);
+    expect(result.human.join("\n")).toContain(result.json.nextStep);
+    expect(got).toEqual([url+"/",url+"/score"]);
+  });
+  it("retains the specific 502 advice and refuses changed evidence",async()=>{
+    const {result}=await probe({path:"/score",answers:["absent",502],afterRead:async cwd=>{
+      await writeFile(join(cwd,"deploy.evidence.json"),JSON.stringify({version:0,deployments:[]}));
+    }});
+    expect(result.json.nextStep).toMatch(/HTTP 502/);
+    expect(result.json.evidenceUpdated).toBe(false);
+  });
+});
 describe("same-origin health paths", () => {
   it.each(["//elsewhere.invalid", "/\\elsewhere.invalid", "/ health", "/ok#fragment", "/" + "x".repeat(2048)])("rejects an unsafe path before fetching (%s)", async path => {
     const fetch = vi.fn(); vi.stubGlobal("fetch", fetch);

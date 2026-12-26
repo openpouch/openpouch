@@ -55,6 +55,18 @@ export const HTTP_502_NEXT_STEP =
   "If still failing, stop and investigate privately. " +
   "Do not change code, upload, roll back or share the link based on this response.";
 
+// A transport failure is an observation about this check. It cannot
+// establish a defect in the app, a missing deployment or a need to upload.
+export const NO_STATUS_NEXT_STEP =
+  "No HTTP status was confirmed for a check. Keep the same URL and environment. " +
+  "If this was the recheck, stop. Otherwise, when authorized, pause and retry once with verify in the original folder. " +
+  "Confirm the target and use the same read-only checks, including any one-off path. Never repeat an app action. " +
+  "If still failing, stop and investigate privately. Do not edit, upload, roll back or share the link on this evidence.";
+
+export function hasMissingStatus(checks: ReadonlyArray<{ passed: boolean; detail?: string | undefined }>): boolean {
+  return checks.some((check) => !check.passed && check.detail?.startsWith("request failed:"));
+}
+
 export function hasFailed502(checks: ReadonlyArray<{ passed: boolean; detail?: string | undefined }>): boolean {
   return checks.some((check) => !check.passed && check.detail === "received 502");
 }
@@ -97,12 +109,15 @@ export interface InstantDeploySummaryInput {
 // Only a pointer is kept in the project. Never offer to relay private links.
 export function instantDeploySummary(i: InstantDeploySummaryInput): string {
   const health = i.health ?? "healthy";
-  if (health === "degraded" && i.statusCode === 502) {
+  if (health === "degraded" && (i.statusCode === 502 || i.statusCode === undefined)) {
     const where = i.failedExtra ? "The main page responded but the extra check" : "The main page";
     const saved = i.app !== undefined || i.ownership === "account"
       ? "The link is saved to your account. Back up files before any update. Changes can interrupt sessions."
       : `This preview expires on ${friendlyUtc(i.expiresAt)} (about 72 hours after creation). Keep the private save link out of chat.`;
-    return `Your app "${i.app?.name ?? i.name}" was deployed at ${i.url}. ${where} returned 502. ${keepAddress} ${saved}`;
+    const observed = i.statusCode === 502 ? `${where} returned 502`
+      : i.failedExtra ? "The main page responded. The extra check received no HTTP status"
+      : "The main page check received no HTTP status";
+    return `Your app "${i.app?.name ?? i.name}" was deployed at ${i.url}. ${observed}. ${keepAddress} ${saved}`;
   }
   // User feedback #1 (2026-07-15, "the price hint is still missing"): the keep
   // story names ALL three ways incl. what paid costs — the human never sees any
@@ -321,6 +336,11 @@ export function verifySummary(i: VerifySummaryInput): string {
       ? "The main page"
       : total === 2 ? (root?.passed ? "The main page responded but the extra check" : "The extra check") : "A check";
     return `${where} returned 502 at ${i.url}. ${passedCount} of ${total} checks passed. ${keepAddress}`;
+  }
+  if (hasMissingStatus(i.checks)) {
+    const where = i.checks.length === 2 && i.checks[0]?.passed
+      ? "The main page responded. The extra check" : "At least one check";
+    return `${where} received no HTTP status at ${i.url}. ${passedCount} of ${total} checks passed. ${keepAddress}`;
   }
   const firstFail = i.checks.find((c) => !c.passed);
   const reason = firstFail?.detail !== undefined ? ` (${firstFail.detail})` : "";

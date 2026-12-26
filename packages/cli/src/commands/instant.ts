@@ -39,7 +39,7 @@ import {
 } from "../shared.js";
 import { nodeAdmission, revisionAdmission, selfContained, validWait, type Admission, type AdmissionOptions } from "../capacity.js";
 import { detectProject } from "../detect.js";
-import { dataDurabilityNote, HTTP_502_NEXT_STEP, humanList, instantDeploySummary, sanitizeLogMessage, tellYourUser } from "../summary.js";
+import { dataDurabilityNote, HTTP_502_NEXT_STEP, NO_STATUS_NEXT_STEP, humanList, instantDeploySummary, sanitizeLogMessage, tellYourUser } from "../summary.js";
 import { hasProjectClaim, prepareClaimStorage } from "../claims.js";
 
 const DEFAULT_INSTANT_SMOKE_BUDGET_MS = 15_000;
@@ -1154,14 +1154,16 @@ export async function instantCommand(
             healthStatus = "degraded";
             httpStatus = pathProbe.httpStatus;
             const what = pathProbe.httpStatus !== undefined ? `returned ${pathProbe.httpStatus}` : "did not respond";
-            nextStep = httpStatus === 502 ? HTTP_502_NEXT_STEP : `\`/\` answers, but the health path \`${healthPath}\` ${what} — the app shell is up while its API isn't. Inspect \`${bin} logs --env preview\`, fix the backend, ${retry}, then \`${verify}\`. Don't share the URL until it's healthy.`;
+            nextStep = httpStatus === 502 ? HTTP_502_NEXT_STEP : httpStatus === undefined ? NO_STATUS_NEXT_STEP :
+              `\`/\` answers, but the health path \`${healthPath}\` ${what} — the app shell is up while its API isn't. Inspect \`${bin} logs --env preview\`, fix the backend, ${retry}, then \`${verify}\`. Don't share the URL until it's healthy.`;
           }
         }
       } else {
         healthStatus = "degraded";
         httpStatus = health.status;
         const what = health.status !== undefined ? `returned ${health.status}` : "did not respond";
-        nextStep = httpStatus === 502 ? HTTP_502_NEXT_STEP : `The container is live but \`/\` ${what}. Inspect \`${bin} logs --env preview\`, fix the app (e.g. build the frontend before \`start\`), ${retry}, then \`${verify}\`. Don't share the URL until it's healthy.`;
+        nextStep = httpStatus === 502 ? HTTP_502_NEXT_STEP : httpStatus === undefined ? NO_STATUS_NEXT_STEP :
+          `The container is live but \`/\` ${what}. Inspect \`${bin} logs --env preview\`, fix the app (e.g. build the frontend before \`start\`), ${retry}, then \`${verify}\`. Don't share the URL until it's healthy.`;
       }
     }
 
@@ -1207,8 +1209,8 @@ export async function instantCommand(
       healthStatus === "pending"
         ? [`  note:    still starting — the URL may error for a few seconds; re-check with \`${verify}\` before sharing it.`]
         : healthStatus === "degraded"
-          ? httpStatus === 502
-            ? [`  note:    ${HTTP_502_NEXT_STEP}`]
+          ? httpStatus === 502 || httpStatus === undefined
+            ? [`  note:    ${httpStatus === 502 ? HTTP_502_NEXT_STEP : NO_STATUS_NEXT_STEP}`]
             : [`  note:    started but \`${failedPath}\` isn't healthy — check \`${bin} logs --env preview\`, fix, ${retry}, then \`${verify}\`. Don't share the URL yet.`]
           : healthStatus === "unverified" ? [`  health:  not checked — run ${verify} before sharing`] : pathProbe !== undefined
             ? [`  health:  GET ${pathProbe.path} → ${pathProbe.httpStatus ?? "?"} ✓ (extra --health-path check)`]

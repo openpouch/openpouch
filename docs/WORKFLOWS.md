@@ -1,5 +1,11 @@
 # WORKFLOWS — the agent-legible recipes (PRD R9)
 
+## When a check has no HTTP status
+
+A slow wake, connection loss or client timeout can produce the same result. Keep the public URL and target environment. Do not treat a failed check as a reason to upload, edit code, roll back or share a link. Inspect each check separately. A later successful API read alone leaves the home page unverified.
+
+If this was already a recheck, stop. Otherwise confirm the current manifest and permission to repeat the same safe GETs. After a pause, use `verify` or `openpouch_verify` once from the original folder with the same environment and any read-only one-off health path. Never repeat a game action, a checkout or another state change. If any check still fails, stop and investigate privately. See [check timing](CLI.md#waiting-for-a-known-node-preview).
+
 ## When an update needs a different runtime
 
 1. Stop on `this revision needs a different runtime`. Keep the account, public origin, name, saved history and reviewed base. Confirm the original link and state privately. Sending the same request with a newer revision cannot resolve runtime compatibility.
@@ -150,6 +156,18 @@ Check permission and the intended provider. If the user needs a specific existin
 
 ---
 
+## Choose a release you can recover
+
+**First identify where this app runs.** If the user needs a tested build to be promoted unchanged, stop until the provider and project support that exact operation. OpenPouch can coordinate separate deployments on configured Render or Vercel projects. It does not automatically promote the tested build, undo a release on a failed check or restore data.
+
+| What the user needs | How to proceed |
+|---|---|
+| An update at the same hosted address | Retain a working build. For a hosted link verify ownership and revision before an authorized [exact update](#keep-the-link-after-a-client-review). There is no selectable Git rollback here. |
+| A release with an existing provider | Check the manifest, policy, environment and current live commit. Check the preview and production source separately. Keep the known good release ID, commit and a recovery plan for data. |
+| An immediate switch to an earlier build | Confirm the eligible release and the provider's recovery procedure with the owner. A new build from the same commit can differ. See [provider differences](API.md#commit-based-recovery). |
+
+For a governed preview, use `openpouch preview --json` only with permission. Check the version actually served, the configured health path and the intended user action using authorized test data. Before production, confirm the production source corresponds to the tested change. If it differs, the previous release cannot be identified, a migration is irreversible or active sessions could be lost, pause and agree on a safe plan. An available preview link alone is insufficient.
+
 ## 5. Deploy to production (human-approved)
 
 - **Goal:** a governed production deploy.
@@ -158,13 +176,13 @@ Check permission and the intended provider. If the user needs a specific existin
 **Steps:**
 
 1. `openpouch prod`.
-   - If exit `0`: it deployed (policy allowed it). Read the top-level `url`. Done.
+   - On exit 0 inspect the deployment, `url`, `smokePassed` and `smokeSkipped`. A skipped check leaves the production response unverified.
    - If exit `6` with `approvalRequest{id}`: production needs human approval.
 2. Ask your human to run `openpouch approve <id>` **in their own terminal**. You cannot approve — there is intentionally no agent approve path, in any harness (the MCP server ships no approve tool).
-3. After they approve, re-run `openpouch prod`.
+3. After approval, recheck the project, target and source. If unchanged, run the same production command. Check the returned deployment and commit against the intended release and the address against the chosen environment.
 
-- **Done when:** exit `0` and a top-level `url`.
-- **If it fails:** deploy/verify failure (exit `7`/`8`) → workflow 2. `rollback` is the same approval-gated shape (see workflow 6).
+- **Done when** the intended version is live at the correct address, the expected response has been confirmed and any agreed safe acceptance checks pass. Report each missing check explicitly.
+- **If it fails** reconcile the provider state before another write. Exit 7 or 8 does not automatically revert the release. A status failure alone cannot identify the cause. See workflow 2 for diagnosis and workflow 6 for an authorized recovery.
 
 ---
 
@@ -175,9 +193,11 @@ Check permission and the intended provider. If the user needs a specific existin
 
 **Steps:**
 
-1. `openpouch rollback` — redeploys the recorded rollback anchor commit (the deploy that was live before the latest). Approval-gated like any write: may return `approvalRequest{id}` (exit `6`) → workflow 5's approval step, then re-run.
+1. Compare the latest local production record with the live provider state. Check that the recorded anchor identifies the desired prior release, confirm its commit and check data compatibility. Stop if anything has changed or if the recovery target is unclear.
+2. With permission, run `openpouch rollback --env production --json`. On an approval request the owner must review it and run `openpouch approve <id>` in their own terminal. Recheck the target before repeating the same rollback command. Never use `prod` to complete a rollback approval.
+3. Read the [result fields](CLI.md#recovery-results) and verify the actual served version, URL, safe user action and data state. An earlier commit alone does not restore databases, files or live sessions.
 
-- **Done when:** exit `0`, top-level `url`, and the evidence's newest record notes the rollback.
+- **Done when** the expected release and user-visible behavior are verified. Report a failed or missing check as unresolved.
 - Instant previews do not offer a provider rollback command. A failed transactional update can restore the old version or stop for operator recovery. Keep an independent backup and confirm the served version.
 
 ---
