@@ -170,6 +170,35 @@ describe("resolveDefaultEnvironment", () => {
 });
 
 describe("openpouch rollback", () => {
+  it("target guard keeps the original environment when retrying a rollback after approval", async () => {
+    const { dir, home } = await makeWorkspace();
+    const calls: DeployCall[] = [];
+    const adapter = makeAdapter(calls);
+    await writeFile(join(dir, "deploy.manifest.json"), JSON.stringify({
+      version: 0, project: { name: "multi" }, env: [],
+      environments: {
+        preview: { provider: "render", serviceId: "srv-prev" },
+        production: { provider: "render", serviceId: "srv-prod" },
+      },
+    }));
+    const policy = defaultPolicy();
+    policy.environments.preview!.requireApproval.push("rollback");
+    await writeFile(join(dir, "deploy.policy.json"), JSON.stringify(policy));
+    const preview = await run(["preview", "--json"], ctx(dir, home, adapter));
+    expect(preview.exitCode).toBe(0);
+    const blocked = await run(["rollback", "--env", "preview", "--json"], ctx(dir, home, adapter));
+    expect(blocked.exitCode).toBe(6);
+    const fix = JSON.parse(blocked.output).error.fix as string;
+    const rerun = fix.match(/re-run `openpouch ([^`]+)`/)?.[1];
+    expect(rerun).toBe("rollback --env preview");
+    expect((await run(["rollback", "--env=preview"], ctx(dir, home, adapter))).output).toContain("rollback --env preview");
+    await approveLatest(dir, home, adapter);
+    const rollback = await run([...rerun!.split(" "), "--json"], ctx(dir, home, adapter));
+    expect(rollback.exitCode).toBe(0);
+    expect(calls.map(c => c.serviceId)).toEqual(["srv-prev", "srv-prev"]);
+    expect(calls.at(-1)?.opts?.commitId).toBe("0ldc0mmit0");
+  });
+
   it("requires a recorded anchor, gates on approval, then redeploys the anchor commit", async () => {
     const { dir, home } = await makeWorkspace();
     const calls: DeployCall[] = [];
@@ -209,7 +238,7 @@ describe("openpouch rollback", () => {
     expect(evidence.deployments[0]?.id).toBe("dep-rollbacked");
   });
 
-  it("tells the truth on an instant-lane project instead of implying a reachable anchor (R9.2)", async () => {
+  it("target guard preserves the same link on an instant-lane project without an anchor (R9.2)", async () => {
     // Instant previews (provider openpouch-run) never record a rollback anchor —
     // each deploy ships a fresh ephemeral preview. The generic "no anchor" fix
     // would imply a reachable state that doesn't exist for instant; we return a
@@ -231,5 +260,7 @@ describe("openpouch rollback", () => {
     const json = JSON.parse(result.output) as { error: { message: string; fix: string } };
     expect(json.error.message).toContain("can't be rolled back");
     expect(json.error.fix).toContain("openpouch deploy");
+    expect(json.error.fix).toContain("--update-only");
+    expect(json.error.fix).toContain("same link");
   });
 });

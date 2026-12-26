@@ -6,6 +6,10 @@ Since 0.5.1 the CLI checks capacity before it uploads a new preview. A compatibl
 
 With 0.6.0, use `openpouch deploy . --wait-for-capacity 120 --json` only for an authorized, new anonymous Node preview on OpenPouch. The optional wait (1 to 900 seconds) checks public availability before upload. It reserves no slot. A full or busy response with `error.preflight.wait` offers this choice. Keep the same reviewed folder and settings. Never replay a write automatically.
 
+Before replacing a multiplayer server, stop if any match is active or unknown. The game must block new joins and confirm zero live matches on the current server. Capacity and HTTP health do not establish this. Skip the optional capacity wait and recheck after any pause. A stable URL cannot transfer a live match.
+
+If a public check ends in HTTP 502, keep the same link. With permission, pause and verify the same routes once. If already rechecked or still failing, stop and investigate privately. Do not repeat the upload.
+
 For an approved update in 0.7.0, use `openpouch deploy . --app NAME --update-only SLUG --if-revision REVIEWED_REVISION --wait-for-capacity 120 --json` from the reviewed Node project. Take the exact name, slug and revision from the owning account after reviewing the current code. Keep settings, local files and credentials fixed. The same link can outlive a restarted process. Let live sessions finish first. A capacity check cannot reserve space. No other link is created.
 
 In 0.7.2, a signed-in deployment that reaches a hosted app limit or is denied a requested plan option explains how the owner can get help. Check the plan and app list privately. Sleeping apps still count. Keep the original link and required options. The client sends no message and starts no purchase in response to a refusal.
@@ -28,7 +32,7 @@ Use `openpouch list --json` on the owner's account. Match the entire URL. If `su
 
 ```sh
 openpouch deploy . --app studio --update-only atelier-abc123 --json
-openpouch verify --json
+openpouch verify --json --env preview
 ```
 
 A plain `--app` can create another URL. Keep `--update-only` when revising an existing link. A failed or uncertain result requires checking the original URL and owner list. A stable link does not preserve unmounted files.

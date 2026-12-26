@@ -82,6 +82,37 @@ function relayText(result: unknown): string | undefined {
     .find((t) => t.startsWith("Relay this to your human:"));
 }
 
+describe("target guard", () => {
+  it.each([
+    ["openpouch_deploy_production", "environment", "staging"],
+    ["openpouch_deploy_preview", "environment", "production"],
+    ["openpouch_plan", "environment", "preview"],
+    ["openpouch_inspect", "environment", "staging"],
+    ["openpouch_verify", "env", "preview"],
+    ["openpouch_logs", "env", "staging"],
+    ["openpouch_rollback", "env", "preview"],
+  ] as const)("refuses %s with undeclared %s instead of silently using the default target", async (name, key, value) => {
+    const client = await setup();
+    try {
+      const result = await client.callTool({ name, arguments: { [key]: value } });
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).toMatch(/invalid arguments|unrecognized key/i);
+      const list = await client.callTool({ name: "openpouch_list_approvals", arguments: {} });
+      expect(parseText(list)).toMatchObject({ pending: [] });
+    } finally { await client.close(); }
+  });
+
+  it("reports staging as unavailable through the same plan as the CLI", async () => {
+    const client = await setup({ staging: { provider: "render", serviceId: "stage" } });
+    try {
+      const result = await client.callTool({ name: "openpouch_plan", arguments: {} });
+      expect(parseText(result)).toMatchObject({ environments: { staging: { ready: false, mapped: true } } });
+      expect(JSON.stringify(result.content)).toContain("staging");
+      expect(JSON.stringify(result.content)).not.toContain("openpouch prod");
+    } finally { await client.close(); }
+  });
+});
+
 describe("openpouch MCP server (harness-neutral, stdio-compatible)", () => {
   it("exposes EXACTLY the 19-tool set — and deliberately NO approve tool", async () => {
     const client = await setup();
@@ -172,7 +203,7 @@ describe("openpouch MCP server (harness-neutral, stdio-compatible)", () => {
     expect(json.healthPathCheck).toEqual({ path: "/api/health", passed: true, httpStatus: 200 });
     expect(json.envVars).toEqual(["GREETING"]);
     // copyable follow-ups ride along over MCP too (OpenClaw 2026-07-05 #4)
-    expect((json.nextCommands as { verify: string }).verify).toBe("openpouch verify --json --health-path /api/health");
+    expect((json.nextCommands as { verify: string }).verify).toBe("openpouch verify --json --health-path /api/health --env preview");
     // redaction is the DEFAULT over MCP: the token never enters chat context
     expect(json.claimUrlRedacted).toBe(true);
     expect(JSON.stringify(json)).not.toContain("sekrit");
@@ -191,6 +222,34 @@ describe("openpouch MCP server (harness-neutral, stdio-compatible)", () => {
     expect(JSON.stringify(privateResult)).not.toContain("fictional-env-marker");
     expect(JSON.stringify(privateResult)).not.toContain("sekrit");
     expect(inventory.tools.find(tool => tool.name === "openpouch_deploy")!.inputSchema.properties).toHaveProperty("envFile");
+  });
+
+  it("resume target keeps mapped apps eligible and names the environment", async () => {
+    const client = await setup();
+    const tools = (await client.listTools()).tools;
+    const update = tools.find(t => t.name === "openpouch_update")!;
+    expect(update.description).not.toContain("Games only.");
+    expect(update.description).toContain("For multiplayer games");
+    expect(tools.find(t => t.name === "openpouch_verify")!.description).toContain("environment");
+    expect(tools.find(t => t.name === "openpouch_logs")!.description).toContain("environment");
+    for (const name of ["openpouch_inspect", "openpouch_plan"]) {
+      expect(tools.find(t => t.name === name)!.description).toContain("all mapped services");
+    }
+    for (const name of ["openpouch_verify", "openpouch_logs"]) {
+      const schema = tools.find(t => t.name === name)!.inputSchema;
+      expect(JSON.stringify(schema.properties?.environment)).toContain("production wins whenever mapped");
+    }
+  });
+
+  it("match safety in the update tool before an agent calls it", async () => {
+    const client = await setup();
+    const update = (await client.listTools()).tools.find(t => t.name === "openpouch_update")!;
+    expect(update.description).toContain("Stop if matches are active or unknown");
+    expect(update.description).toContain("new joins blocked");
+    expect(update.description).toContain("game confirms zero");
+    expect(update.description).toContain("Capacity cannot tell");
+    expect(update.description!.length).toBeLessThan(700);
+    expect(update.annotations?.destructiveHint).toBe(true);
   });
 
   it("treats a shared URL, deletion and payment as separate decisions", async () => {

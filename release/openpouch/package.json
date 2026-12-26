@@ -1,6 +1,6 @@
 {
   "name": "openpouch",
-  "version": "0.7.3",
+  "version": "0.7.4",
   "description": "Deploy public previews of static sites and Node.js apps from a CLI. Check capacity before upload and update an owned OpenPouch URL in place.",
   "license": "Apache-2.0",
   "type": "module",

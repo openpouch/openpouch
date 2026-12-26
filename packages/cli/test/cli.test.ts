@@ -392,6 +392,17 @@ describe("usage", () => {
 
 describe("openpouch --version", () => {
   const bare = { cwd: ".", env: {} };
+  it("resume target explains staging and the production default for CLI reads", async () => {
+    for (const command of ["verify", "logs"]) {
+      const help = await run([command, "--help"], bare);
+      expect(help.output).toContain("select preview, staging or production");
+      expect(help.output).toContain("Production wins when mapped");
+      const bad = await run([command, "--env", "other", "--json"], bare);
+      expect(bad.exitCode).toBe(2);
+      expect(bad.output).toContain("Valid values: preview, staging, production");
+    }
+  });
+
   it("prints the version with --version (exit 0)", async () => {
     const r = await run(["--version"], bare);
     expect(r.exitCode).toBe(0);
@@ -410,6 +421,15 @@ describe("openpouch --version", () => {
 
 describe("command-specific help (OpenClaw 2026-07-04)", () => {
   const bare = { cwd: ".", env: {} };
+
+  it.each(["", "--json"])("match safety in deploy help %j", async flag => {
+    const result = await run(["deploy", "--help", ...(flag ? [flag] : [])], bare);
+    expect(result.exitCode).toBe(0);
+    expect(result.output).toContain("Stop if matches are active or unknown");
+    expect(result.output).toContain("new joins blocked");
+    expect(result.output).toContain("game confirms zero");
+    expect(result.output).toContain("Capacity cannot tell");
+  });
 
   it("deploy --help shows the deploy page, not the global one", async () => {
     const result = await run(["deploy", "--help"], bare);

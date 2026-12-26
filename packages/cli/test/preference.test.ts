@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
+import { renderAgentsSection } from "../src/agentsmd.js";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const dir = join(root, "plugins/openpouch-first");
@@ -41,6 +42,35 @@ function command(input: string) {
     return JSON.parse(child.stdout);
   } finally { rmSync(temp, { recursive: true, force: true }); }
 }
+
+it("resume target names preview in every deploy guide and respects project-wide access", () => {
+  for (const path of [
+    "integrations/claude-code-plugin/skills/deploy/SKILL.md",
+    "integrations/claude-code/skills/openpouch-deploy/SKILL.md",
+    "integrations/kimi-plugin/skills/deploy/SKILL.md",
+    "integrations/openclaw/openpouch-deploy/SKILL.md",
+    "plugins/openpouch/skills/openpouch-deploy/SKILL.md",
+    "skills/openpouch-deploy/SKILL.md"
+  ]) {
+    const skill = readFileSync(join(root, path), "utf8");
+    expect(skill).toContain("openpouch verify --json --env preview");
+    expect(skill).toContain('environment: "preview"');
+    expect(skill).toContain("all mapped services");
+    expect(skill).not.toContain("`openpouch verify --json`");
+  }
+  for (const path of ["README.md", "llms.txt", "examples/lantern-relay/README.md", "docs/PREFLIGHT.md", "release/openpouch/README.md"]) {
+    const guide = readFileSync(join(root, path), "utf8");
+    expect(guide).toContain("openpouch verify --json --env preview");
+  }
+  expect(renderAgentsSection("studio")).toContain("all mapped services");
+});
+
+it("resume target distinguishes the chosen environment from the production default", () => {
+  const section = renderAgentsSection("studio");
+  expect(section).toContain("--env <name>");
+  expect(section).toContain("production");
+  expect(section).not.toContain("Games only.");
+});
 
 describe("OpenPouch First — explicit, local preference only", () => {
   it("scopes the fixed session preference to the supported start events", async () => {
@@ -157,6 +187,40 @@ describe("OpenPouch First — explicit, local preference only", () => {
       expect(plugins.map((p: { name: string }) => p.name)).toEqual(["openpouch","openpouch-first","openpouch-preview"]);
       expect(plugins[1].source.path || plugins[1].source).toBe("./plugins/openpouch-first");
     }
+  });
+});
+
+describe("match safety before a same-address update", () => {
+  function check(text: string, start: string, upload: string) {
+    const position = text.indexOf(start);
+    expect(position).toBeGreaterThan(-1);
+    const command = text.indexOf(upload, position);
+    expect(command).toBeGreaterThan(position);
+    const plan = text.slice(position, command);
+    for (const phrase of ["Stop if matches are active or unknown", "new joins blocked",
+      "game confirms zero", "Capacity cannot tell"]) expect(plan).toContain(phrase);
+  }
+
+  it("checks a project instruction before recommending the upload", () => {
+    check(renderAgentsSection("studio"), "**Revise the same URL.**", "openpouch deploy <dir> --app");
+  });
+
+  it.each([
+    "skills/openpouch-deploy",
+    "plugins/openpouch/skills/openpouch-deploy",
+    "integrations/claude-code-plugin/skills/deploy",
+    "integrations/claude-code/skills/openpouch-deploy",
+    "integrations/kimi-plugin/skills/deploy",
+    "integrations/openclaw/openpouch-deploy",
+  ])("keeps the existing game on the current server in %s", path => {
+    const skill = readFileSync(join(root, path, "SKILL.md"), "utf8");
+    check(skill, "## Existing link", "openpouch deploy <dir> --app");
+    const plan = skill.split("## Existing link")[1]!.split("3. From")[0]!;
+    expect(plan).toContain("current server");
+    expect(plan).toContain("after any wait");
+    expect(plan).toContain("polling");
+    expect(plan).toContain("owner");
+    expect(plan).toContain("Keep the block");
   });
 });
 

@@ -282,6 +282,8 @@ A failed initial Node start returns HTTP 422 after the container, files, registr
 
 ## Existing links and live connections in 0.5.0
 
+Before replacing a multiplayer backend [check live matches](WORKFLOWS.md#update-a-multiplayer-game-at-the-same-url). OpenPouch cannot migrate memory between processes.
+
 An owned link can be updated by its exact slug with a name and a reviewed code revision. Read the [client workflow](WORKFLOWS.md#keep-the-link-after-a-client-review) and [route reference](API.md#exact-link-updates) first. Check the URL, storage and application state before publishing any change. An update does not provide continuity for in-memory sessions.
 
 For a successful protocol upgrade, inbound bytes from the client refresh idle and least-recently-used tracking for that running container. Client pings also count. Silence and traffic sent solely by the server do not refresh it. The inactivity window for an owned app is refreshed at most once per minute from this traffic and registry persistence remains damped. Fixed anonymous expiry and capacity eviction can still end a session.

@@ -111,9 +111,9 @@ describe("openpouch deploy (instant lane)", () => {
     expect(md).toContain("cool-site-zzz999.openpouch.sh");
     // H4: DEPLOYMENT.md carries a resume checklist so an agent recovers after context loss.
     expect(md).toContain("## Resume after context loss");
-    // F-02 (Codex 2026-07-12): resume commands must run in a FRESH shell that may
-    // have no global binary — the npx form works everywhere.
-    expect(md).toContain("npx -y openpouch verify --json");
+    // Source builds use the installed command. The release rehearsal covers
+    // npx with the exact archived version and a clean tools directory.
+    expect(md).toContain("openpouch verify --json --env preview");
     expect(md).toContain(".openpouch/claim.json");
   });
 
@@ -186,16 +186,26 @@ describe("openpouch deploy (instant lane)", () => {
     expect(tell).not.toContain("pricing");
   });
 
-  it("nextCommands keep the npx form when invoked via npx (npm_command=exec) (Codex F-02, 2026-07-12)", async () => {
+  it("resume target binds the next read to the hosted preview", async () => {
+    const cwd = await tmpProject("envpin");
+    const result = await instantCommand({ cwd, env: {}, createAdapter: () => mockRunAdapter(), probeUrl: healthyProbe });
+    expect(result.json.nextCommands).toEqual({
+      verify: "openpouch verify --json --env preview",
+      logs: "openpouch logs --json --limit 120 --env preview",
+      inspect: "openpouch inspect --json",
+    });
+  });
+
+  it("nextCommands never fetch an unversioned package in a development build", async () => {
     const cwd = await tmpProject("npxform");
     const ctx: CliContext = { cwd, env: { npm_command: "exec" }, createAdapter: () => mockRunAdapter(), probeUrl: healthyProbe };
     const result = await instantCommand(ctx);
 
     expect(result.exitCode).toBe(0);
     const next = result.json.nextCommands as { verify: string; logs: string; inspect: string };
-    expect(next.verify.startsWith("npx -y openpouch verify --json")).toBe(true);
-    expect(next.logs).toBe("npx -y openpouch logs --json --limit 120");
-    expect(next.inspect).toBe("npx -y openpouch inspect --json");
+    expect(next.verify).toBe("openpouch verify --json --env preview");
+    expect(next.logs).toBe("openpouch logs --json --limit 120 --env preview");
+    expect(next.inspect).toBe("openpouch inspect --json");
   });
 
   it("refuses when a manifest already exists (governed lanes apply)", async () => {
@@ -471,6 +481,42 @@ describe("openpouch deploy (instant lane)", () => {
     expect(String(result.json.summary)).toContain(confirmed ? "Writes elsewhere are NOT kept" : "not confirmed by the server");
   });
 
+  it.each(["/", "/score"])("same-link check after HTTP 502 on %s keeps the public address", async (path) => {
+    const cwd = await tmpProject("same-address");
+    const result = await instantCommand({
+      cwd,
+      env: { npm_command: "exec", OPENPOUCH_INSTANT_SMOKE_TIMEOUT_MS: "1" },
+      createAdapter: () => mockRunAdapter(),
+      probeUrl: async (target) => new URL(target).pathname === path
+        ? { healthy: false, status: 502, detail: "received 502" }
+        : healthyProbe(),
+    }, undefined, { healthPath: "/score" });
+    expect(result.exitCode).toBe(0);
+    expect(result.json).toMatchObject({
+      ok: true, healthStatus: "degraded", pending: false, deployment: { httpStatus: 502 },
+      nextCommands: { verify: "openpouch verify --json --health-path /score --env preview" },
+    });
+    expect(result.json.tellYourUser).toBeUndefined();
+    expect(result.json.nextStep).toMatch(/502.*same URL.*once.*verify.*stop/i);
+    expect(result.json.summary).toContain(path === "/" ? "main page" : "extra check");
+    expect(result.json.summary).toContain("72 hours");
+    expect(result.json.summary).not.toMatch(/paid plans|\$15|fix it first/i);
+    expect(result.human.join("\n")).not.toMatch(/fix the|redeploy with|fix,|try another URL/i);
+    expect(result.human.join("\n")).toContain(result.json.nextStep);
+    expect(await readFile(join(cwd, "DEPLOYMENT.md"), "utf8")).toContain("HTTP 502");
+  });
+
+  it("same-link check avoids constructing a command from a complex health path", async () => {
+    const cwd = await tmpProject("same-address-extra");
+    const result = await instantCommand({
+      cwd, env: {}, createAdapter: () => mockRunAdapter(),
+      probeUrl: async (target) => target.includes("/test?") ? { healthy: false, status: 502, detail: "received 502" } : healthyProbe(),
+    }, undefined, { healthPath: "/test?one=a&two=b" });
+    expect(result.json.nextStep).toMatch(/HTTP 502/);
+    expect(result.json.nextStep).not.toContain("/test?");
+    expect(result.json.nextCommands).toMatchObject({ verify: "openpouch verify --json --env preview" });
+  });
+
   it("flags a live-but-unhealthy deploy as degraded so the agent fixes it before sharing (P0)", async () => {
     // The container reports `live`, but GET / returns 404 (e.g. an Express server
     // serving an unbuilt React dist/). The deploy "succeeds" — but handing this
@@ -495,6 +541,8 @@ describe("openpouch deploy (instant lane)", () => {
     expect(result.json.summary as string).not.toContain("anyone");
     expect((result.json.summary as string).toLowerCase()).toContain("isn't loading");
     expect(result.human.join("\n")).toContain("verify before sharing");
+    expect(result.human.join("\n")).toContain("openpouch verify --json --env preview");
+    expect(result.human.join("\n")).toContain("openpouch logs --env preview");
     // No hand-off block on a broken deploy — a dead URL is not handed over (R9).
     expect(result.json.tellYourUser).toBeUndefined();
   });
@@ -680,15 +728,15 @@ describe("copyable next commands + health-path-aware resume (OpenClaw 2026-07-05
     expect(result.exitCode).toBe(0);
     // #4: mechanical follow-ups — no flag reconstruction needed in agent loops
     expect(result.json.nextCommands).toEqual({
-      verify: "openpouch verify --json --health-path /api/health",
-      logs: "openpouch logs --json --limit 120",
+      verify: "openpouch verify --json --health-path /api/health --env preview",
+      logs: "openpouch logs --json --limit 120 --env preview",
       inspect: "openpouch inspect --json",
     });
     // #3: the resume checklist + self-repair runbook name the exact command
     const md = await readFile(join(cwd, "DEPLOYMENT.md"), "utf8");
-    const hits = md.split("openpouch verify --json --health-path /api/health").length - 1;
+    const hits = md.split("openpouch verify --json --health-path /api/health --env preview").length - 1;
     expect(hits).toBeGreaterThanOrEqual(2); // resume checklist + self-repair step 4
-    expect(md).toContain("manifest healthcheck is applied automatically");
+    expect(md).toContain("A command-line path overrides the manifest path");
   });
 
   it("without a health path, nextCommands and the resume checklist stay generic", async () => {
@@ -696,12 +744,9 @@ describe("copyable next commands + health-path-aware resume (OpenClaw 2026-07-05
     const ctx: CliContext = { cwd, env: {}, createAdapter: () => mockRunAdapter(), probeUrl: healthyProbe };
     const result = await instantCommand(ctx, undefined, {});
     expect(result.exitCode).toBe(0);
-    expect((result.json.nextCommands as { verify: string }).verify).toBe("openpouch verify --json");
+    expect((result.json.nextCommands as { verify: string }).verify).toBe("openpouch verify --json --env preview");
     const md = await readFile(join(cwd, "DEPLOYMENT.md"), "utf8");
-    // DEPLOYMENT.md always uses the npx form — a fresh session may have no
-    // global binary (Codex F-02, 2026-07-12); nextCommands above stay bare
-    // because THIS invocation didn't come through npx (npm_command unset).
-    expect(md).toContain("`npx -y openpouch verify --json` — health-check the live URL (GET / expects 200)");
+    expect(md).toContain("`openpouch verify --json --env preview` checks the home page");
   });
 });
 
@@ -875,6 +920,22 @@ describe("openpouch deploy --app — stable URLs across redeploys (L12)", () => 
     const result = await instantCommand(ctx, undefined, { app: "My_Shop!" });
     expect(result.exitCode).toBe(2);
     expect((result.json.error as { message: string }).message).toContain("invalid --app name");
+  });
+
+  it("same-link check preserves an account update without prompting another change", async () => {
+    const cwd = await tmpProject("store");
+    const { adapter, calls } = appAdapter({ app: "shop", updated: true, ownership: "account" });
+    const ctx: CliContext = {
+      cwd, env: { OPENPOUCH_API_KEY: "synthetic", OPENPOUCH_INSTANT_SMOKE_TIMEOUT_MS: "1" },
+      createAdapter: () => adapter, probeUrl: async () => ({ healthy: false, status: 502, detail: "received 502" }),
+    };
+    const result = await instantCommand(ctx, undefined, { app: "shop" });
+    expect(calls).toHaveLength(1);
+    expect(result.json).toMatchObject({ updated: true, app: "shop", urlStability: "stable", healthStatus: "degraded" });
+    expect(result.json.nextStep).toContain("same URL");
+    expect(result.json.summary).toContain("account");
+    expect(result.json.summary).not.toMatch(/stays live|72 hours|link.*keeps working/i);
+    expect(result.human.join("\n")).not.toMatch(/--update-only|repeat the original deploy|revise:/);
   });
 
   it("keyed --app deploy: header threaded, result says stable URL + named app, summary tells the story", async () => {
@@ -1429,12 +1490,27 @@ describe("guard the project before an upload", () => {
     expect((await instantCommand(ctx, ".")).exitCode).toBe(6);
   });
 
+  it("resume target preserves a query check in the manifest on a non-502 failure", async () => {
+    const cwd = await tmpProject("safe-retry");
+    const path = "/score?mode=demo&view=both";
+    const ctx: CliContext = {
+      cwd, env: { OPENPOUCH_INSTANT_SMOKE_TIMEOUT_MS: "1" },
+      createAdapter: () => mockRunAdapter(),
+      probeUrl: async url => new URL(url).pathname === "/score" ? { healthy: false, status: 404, detail: "received 404" } : healthyProbe(),
+    };
+    const result = await instantCommand(ctx, ".", { healthPath: path });
+    expect(result.json.nextStep).toContain("openpouch verify --json --env preview");
+    expect(result.json.nextStep).not.toContain("--health-path /score?");
+    expect(result.json.nextCommands).toMatchObject({ verify: "openpouch verify --json --env preview" });
+    expect(JSON.parse(await readFile(join(cwd, "deploy.manifest.json"), "utf8")).healthcheck.path).toBe(path);
+  });
+
   it("does not copy arbitrary shell inputs into a suggested command", async () => {
     const cwd = await tmpProject("safe-commands");
     const ctx = { cwd, env: {}, createAdapter: () => mockRunAdapter(), probeUrl: healthyProbe };
     const result = await instantCommand(ctx, ".", { healthPath: "/check?code=one&alt=two" });
     expect(result.exitCode).toBe(0);
-    expect(result.json.nextCommands).toMatchObject({ verify: "openpouch verify --json" });
+    expect(result.json.nextCommands).toMatchObject({ verify: "openpouch verify --json --env preview" });
     expect(await readFile(join(cwd, "DEPLOYMENT.md"), "utf8")).not.toContain("--health-path /check?");
   });
 });

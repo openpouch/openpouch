@@ -1,6 +1,8 @@
 # Architecture
 
-Architecture of the 0.5.0 service and 0.7.3 clients. Availability, account, checkout and runtime settings depend on the target service. Check the running service separately.
+The CLI and MCP share the validated evidence writer in `packages/core/src/evidence-io.ts`. It derives a [target-specific recovery command](CLI.md#confirm-the-environment-after-a-handoff) from the newest deployment. The release builder injects the client version, and the CLI reuses the same command formatter after instant deployment. The provider selection defaults and service API stay unchanged.
+
+Architecture of the 0.5.0 service and 0.7.4 clients. Availability, account, checkout and runtime settings depend on the target service. Check the running service separately.
 
 The CLI and MCP server run locally. Both call the same command handlers; MCP exposes 19 tools and deliberately no approve tool. The core package defines strict manifest/policy/evidence schemas, policy decisions, signing payloads and the provider interface. Three adapters connect to Render, Vercel and openpouch-run. The instant lane's server, run-d, is included in this repository; the optional governed lane controls the user's own provider service.
 
@@ -13,6 +15,8 @@ CLI / MCP → shared CLI command handlers → core policy + schemas
                                                       └─ orchestrator → Docker wrapper
 Caddy → public/<slug> static copies or run-d → dynamic app container
 ```
+
+CLI and MCP share one instant health gate, standalone verifier and human summaries. A final HTTP 502 after a successful upload can come from the upstream app or the host. [Current source](CLI.md#http-502-after-deployment) provides guidance only. The verifier [binds local observations](DATA-MODEL.md#verification-history) before and after the network round trip. Neither this rule nor generated hand-off text initiates another deployment.
 
 Repo files `deploy.manifest.json`, `deploy.policy.json`, `deploy.evidence.json` and generated `DEPLOYMENT.md` preserve project mapping and evidence. They are not a guarantee of current provider health. Credentials and claim capabilities belong in protected local files outside the project; approval state is private project-local runtime state. Server truth is separate: accounts, registry, runtime environment, private source, public copies, volumes, transactions and telemetry.
 

@@ -39,7 +39,7 @@ export async function rollbackCommand(ctx: CliContext, environment: EnvironmentN
   }
 
   const cfg = manifest.environments[environment];
-  if (cfg === undefined || cfg.serviceId === undefined) {
+  if (cfg === undefined || cfg.serviceId === undefined || !cfg.serviceId.trim()) {
     return errorResult(
       EXIT.MANIFEST,
       "env",
@@ -48,22 +48,19 @@ export async function rollbackCommand(ctx: CliContext, environment: EnvironmentN
     );
   }
 
+  // A hosted app has no provider-side Git rollback. Stale evidence from
+  // a different mapping must never send it into the approval path.
+  if (cfg.provider === "openpouch-run") {
+    return errorResult(
+      EXIT.MANIFEST,
+      "env",
+      "instant-lane previews can't be rolled back",
+      "For the same link, confirm ownership, project, revision and URL. Restore a known good build with --update-only only after approval. A plain `openpouch deploy` creates a different preview.",
+    );
+  }
   const evidence = await readEvidence(ctx.cwd);
   const latest = evidence.deployments.find((d) => d.environment === environment);
   if (latest === undefined || latest.rollbackAnchor === undefined) {
-    // R9.2: the instant lane (openpouch-run) never records a rollback anchor —
-    // each `openpouch deploy` ships a fresh ephemeral preview, not a versioned
-    // release, so there is no prior version to restore. The generic "no anchor"
-    // fix implies a reachable state that doesn't exist for instant; tell the
-    // truth and point at the move that actually works (redeploy).
-    if (cfg.provider === "openpouch-run") {
-      return errorResult(
-        EXIT.MANIFEST,
-        "env",
-        "instant-lane previews can't be rolled back",
-        "The instant lane ships fresh ephemeral previews, not versioned releases — there's no earlier version to restore. Fix the issue, then ship a new one with `openpouch deploy`.",
-      );
-    }
     return errorResult(
       EXIT.MANIFEST,
       "env",
@@ -77,7 +74,7 @@ export async function rollbackCommand(ctx: CliContext, environment: EnvironmentN
 
   const apiKey = await resolveProviderApiKey(ctx.env, cfg.provider);
 
-  const gate = await passPolicyGate(ctx, policyLoad.policy, environment, "rollback", cfg.serviceId, "openpouch rollback", await approvalScope(ctx.cwd, { manifest, cfg, rollbackAnchor: latest.rollbackAnchor }), async () => apiKey === undefined ? missingKeyError(cfg.provider) : undefined);
+  const gate = await passPolicyGate(ctx, policyLoad.policy, environment, "rollback", cfg.serviceId, `openpouch rollback --env ${environment}`, await approvalScope(ctx.cwd, { manifest, cfg, rollbackAnchor: latest.rollbackAnchor }), async () => apiKey === undefined ? missingKeyError(cfg.provider) : undefined);
   if (!gate.ok) return gate.result;
 
   if (apiKey === undefined) return missingKeyError(cfg.provider);

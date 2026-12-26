@@ -41,13 +41,18 @@ export async function deployCommand(
   const policy = policyLoad.policy;
 
   const cfg = manifest.environments[environment];
-  if (cfg === undefined || cfg.serviceId === undefined) {
+  if (cfg === undefined || cfg.serviceId === undefined || !cfg.serviceId.trim()) {
     return errorResult(
       EXIT.MANIFEST,
       "env",
       `environment "${environment}" is not mapped to a service`,
       `Add environments.${environment}.serviceId to deploy.manifest.json (or re-run \`openpouch init --force\`).`,
     );
+  }
+
+  if (cfg.provider === "openpouch-run") {
+    return errorResult(EXIT.MANIFEST, "env", "hosted previews do not support Git deployment",
+      "Check the account and original URL. For an authorized update to the same link, verify the revision before using --update-only.");
   }
 
   const isolation = targetIsolationError(manifest, environment);
@@ -103,7 +108,7 @@ export async function deployCommand(
         ...(smokeSkipped
           ? {
               smokeSkipped: true,
-              note: `Deployed live, but health was not checked — this environment has no url in deploy.manifest.json to test against. Add environments.${environment}.url, then run \`openpouch verify\`.`,
+              note: `Deployed live, but health was not checked — this environment has no url in deploy.manifest.json to test against. Add environments.${environment}.url, then run \`openpouch verify --env ${environment}\`.`,
             }
           : {}),
         evidence: ["deploy.evidence.json", "DEPLOYMENT.md"],
@@ -120,7 +125,7 @@ export async function deployCommand(
         `  deploy: ${d.id} [${d.status}]${d.commit !== undefined ? ` commit ${d.commit.slice(0, 10)}` : ""}`,
         ...(d.url !== undefined ? [`  url: ${d.url}`] : []),
         ...(result.smokePassed !== undefined ? [`  smoke: ${result.smokePassed ? "passed" : "FAILED"}`] : []),
-        ...(smokeSkipped ? [`  smoke: skipped (no url for ${environment}) — add environments.${environment}.url, then \`openpouch verify\``] : []),
+        ...(smokeSkipped ? [`  smoke: skipped (no url for ${environment}) — add environments.${environment}.url, then \`openpouch verify --env ${environment}\``] : []),
         ...(d.approvedBy !== undefined ? [`  approved by: ${d.approvedBy} (request ${approvalId})`] : []),
         ...(d.rollbackAnchor !== undefined ? [`  rollback anchor: ${d.rollbackAnchor}`] : []),
         `  evidence: deploy.evidence.json + DEPLOYMENT.md updated`,

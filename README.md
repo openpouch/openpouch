@@ -12,7 +12,7 @@
 
 **Only want advice?** [Plan a web preview in your assistant](plugins/openpouch-preview/README.md) from a short description, without installing a server or sharing your files. [Ask once, save a personal preference or install the planning skill with GitHub CLI or Google Antigravity](docs/HARNESSES.md#plan-a-web-preview). [Check a preview in your browser](https://openpouch.dev/check-preview) or use [OpenPouch Preview Check](integrations/preview-check/README.md), a separate read-only MCP server. It works with fixed choices and can ask the public service about capacity. It cannot read your project, publish files or modify a saved link.
 
-**Try a real update locally.** [Lantern Relay](examples/lantern-relay/README.md) is a small multiplayer game. Give two players different scores, restart its Node.js server at the same address and see what survives in each browser. No upload required.
+**Try a real update locally.** [Lantern Relay](examples/lantern-relay/README.md) is a small multiplayer game. Give two players different scores, restart its Node.js server at the same address and see what survives in each browser. No upload required. [Two matches are still running. Is it safe to update?](docs/WORKFLOWS.md#update-a-multiplayer-game-at-the-same-url)
 
 ![Recorded example of an anonymous preview on a host with available capacity](docs/assets/openpouch-hero-loop.gif)
 
@@ -60,11 +60,13 @@ Check the returned `url` and `healthStatus`. Share the public address only after
 
 ### Keep the original client link
 
+For a multiplayer game, [check active matches](docs/WORKFLOWS.md#update-a-multiplayer-game-at-the-same-url) before any upload. If the game cannot block new joins and confirm zero live matches, leave the current server running.
+
 Use `openpouch list --json` on the owner's account. Match the entire URL. If `supportsExactUpdate` is missing or false, contact support about the existing address before publishing. On a compatible CLI and server, substitute the actual slug and current app name below. For an unnamed link use an unused name. Back up server files and plan for interrupted sessions first. The listed `revision` must match the latest local preview revision. With no recorded revision, review the current source with its owner first and provide `--if-revision <reviewed-id>` or MCP `ifRevision`. On a mismatch stop and reconcile the code. Never change only the ID to retry.
 
 ```sh
 openpouch deploy . --app studio --update-only atelier-abc123 --redact-secrets --json
-openpouch verify --json
+openpouch verify --json --env preview
 ```
 
 For a claimed preview, [check the starting version and the update result](docs/PREFLIGHT.md#check-an-update-at-the-original-address) from the original project. Confirm the new version on the owning account and test the app at the same address. Never repeat an upload to recover a missing result.

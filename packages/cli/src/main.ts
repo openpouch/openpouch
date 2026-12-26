@@ -79,7 +79,7 @@ const USAGE = [
   "  --version, -v  print the openpouch version and exit (also: `openpouch version`)",
   "  --json         machine-readable output (single JSON object on stdout)",
   "  --force        (init) overwrite existing manifest/policy",
-  "  --env <name>   (verify/logs/rollback) target environment, default: the deploy's environment (production, or the single one — e.g. an instant preview)",
+  "  --env <name>   (verify/logs/rollback) select preview, staging or production. Defaults to production when mapped.",
   "  --limit <n>    (logs) number of log lines, default: 50",
   "  --var K=V      (deploy) set an env var in the deployed app (repeatable); the value never appears in output/logs/evidence",
   "  --app <name>   (deploy) create or update by account name",
@@ -128,6 +128,9 @@ const COMMAND_HELP: Record<string, string[]> = {
     "Before a new upload, the CLI checks capacity without sending project data.",
     "A full new-preview lane can still allow an owned update. Use --update-only",
     "to keep the original link. A normal deploy can create another URL.",
+    "Multiplayer updates can end live games. Stop if matches are active or unknown.",
+    "Proceed only with new joins blocked and after the game confirms zero live",
+    "matches on the current server. Capacity cannot tell you this.",
     "",
     "flags:",
     "  --app <name>     account required. Creates a new URL if no live app has this name on your account.",
@@ -240,6 +243,7 @@ const COMMAND_HELP: Record<string, string[]> = {
     "deploy time via --var/--env-file appear as `deployProvided` (names only,",
     "from local evidence) — the instant lane never exposes them via the API.",
     "",
+    "Confirm read access to all mapped services first.",
     "example: openpouch inspect --json",
     "common failure: \"no deploy.manifest.json\" → run `openpouch init` (governed) or deploy first (instant)",
   ],
@@ -247,8 +251,9 @@ const COMMAND_HELP: Record<string, string[]> = {
     "usage: openpouch plan [--json]",
     "",
     "Per environment: policy decision, blockers, readiness, next steps —",
-    "without deploying anything.",
+    "without deploying anything. No staging deployment command is available.",
     "",
+    "Confirm read access to all mapped services first.",
     "example: openpouch plan --json",
   ],
   preview: [
@@ -258,6 +263,7 @@ const COMMAND_HELP: Record<string, string[]> = {
     "autonomous if policy allows). For the zero-config instant preview use",
     "`openpouch deploy`.",
     "",
+    "Fixed preview target. Do not pass --env.",
     "example: openpouch preview --json",
   ],
   prod: [
@@ -267,6 +273,7 @@ const COMMAND_HELP: Record<string, string[]> = {
     "requires one; a HUMAN approves in an interactive terminal (`openpouch",
     "approve`). Agents cannot approve (by design).",
     "",
+    "Fixed production target. Staging is not supported. Do not pass --env.",
     "example: openpouch prod --json",
     "common failure: exit 6 (approval required) → ask your human to run `openpouch approve`",
   ],
@@ -279,30 +286,32 @@ const COMMAND_HELP: Record<string, string[]> = {
   verify: [
     "usage: openpouch verify [--env <name>] [--health-path <p>] [--json]",
     "",
-    "Run the healthcheck against the live URL and append the results to the",
-    "evidence. Default check: the manifest's healthcheck (or GET / expects 200).",
+    "Check the live URL. Append results only to the same unchanged local",
+    "deployment. Default: manifest healthcheck or GET / expects 200.",
     "With --health-path (or a non-/ manifest healthcheck) it checks BOTH `/` and",
     "the given path — a full-stack app can serve `/` while its API is broken.",
     "",
     "flags:",
-    "  --env <name>      target environment (default: the deploy's environment)",
+    "  --env <name>      select preview, staging or production. Production wins when mapped.",
     "  --health-path <p> one-off extra path to check, e.g. /api/health",
     "",
-    "example: openpouch verify --health-path /api/health --json",
-    "common failure: exit 8 (check failed) → `openpouch logs --json` shows why; fix, redeploy, re-verify",
+    "example: openpouch verify --env preview --health-path /api/health --json",
+    "exit 8 (check failed): on HTTP 502 keep the same URL. If authorized, pause",
+    "and verify once with the same checks. Stop on repeated failure. Investigate",
+    "privately before changing anything. Do not retry an upload on this signal.",
   ],
   logs: [
     "usage: openpouch logs [--env <name>] [--limit <n>] [--json]",
     "",
     "Structured runtime logs ({timestamp, message}) of the deployed app —",
-    "install/build/app phases are tagged [install]/[build]/[app]. First step of",
-    "the self-repair loop when a deploy is unhealthy.",
+    "install/build/app phases are tagged [install]/[build]/[app]. Review privately.",
+    "A failed health check alone does not establish an app defect.",
     "",
     "flags:",
-    "  --env <name>   target environment (default: the deploy's environment)",
+    "  --env <name>   select preview, staging or production. Production wins when mapped.",
     "  --limit <n>    number of log lines (default 50)",
     "",
-    "example: openpouch logs --json --limit 120",
+    "example: openpouch logs --env preview --json --limit 120",
   ],
   rollback: [
     "usage: openpouch rollback [--env <name>] [--json]",
@@ -454,6 +463,25 @@ export async function run(argv: string[], ctx: CliContext): Promise<CliResult> {
     return render(await availabilityCommand(ctx), json, ctx.env);
   }
 
+  // Never silently ignore a requested environment. parseArgs normally
+  // accepts extra positionals and keeps only the last repeated option.
+  const selectsEnvironment = command === "verify" || command === "logs" || command === "rollback";
+  const fixedTarget = command === "prod" || command === "preview";
+  const allTargets = command === "inspect" || command === "plan";
+  const options = parsed.tokens.filter(t => t.kind === "option");
+  const targetOptions = options.filter(t => t.name === "env");
+  if (targetOptions.length > 1 || (targetOptions.length !== 0 && !selectsEnvironment) ||
+      parsed.positionals.some(value => value === "--env" || value.startsWith("--env=")) ||
+      ((selectsEnvironment || fixedTarget || allTargets) &&
+        (parsed.positionals.length !== 1 || options.some(t =>
+          t.name !== "json" && t.name !== "env" &&
+          !(t.name === "limit" && command === "logs") &&
+          !(t.name === "health-path" && command === "verify"))))) {
+    return render(errorResult(EXIT.USAGE, "usage", "unsupported option or ambiguous deployment target",
+      "Only verify, logs and rollback accept one --env. Use preview or prod only for that named target. " +
+      "There is no staging deploy command. Inspect and plan cover all mappings. Check the command's --help."), json, ctx.env);
+  }
+
   // --health-path (deploy/verify): an origin-relative path like /api/health.
   const healthPath = parsed.values["health-path"];
   if (healthPath !== undefined && !healthPath.startsWith("/")) {
@@ -472,7 +500,7 @@ export async function run(argv: string[], ctx: CliContext): Promise<CliResult> {
     const parsedEnv = environmentNameSchema.safeParse(parsed.values.env);
     if (!parsedEnv.success) {
       return render(
-        errorResult(EXIT.USAGE, "usage", `invalid --env: ${parsed.values.env}`, "Valid values: preview, production."),
+        errorResult(EXIT.USAGE, "usage", `invalid --env: ${parsed.values.env}`, "Valid values: preview, staging, production."),
         json,
       );
     }

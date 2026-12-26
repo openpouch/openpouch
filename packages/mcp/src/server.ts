@@ -118,12 +118,15 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
   const cwdField = {
     cwd: z.string().optional().describe("Project directory containing deploy.manifest.json (default: server cwd)"),
   };
+  // A raw shape strips unknown keys in the SDK. Reject a conflicting
+  // environment before reaching the adapter or an approval request.
+  const projectInput = z.object(cwdField).strict();
   const envField = {
     environment: z
       .enum(ENV_VALUES)
       .optional()
       .describe(
-        "Target environment. Omit to use the deploy's environment — production if the manifest has one, otherwise the single mapped env (e.g. an instant-lane preview). Same default as the CLI.",
+        "Select the confirmed target explicitly. If omitted, production wins whenever mapped, even after a preview. Otherwise the CLI default applies, including preview for a single instant deployment.",
       ),
   };
 
@@ -142,8 +145,8 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
     "openpouch_inspect",
     {
       description:
-        "Answer: what is deployed, where, on which commit, which required env vars are missing (names only — never values), and what drift exists between manifest and provider. Env vars passed at deploy time (--var/--env-file) appear as `deployProvided` (names from local evidence — the instant lane never exposes them via the API). Read-only. The result carries a plain-language `summary` you can relay directly to a non-technical human.",
-      inputSchema: cwdField,
+        "Requires read access to all mapped services. Answer: what is deployed, where, on which commit, which required env vars are missing (names only — never values), and what drift exists between manifest and provider. Env vars passed at deploy time (--var/--env-file) appear as `deployProvided` (names from local evidence — the instant lane never exposes them via the API). Read-only. The result carries a plain-language `summary` you can relay directly to a non-technical human.",
+      inputSchema: projectInput,
       annotations: readOnly,
     },
     async ({ cwd }) => runTool(() => inspectCommand(makeCtx(cwd))),
@@ -153,8 +156,8 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
     "openpouch_plan",
     {
       description:
-        "Per environment: the policy decision (allowed / requires-approval / denied), blockers, readiness, and concrete next steps including the human-approval path. Read-only — reports, never acts.",
-      inputSchema: cwdField,
+        "Requires read access to all mapped services. Per environment: the policy decision (allowed / requires-approval / denied), blockers, readiness, and concrete next steps including the human-approval path. Reports all mappings. No staging deployment command. Never substitute production.",
+      inputSchema: projectInput,
       annotations: readOnly,
     },
     async ({ cwd }) => runTool(() => planCommand(makeCtx(cwd))),
@@ -212,7 +215,7 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
     "openpouch_deploy",
     {
       description:
-        "Publish a public preview of a reviewed folder with permission. For advice use openpouch_availability. Before a new upload this tool also checks capacity. If error.preflight.uploaded is false, no archive went to the host. Anonymous access depends on the host. This tool can create a new URL or replace an existing named app. Use openpouch_list and openpouch_update to preserve an existing link. Check url, healthStatus and the actual feature before sharing. Keep keys, private claim material, runtime values and logs out of chat. The local .openpouch/claim.json pointer is private. Prefer envFile over inline values.",
+        "Publish a public preview of a reviewed folder with permission. For advice use openpouch_availability. Before a new upload this tool also checks capacity. If error.preflight.uploaded is false, no archive went to the host. Anonymous access depends on the host. This tool can create a new URL or replace an existing named app. Use openpouch_list and openpouch_update to preserve an existing link. Never replace a game with active or unknown matches. Check url, healthStatus and the actual feature before sharing. Keep keys, private claim material, runtime values and logs out of chat. The local .openpouch/claim.json pointer is private. Prefer envFile over inline values.",
       annotations: { destructiveHint: true, readOnlyHint: false },
       inputSchema: instantInput.extend({
         waitForCapacitySeconds: z.number().int().min(1).max(900).optional().describe("Only for a new anonymous hosted Node preview with no local history, account, environment or persistence. Checks before a single upload. Allow time for the deploy after the wait. Never repeat an uncertain upload."),
@@ -225,7 +228,7 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
   server.registerTool(
     "openpouch_update",
     {
-      description: "Update exactly one live URL on the signed-in account. Match the project, latest preview and URL to openpouch_list. Keep conflicting history and stop. Without a local revision, review the live source with the owner first and pass ifRevision. Never substitute a newer ID to retry. For an unnamed link choose an unused app name. Back up files first. Sessions can disconnect. If unavailable or rejected, never fall back to openpouch_deploy.",
+      description: "Update exactly one live URL on the signed-in account. Match the project, latest preview and URL to openpouch_list. Keep conflicting history and stop. Without a local revision, review the live source with the owner first and pass ifRevision. Never substitute a newer ID to retry. For an unnamed link choose an unused app name. Back up files first. Sessions can disconnect. For multiplayer games, check the live rooms. Stop if matches are active or unknown. Proceed only with new joins blocked and after the game confirms zero live matches on the current server. Capacity cannot tell you this. If unavailable or rejected, never fall back to openpouch_deploy.",
       annotations: { destructiveHint: true, readOnlyHint: false },
       inputSchema: instantInput.extend({
         app: name.describe("Current app name or an unused name for an unnamed link."),
@@ -242,8 +245,8 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
     "openpouch_deploy_preview",
     {
       description:
-        "Deploy the preview environment through the governed pipeline (policy check → deploy → poll → smoke → evidence). Default policy allows previews autonomously. For the zero-config instant preview (no manifest/provider key) use openpouch_deploy instead. On success the live URL is returned at top-level `url`, plus a plain-language `summary` to relay to your human.",
-      inputSchema: cwdField,
+        "Deploy the preview environment only through the governed pipeline (policy check → deploy → poll → smoke → evidence). Default policy allows previews autonomously. For the zero-config instant preview (no manifest/provider key) use openpouch_deploy instead. On success the live URL is returned at top-level `url`, plus a plain-language `summary` to relay to your human.",
+      inputSchema: projectInput,
     },
     async ({ cwd }) => runTool(() => deployCommand(makeCtx(cwd), "preview")),
   );
@@ -252,8 +255,8 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
     "openpouch_deploy_production",
     {
       description:
-        "Deploy production through the governed pipeline. If policy requires approval, this returns approvalRequest{id} with isError — ask your HUMAN to run `openpouch approve <id>` in their own terminal, then call this tool again. Agents cannot approve; there is intentionally no approve tool. Every result carries a plain-language `summary` to relay to your human; on a live deploy the URL is at top-level `url`.",
-      inputSchema: cwdField,
+        "Deploy production only. No staging or preview override. If policy requires approval, this returns approvalRequest{id} with isError — ask your HUMAN to run `openpouch approve <id>` in their own terminal, then call this tool again. Agents cannot approve; there is intentionally no approve tool. Every result carries a plain-language `summary` to relay to your human; on a live deploy the URL is at top-level `url`.",
+      inputSchema: projectInput,
     },
     async ({ cwd }) => runTool(() => deployCommand(makeCtx(cwd), "production")),
   );
@@ -262,8 +265,8 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
     "openpouch_verify",
     {
       description:
-        "Run the healthcheck/smoke against the environment's live URL and append the results to the evidence (deploy.evidence.json + DEPLOYMENT.md). For a full-stack app pass healthPath (e.g. /api/health) — it is checked IN ADDITION to `/`, because a live shell can hide a dead API. The result carries a plain-language `summary` (healthy / has a problem) you can relay to your human.",
-      inputSchema: {
+        "Select the intended environment. Production is the default when configured. Check the manifest URL and append results only to an unchanged matching deployment. Use healthPath for a real API route in addition to the home page. On HTTP 502 keep the same URL. With permission, pause and verify the same checks once. Stop on repeated failure. Do not upload, roll back or share based on a 502. Relay the summary.",
+      inputSchema: z.object({
         ...cwdField,
         ...envField,
         healthPath: z
@@ -271,7 +274,7 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
           .startsWith("/", "must be an origin-relative path like /api/health")
           .optional()
           .describe("Extra path that must ALSO return 200 (e.g. /api/health) — checked in addition to /"),
-      },
+      }).strict(),
     },
     async ({ cwd, environment, healthPath }) => {
       const ctx = makeCtx(cwd);
@@ -283,12 +286,12 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
     "openpouch_logs",
     {
       description:
-        "Structured runtime logs ({timestamp, message}) of the mapped service. Read-only. This is the first step of the self-repair loop: when a deploy comes back unhealthy (a failed verify, a non-200 app, or a pending/not-yet-live URL), read the logs to find the cause, fix the code or config, redeploy, then verify — repeat until it passes.",
-      inputSchema: {
+        "Structured runtime logs ({timestamp, message}) of the mapped service. Select the intended environment explicitly. Read-only. Inspect privately for evidence of a specific install, build or app problem. HTTP 502 can also originate outside the app. Follow the bounded verification advice from openpouch_verify. Only change code or retry a deployment with a confirmed reason and authorization.",
+      inputSchema: z.object({
         ...cwdField,
         ...envField,
         limit: z.number().int().positive().max(500).optional().describe("Max log lines (default 50)"),
-      },
+      }).strict(),
       annotations: readOnly,
     },
     async ({ cwd, environment, limit }) => {
@@ -301,8 +304,8 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
     "openpouch_rollback",
     {
       description:
-        "Redeploy the recorded rollback anchor commit (the deploy that was live before the latest one). Approval-gated like any write action — may return approvalRequest{id} for your human.",
-      inputSchema: { ...cwdField, ...envField },
+        "Redeploy the recorded rollback anchor commit. Confirm the environment and repeat that exact target after human approval. Hosted previews have no Git rollback.",
+      inputSchema: z.object({ ...cwdField, ...envField }).strict(),
     },
     async ({ cwd, environment }) => {
       const ctx = makeCtx(cwd);

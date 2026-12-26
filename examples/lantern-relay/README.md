@@ -32,6 +32,8 @@ Anyone with the URL can play. Use synthetic data. Browser counts can be changed 
 
 ## Optional public rehearsal
 
+This example cannot block new joins across an update. Use a disposable demo with no real players and accept a round reset before rehearsing. For a live game, [protect active matches](../../docs/WORKFLOWS.md#update-a-multiplayer-game-at-the-same-url) and defer if safe handoff is unavailable.
+
 **Use the CLI from [release 0.5.0](https://github.com/openpouch/openpouch/releases/tag/v0.5.0) or a compatible version.** Check [setup and capabilities](https://github.com/openpouch/openpouch/blob/main/docs/HARNESSES.md). An agent should first review the actual files and permission to publish them. Keep owner information and logs on the owner's device. If a link already exists, skip creation entirely.
 
 For a **new link only**, check `openpouch availability --json` and privately check `openpouch whoami --json`. This project needs `dynamic: "open"`. It cannot work as static HTML. If anonymous service is unavailable or the lane is full, stay local or choose a compatible provider. Capacity can change after the check. Once the owner has agreed to a public upload, run this from the example folder only.
@@ -50,7 +52,7 @@ Change to edition 2 for the example, repeat local tests, and obtain permission f
 openpouch deploy . --app "${APP:?check the name}" --update-only "${SLUG:?check the exact slug}" --health-path /api/health --redact-secrets --json
 ```
 
-Require `ok: true`, `updated: true`, the exact previous URL and agreed name, `pending: false` and `healthStatus: "healthy"`. Run `openpouch verify --json`, check `GET /api/health` for `{"ok":true,"edition":2,"total":5}`, refresh both profiles and repeat the two-player test. A healthy homepage alone proves little. If a check fails or the result is uncertain, stop, inspect the existing link privately and reconcile. Never fall back to a plain deploy. A failed check after an upload can still leave changes online.
+Require `ok: true`, `updated: true`, the exact previous URL and agreed name, `pending: false` and `healthStatus: "healthy"`. Run `openpouch verify --json --env preview`, check `GET /api/health` for `{"ok":true,"edition":2,"total":5}`, refresh both profiles and repeat the two-player test. A healthy homepage alone proves little. If a check fails or the result is uncertain, stop, inspect the existing link privately and reconcile. Never fall back to a plain deploy. A failed check after an upload can still leave changes online.
 
 ## Rebuild and verify
 

@@ -2,7 +2,7 @@
 
 For advice without deployment capabilities, see the [separate Preview Check server](../integrations/preview-check/README.md). It can explain public preview fit or read public capacity on request. The deployment inventory below is specific to `@openpouch/mcp`.
 
-The 0.7.3 source offers **19 tools**, including `openpouch_availability` and `openpouch_update`. The 0.4.0 npm package predates both. Check `tools/list` on the actual installed binary. See `packages/mcp/src/server.ts` for the source contract.
+The 0.7.4 source offers **19 tools**, including `openpouch_availability` and `openpouch_update`. The 0.4.0 npm package predates both. Check `tools/list` on the actual installed binary. See `packages/mcp/src/server.ts` for the source contract.
 
 A [feedback note](CLI.md#openpouch-feedback-text---json) is an optional CLI operation. MCP has no feedback or email tool. A hint in an error never confirms contact with support.
 
@@ -39,13 +39,13 @@ For `openpouch_update` use the [owned Node update procedure](CLI.md#waiting-for-
 | `openpouch_availability` | none, no cwd | `availabilityCommand` | Strict read-only input. Checks a public snapshot for new previews without keys or uploads. Only open indicates possible capacity. Unknown is an error. |
 | `openpouch_init` | `force?: boolean`, `agents?: boolean` | `initCommand` | Sets up a project and attempts a service match. Only agents=true requests a section in AGENTS.md. Force regenerates project files. |
 | `openpouch_inspect` | — | `inspectCommand` | read-only deployment truth |
-| `openpouch_plan` | — | `planCommand` | read-only readiness/blockers/next steps |
+| `openpouch_plan` | — | `planCommand` | Read [readiness and blockers](CLI.md#openpouch-plan---json) per target. Staging is blocked for deployment. Hosted deployment requires a single allowed preview. |
 | `openpouch_deploy` | `dir?`, `waitForCapacitySeconds?`, `app?`, `envFile?`, `env?` (nonsecret values), `healthPath?`, `redactSecrets?`, `volume?`, `alwaysOn?` | `instantCommand` | Creates a fresh URL or updates the owner's live app by name. Unknown fields are rejected. Claim capabilities stay private. |
 | `openpouch_update` | `slug`, `app`, optional `ifRevision`, `waitForCapacitySeconds` and deploy fields above | `instantCommand` with `updateOnly` | Match the exact account link with `supportsExactUpdate: true` from `openpouch_list`. Supply the current name or an unused one for an unnamed link. Preserve kind and storage. Confirm backup and possible interruption before changing the app. No fallback to deploy. |
 | `openpouch_deploy_preview` | — | `deployCommand(preview)` | governed lane; autonomous if policy allows |
 | `openpouch_deploy_production` | — | `deployCommand(production)` | approval-gated; returns request id for the human |
-| `openpouch_verify` | `environment?`, `healthPath?` | `verifyCommand` | smoke + evidence append; `healthPath` (e.g. `/api/health`) is checked IN ADDITION to `/` |
-| `openpouch_logs` | `environment?`, `limit?: int ≤500` | `logsCommand` | structured `{timestamp?, message}`; the tool description names it the entry point of the self-repair loop (logs → fix → redeploy → verify). Note: the MCP `limit` is schema-capped at 500; the CLI `--limit` has no upper cap |
+| `openpouch_verify` | `environment?`, `healthPath?` | `verifyCommand` | Tests the home page and any additional route. See [evidence rules](DATA-MODEL.md#verification-history). |
+| `openpouch_logs` | `environment?`, `limit?: int ≤500` | `logsCommand` | Structured `{timestamp?, message}` for private diagnosis. A failed check does not authorize an update. |
 | `openpouch_rollback` | `environment?` | `rollbackCommand` | anchor-commit redeploy, approval-gated |
 | `openpouch_whoami` | — | `whoamiCommand` | read-only account status (tier + usage), or anonymous; key from env/file, never echoed (B3, [ACCOUNTS.md](ACCOUNTS.md)) |
 | `openpouch_upgrade` | `plan: string` | `upgradeCommand` | On explicit request by the owner for this plan, request one private link if purchases are available. The tool can create a transaction. Never retry automatically. Only the human may pay. |
@@ -60,9 +60,19 @@ Signup and activation use the CLI and web. `openpouch_whoami` and `openpouch_lis
 
 `openpouch_deploy` (including create-or-update by name), `openpouch_update`, `openpouch_delete` and `openpouch_data_push` advertise `readOnlyHint: false` and `destructiveHint: true`. These hints do not enforce user consent. For a shared link, use only the exact update path. If a response is lost, check the original app and account before repeating a write.
 
+Match the requested URL, provider and service first. Set `environment` explicitly on verification and log reads, including `preview` after an instant deployment. For a staging target use the [CLI with `--env staging`](CLI.md#confirm-the-environment-after-a-handoff). Check the returned target and keep logs private. Project-wide inspection requires access to every mapped service.
+
+**Target arguments in 0.7.4.** Use `environment` on verify, logs and rollback. The server rejects unrecognized keys on these three tools, both governed deploy tools, inspect and plan before the handler runs. An `env` alias cannot select a service. Inspect and plan cover all mappings. The two governed deploy tools have fixed targets and take only optional `cwd`. Never replace a staging request with a production deploy. Hosted deploy and update have separate strict inputs where `env` is a map of application variables. A hosted project has no Git rollback.
+
 `environment` enum: `preview | production` — the two environments openpouch creates and governs; the MCP enum deliberately doesn't advertise other names an agent could pick but nothing produces (e.g. `staging`), R9.9. When **omitted**, the target is resolved from `deploy.manifest.json` via the same helper the CLI uses (`targetEnvironment`): `production` if the manifest has one, else the single mapped env (e.g. an instant-lane `preview`), else `preview` — so CLI and MCP defaults can't diverge (R9.8). It is **not** a hard `production` default.
 
+### HTTP 502 after deployment
+
+**Built in this source after 0.7.3.** Follow the [CLI contract](CLI.md#http-502-after-deployment) for `openpouch_deploy`, `openpouch_update` and `openpouch_verify`. A successful upload with a degraded link stays a successful tool call without a hand-off. A failed verification remains `isError: true` and may include `nextStep`. Read the leading summary and JSON. Keep the same cwd, environment, URL and any one-off healthPath when authorized to verify once. There is no new tool, retry timer or external telemetry.
+
 ### Existing public preview
+
+**Multiplayer.** Check [live matches](WORKFLOWS.md#update-a-multiplayer-game-at-the-same-url) before calling either publishing tool. A tool description is advice. Neither tool can count players, close a room or move a match. Keep the original app running when the result is unknown.
 
 Confirm the project folder, owning account, exact URL and backups first. Example arguments for `openpouch_update` are `{"dir":".","slug":"atelier-abc123","app":"studio"}`. Use the real slug and name. The tool uses the [CLI project checks](CLI.md). If a local mapping, latest preview evidence or separate project under `dir` conflicts, stop. Retain the original project files. Use `cwd` for the intended project and `dir` for clean output. A deployment with no app name receives one only on success. A changed hostname, changed account, unsupported route or missing tool requires inspection. A successful response includes `updateOnly`, `updated` and the public URL. Normal deploys can create URLs, so never substitute `openpouch_deploy` or send a targeting field to it on an older package.
 

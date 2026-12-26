@@ -42,6 +42,24 @@ export function sanitizeLogMessage(s: string): string {
 
 // ── instant lane (`openpouch deploy`) ────────────────────────────────────────
 
+/**
+ * A failed check describes a response, never the cause. The same 502 is
+ * possible from an app as from a full host. This advice initiates no calls.
+ */
+export const HTTP_502_NEXT_STEP =
+  "HTTP 502 does not identify the cause. Keep the same URL and environment. Use the same checks. " +
+  "If this was the recheck, stop. Otherwise, when authorized, pause and retry once with verify in the original folder. " +
+  "Confirm the target and any one-off path first. If still failing, stop and investigate privately. " +
+  "Do not change code, upload, roll back or share the link based on this response.";
+
+export function hasFailed502(checks: ReadonlyArray<{ passed: boolean; detail?: string | undefined }>): boolean {
+  return checks.some((check) => !check.passed && check.detail === "received 502");
+}
+
+const keepAddress =
+  "Keep the same address. If this was a recheck, stop and investigate. Otherwise, with permission, " +
+  "check once more after a pause. Hold off on changes and sharing.";
+
 export interface InstantDeploySummaryInput {
   name: string;
   url: string;
@@ -50,14 +68,15 @@ export interface InstantDeploySummaryInput {
    * Result of the post-deploy GET / health check:
    *  - "pending":  still starting (dynamic apps boot a container) — the URL may
    *                briefly error until it finishes (R9.10).
-   *  - "healthy":  GET / returned 200 — safe to share.
-   *  - "degraded": the app started but its main page didn't return 200 — the
-   *                agent should fix it before sharing (P0: deploy-ok ≠ app-healthy).
-   * Static deploys are healthy immediately. Defaults to "healthy" when omitted.
+   *  - "healthy":  all requested responses passed the gate.
+   *  - "degraded": at least one requested response did not pass.
+   * Defaults to "healthy" when omitted.
    */
   health?: "pending" | "healthy" | "degraded" | "unverified";
   /** HTTP status the health check saw — used in the "degraded" wording. */
   statusCode?: number;
+  /** A non-root check failed after a successful home page response. */
+  failedExtra?: boolean;
   /** Compatibility only. Private links are always omitted. */
   claimRedacted?: boolean;
   /** "account" = deployed under an openpouch account: already saved, expiry
@@ -72,6 +91,13 @@ export interface InstantDeploySummaryInput {
 // Only a pointer is kept in the project. Never offer to relay private links.
 export function instantDeploySummary(i: InstantDeploySummaryInput): string {
   const health = i.health ?? "healthy";
+  if (health === "degraded" && i.statusCode === 502) {
+    const where = i.failedExtra ? "The main page responded but the extra check" : "The main page";
+    const saved = i.app !== undefined || i.ownership === "account"
+      ? "The link is saved to your account. Back up files before any update. Changes can interrupt sessions."
+      : `This preview expires on ${friendlyUtc(i.expiresAt)} (about 72 hours after creation). Keep the private save link out of chat.`;
+    return `Your app "${i.app?.name ?? i.name}" was deployed at ${i.url}. ${where} returned 502. ${keepAddress} ${saved}`;
+  }
   // User feedback #1 (2026-07-15, "the price hint is still missing"): the keep
   // story names ALL three ways incl. what paid costs — the human never sees any
   // openpouch surface, so if the price isn't here, it doesn't exist for them.
@@ -96,7 +122,7 @@ export function instantDeploySummary(i: InstantDeploySummaryInput): string {
           `Before changing it, find this address in your account and check how to keep it. A new upload can create another link.`
         : `It's a free temporary preview and will disappear on ${friendlyUtc(i.expiresAt)} ` +
           `(about 72 hours) unless you save it. ${keep}`;
-  if (health === "unverified") return `Your app "${i.name}" was deployed at ${i.url}, but health has not been checked. Run openpouch verify before sharing it. ${tail}`;
+  if (health === "unverified") return `Your app "${i.name}" was deployed at ${i.url}, but health has not been checked. Run openpouch verify --env preview before sharing it. ${tail}`;
   if (health === "pending") {
     return (
       `Your app "${i.name}" is being deployed and will be live at ${i.url} in a few ` +
@@ -106,6 +132,9 @@ export function instantDeploySummary(i: InstantDeploySummaryInput): string {
   }
   if (health === "degraded") {
     const code = i.statusCode !== undefined ? ` (it returned error ${i.statusCode})` : "";
+    if (i.failedExtra) {
+      return `Your app "${i.name}" at ${i.url} opened, but the extra check failed${code}. Hold off on sharing it until both checks pass. ${tail}`;
+    }
     return (
       `Your app "${i.name}" started, but its main page isn't loading correctly yet${code}, ` +
       `so it's not ready to share — I should look into it and fix it first. The address ` +
@@ -262,7 +291,7 @@ export interface VerifySummaryInput {
   environment: string;
   url: string;
   passed: boolean;
-  checks: Array<{ passed: boolean; detail?: string | undefined }>;
+  checks: Array<{ name?: string; passed: boolean; detail?: string | undefined }>;
 }
 
 export function verifySummary(i: VerifySummaryInput): string {
@@ -273,6 +302,13 @@ export function verifySummary(i: VerifySummaryInput): string {
       `Good news — your ${i.environment} app at ${i.url} is healthy and responding ` +
       `correctly. ${total === 1 ? "The check" : `All ${total} checks`} passed.`
     );
+  }
+  if (hasFailed502(i.checks)) {
+    const root = i.checks[0];
+    const where = root?.name?.startsWith("GET / expects ") && !root.passed && root.detail === "received 502"
+      ? "The main page"
+      : total === 2 ? (root?.passed ? "The main page responded but the extra check" : "The extra check") : "A check";
+    return `${where} returned 502 at ${i.url}. ${passedCount} of ${total} checks passed. ${keepAddress}`;
   }
   const firstFail = i.checks.find((c) => !c.passed);
   const reason = firstFail?.detail !== undefined ? ` (${firstFail.detail})` : "";
@@ -300,7 +336,7 @@ export function planSummary(projectName: string, plans: Record<string, PlanEnvIn
   }
   const lines: string[] = [`Here's what can be published for "${projectName}":`];
   for (const [name, p] of Object.entries(plans)) {
-    if (p.instant) {
+    if (p.instant && p.ready) {
       // Instant lane has no separate "go live"/approval step — deploy is live.
       // Saying "ready to go live" here misled an agent whose preview was already
       // live (OpenClaw 2026-07-02); state the instant semantics instead.

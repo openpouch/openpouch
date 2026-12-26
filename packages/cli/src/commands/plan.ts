@@ -73,36 +73,38 @@ export async function planCommand(ctx: CliContext): Promise<CommandResult> {
       if (cfg === undefined) continue;
       const action: ActionClass = name === "preview" ? "deploy-preview" : "deploy-production";
 
-      // Instant lane (openpouch-run): no plan/approval/env-var gate — it ships
-      // straight to an ephemeral preview URL. `plan`/`preview`/`prod` target
-      // bring-your-own Render/Vercel, so point the agent at the right verbs
-      // instead of suggesting `openpouch preview` (OpenClaw 2026-06-29, R9).
-      if (cfg.provider === "openpouch-run") {
-        sawInstant = true;
-        plans[name] = {
-          action,
-          decision: evaluateAction(policy, name, action),
-          mapped: cfg.serviceId !== undefined,
-          missingRequired: [],
-          ready: true,
-          blockers: [],
-          nextSteps: [
-            "publish with `openpouch deploy` (instant lane — autonomous, no approval)",
-            "confirm it's reachable with `openpouch verify`",
-          ],
-          instant: true,
-        };
-        continue;
-      }
-
       const decision = evaluateAction(policy, name, action);
-      const mapped = cfg.serviceId !== undefined;
+      const mapped = !!cfg.serviceId?.trim();
+      const instant = cfg.provider === "openpouch-run";
       const blockers: string[] = [];
       let missingRequired: string[] = [];
-
       if (targetIsolationError(manifest, name)) blockers.push("non-production target resolves to the production service; map a separate service");
       if (!mapped) blockers.push("no serviceId mapped");
       if (decision === "denied") blockers.push(`policy denies ${action}`);
+
+      // Neither deploy verb selects staging. In the hosted lane, a fresh deploy
+      // replaces the local mapping and an exact update needs a sole preview.
+      if (name === "staging") blockers.push("no staging deployment command is available");
+      if (instant) {
+        sawInstant = true;
+        if (name !== "preview") blockers.push("hosted deployments only target preview");
+        if (Object.keys(manifest.environments).length !== 1) blockers.push("preserve the other mappings in this project");
+        if (decision === "requires-approval") blockers.push("policy requires approval and the hosted lane cannot request it");
+      }
+      if (instant || name === "staging") {
+        const ready = blockers.length === 0;
+        const nextSteps = ready
+          ? [
+              "publish with `openpouch deploy` only for an authorized new preview. For the same link, verify ownership, revision and target before using --update-only.",
+              "check the intended URL with `openpouch verify --env preview`",
+            ]
+          : [name === "staging"
+              ? "stop and confirm a separate staging workflow with the owner. Never substitute production."
+              : "stop and confirm the hosted preview, project and policy with the owner. Preserve existing mappings."];
+        plans[name] = { action, decision, mapped, missingRequired, ready, blockers, nextSteps, instant };
+        continue;
+      }
+
       const adapter = mapped ? await adapterFor(cfg.provider, name) : undefined;
       if (mapped && adapter !== undefined && cfg.serviceId !== undefined) {
         missingRequired = (await computeEnvVarReport(adapter, manifest, name, cfg.serviceId)).missingRequired;
@@ -130,7 +132,7 @@ export async function planCommand(ctx: CliContext): Promise<CommandResult> {
 
   if (sawInstant) {
     hints.push(
-      "this project deploys via the instant lane (openpouch-run) — use `openpouch deploy` to publish and `openpouch verify` to check it; `plan`/`preview`/`prod` are for bring-your-own Render/Vercel projects",
+      "this project includes the instant lane (openpouch-run). Check readiness for the exact target. A fresh hosted preview changes the local mapping.",
     );
   }
 

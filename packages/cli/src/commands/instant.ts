@@ -4,6 +4,8 @@ import { basename, join, posix, resolve } from "node:path";
 import { checkedAvailability, startupIssue, type Availability, type PreviewCapacity, type RunAdapter } from "@openpouch/adapter-run";
 import {
   appendDeployment,
+  resumeCli,
+  verificationCommand,
   defaultPolicy,
   readEvidence,
   inspectProjectFile,
@@ -37,7 +39,7 @@ import {
 } from "../shared.js";
 import { nodeAdmission, revisionAdmission, selfContained, validWait, type Admission, type AdmissionOptions } from "../capacity.js";
 import { detectProject } from "../detect.js";
-import { dataDurabilityNote, humanList, instantDeploySummary, sanitizeLogMessage, tellYourUser } from "../summary.js";
+import { dataDurabilityNote, HTTP_502_NEXT_STEP, humanList, instantDeploySummary, sanitizeLogMessage, tellYourUser } from "../summary.js";
 import { hasProjectClaim, prepareClaimStorage } from "../claims.js";
 
 const DEFAULT_INSTANT_SMOKE_BUDGET_MS = 15_000;
@@ -1001,7 +1003,8 @@ export async function instantCommand(
     // caller's shell. Under `npx openpouch …` no global `openpouch` binary
     // exists — npm marks that invocation style with npm_command=exec — so keep
     // the npx form the caller used; a real binary on PATH keeps the bare form.
-    const bin = ctx.env["npm_command"] === "exec" ? "npx -y openpouch" : "openpouch";
+    const bin = ctx.env["npm_command"] === "exec" ? resumeCli() : "openpouch";
+    const verify = verificationCommand(bin, "preview", healthPath);
 
     const retry = isNamedApp
       ? "repeat the original deploy with the same project, --app and --update-only for this slug"
@@ -1026,13 +1029,13 @@ export async function instantCommand(
     let pathProbe: { path: string; passed: boolean; httpStatus?: number } | undefined;
     if (!live) {
       healthStatus = "pending";
-      nextStep = `The app is still starting (${result.status}). Give it a few seconds, then confirm it's reachable with \`${bin} verify\` before sharing the URL.`;
+      nextStep = `The app is still starting (${result.status}). Give it a few seconds, then confirm it's reachable with \`${verify}\` before sharing the URL.`;
     } else {
       const probe = ctx.probeUrl ?? defaultProbe;
       const health = await probeInstantHealth(probe, result.url, instantSmokeBudgetMs(ctx.env));
       if (!health.checked) {
         healthStatus = "unverified";
-        nextStep = `Health was not checked (smoke budget 0). Run \`${bin} verify\` before sharing the URL.`;
+        nextStep = `Health was not checked (smoke budget 0). Run \`${verify}\` before sharing the URL.`;
       } else if (health.healthy) {
         healthStatus = "healthy";
         // The shell answers — now hold the app to its own API bar (--health-path).
@@ -1050,14 +1053,14 @@ export async function instantCommand(
             healthStatus = "degraded";
             httpStatus = pathProbe.httpStatus;
             const what = pathProbe.httpStatus !== undefined ? `returned ${pathProbe.httpStatus}` : "did not respond";
-            nextStep = `\`/\` answers, but the health path \`${healthPath}\` ${what} — the app shell is up while its API isn't. Inspect \`${bin} logs\`, fix the backend, ${retry}, then \`${bin} verify --health-path ${healthPath}\`. Don't share the URL until it's healthy.`;
+            nextStep = httpStatus === 502 ? HTTP_502_NEXT_STEP : `\`/\` answers, but the health path \`${healthPath}\` ${what} — the app shell is up while its API isn't. Inspect \`${bin} logs --env preview\`, fix the backend, ${retry}, then \`${verify}\`. Don't share the URL until it's healthy.`;
           }
         }
       } else {
         healthStatus = "degraded";
         httpStatus = health.status;
         const what = health.status !== undefined ? `returned ${health.status}` : "did not respond";
-        nextStep = `The container is live but \`/\` ${what}. Inspect \`${bin} logs\`, fix the app (e.g. build the frontend before \`start\`), ${retry}, then \`${bin} verify\`. Don't share the URL until it's healthy.`;
+        nextStep = httpStatus === 502 ? HTTP_502_NEXT_STEP : `The container is live but \`/\` ${what}. Inspect \`${bin} logs --env preview\`, fix the app (e.g. build the frontend before \`start\`), ${retry}, then \`${verify}\`. Don't share the URL until it's healthy.`;
       }
     }
 
@@ -1085,7 +1088,7 @@ export async function instantCommand(
       ...(healthPath !== undefined ? { healthPath } : {}),
       // Anonymous save links live outside the project. Only a pointer is kept locally.
       notes: isNamedApp
-        ? `named app "${result.app}" — use \`--app ${result.app} --update-only ${result.slug}\` with the original project to keep this link. Back up files first. Sessions may disconnect.`
+        ? `named app "${result.app}" — use \`--app ${result.app} --update-only ${result.slug}\` with the original project to keep this link. Back up files first. Sessions may disconnect. For games, stop if matches are active or unknown.`
         : owned
           ? `account-owned instant deploy — stays live while used; expiresAt rolls forward on each request`
           : `instant preview — expires ${result.expiresAt}; private save link stored outside the project; local pointer .openpouch/claim.json`,
@@ -1101,10 +1104,12 @@ export async function instantCommand(
           : `  url:     ${result.url}`;
     const noteLines =
       healthStatus === "pending"
-        ? [`  note:    still starting — the URL may error for a few seconds; re-check with \`openpouch verify\` before sharing it.`]
+        ? [`  note:    still starting — the URL may error for a few seconds; re-check with \`${verify}\` before sharing it.`]
         : healthStatus === "degraded"
-          ? [`  note:    started but \`${failedPath}\` isn't healthy — check \`openpouch logs\`, fix, ${retry}, then \`openpouch verify\`. Don't share the URL yet.`]
-          : healthStatus === "unverified" ? ["  health:  not checked — run openpouch verify before sharing"] : pathProbe !== undefined
+          ? httpStatus === 502
+            ? [`  note:    ${HTTP_502_NEXT_STEP}`]
+            : [`  note:    started but \`${failedPath}\` isn't healthy — check \`${bin} logs --env preview\`, fix, ${retry}, then \`${verify}\`. Don't share the URL yet.`]
+          : healthStatus === "unverified" ? [`  health:  not checked — run ${verify} before sharing`] : pathProbe !== undefined
             ? [`  health:  GET ${pathProbe.path} → ${pathProbe.httpStatus ?? "?"} ✓ (extra --health-path check)`]
             : [];
 
@@ -1119,6 +1124,7 @@ export async function instantCommand(
       url: result.url,
       expiresAt: result.expiresAt,
       health: healthStatus,
+      failedExtra: pathProbe?.passed === false,
       ...(httpStatus !== undefined ? { statusCode: httpStatus } : {}),
       claimRedacted: true,
       ...(owned ? { ownership: "account" as const } : {}),
@@ -1193,8 +1199,8 @@ export async function instantCommand(
         // Copy-paste follow-up commands, health-path aware — agent loops stay
         // mechanical instead of reconstructing flags (OpenClaw 2026-07-05 #4).
         nextCommands: {
-          verify: `${bin} verify --json${healthPath !== undefined && /^\/[A-Za-z0-9._/-]+$/.test(healthPath) ? ` --health-path ${healthPath}` : ""}`,
-          logs: `${bin} logs --json --limit 120`,
+          verify,
+          logs: `${bin} logs --json --limit 120 --env preview`,
           inspect: `${bin} inspect --json`,
         },
         ...(storesData
@@ -1226,7 +1232,7 @@ export async function instantCommand(
         }${kind === "dynamic" ? " (dynamic app — running in a container)" : ""}`,
         statusLine,
         ...(result.revision !== undefined ? [`  code revision: ${result.revision}`] : []),
-        ...(isNamedApp ? [`  revise:  use the original folder with --app ${result.app} --update-only ${result.slug}. Back up files first. Sessions may disconnect.`] : []),
+        ...(isNamedApp && httpStatus !== 502 ? [`  revise:  use the original folder with --app ${result.app} --update-only ${result.slug}. Back up files first. Sessions may disconnect. For games, stop if matches are active or unknown.`] : []),
         ...noteLines,
         ...(appNotSupportedByServer
           ? [`  note:    the server ignored --app (older openpouch-run) — this deploy got a FRESH URL and will not update in place.`]

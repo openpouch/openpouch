@@ -1,7 +1,11 @@
-import { healthcheckSchema, readEvidence, writeEvidence, type EnvironmentName, type Healthcheck } from "@openpouch/core";
+import { join } from "node:path";
+import {
+  EVIDENCE_FILENAME, evidenceSchema, healthcheckSchema, readProjectFile, writeEvidence,
+  type EnvironmentName, type Healthcheck,
+} from "@openpouch/core";
 import { runSmokeChecks } from "../deploy-engine.js";
 import { EXIT, errorResult, loadManifest, summarized, type CliContext, type CommandResult } from "../shared.js";
-import { verifySummary } from "../summary.js";
+import { hasFailed502, HTTP_502_NEXT_STEP, verifySummary } from "../summary.js";
 
 /**
  * Standalone live verification. Appends smoke results to the latest evidence
@@ -43,32 +47,37 @@ export async function verifyCommand(ctx: CliContext, environment: EnvironmentNam
         ? manifest.healthcheck
         : undefined;
   const rootCheck: Healthcheck | undefined = extra !== undefined ? undefined : manifest.healthcheck;
+  // Bind observations to a local deployment before sending a GET. A manifest
+  // can point to a different project, or a revision can land during a check.
+  const path = join(ctx.cwd, EVIDENCE_FILENAME);
+  const original = await readProjectFile(path);
+  const evidence = original === undefined ? undefined : evidenceSchema.parse(JSON.parse(original));
+  const latest = evidence?.deployments.find((d) => d.environment === environment);
+  const matches = latest && latest.provider === cfg.provider && latest.url === cfg.url &&
+    (cfg.provider !== "openpouch-run" || latest.id === cfg.serviceId);
   const smoke = [
     ...(await runSmokeChecks(cfg.url, rootCheck)),
     ...(extra !== undefined && extra.path !== "/" ? await runSmokeChecks(cfg.url, extra) : []),
   ];
   const passed = smoke.every((s) => s.passed);
 
-  const evidence = await readEvidence(ctx.cwd);
-  const latestIndex = evidence.deployments.findIndex((d) => d.environment === environment);
   let evidenceUpdated = false;
-  if (latestIndex >= 0) {
-    const latest = evidence.deployments[latestIndex];
-    if (latest !== undefined) {
-      evidence.deployments[latestIndex] = { ...latest, smoke: [...(latest.smoke ?? []), ...smoke] };
-      await writeEvidence(ctx.cwd, evidence);
-      evidenceUpdated = true;
-    }
+  if (matches && latest && evidence && original !== undefined && await readProjectFile(path) === original) {
+    latest.smoke = [...(latest.smoke ?? []), ...smoke];
+    await writeEvidence(ctx.cwd, evidence, { expected: original });
+    evidenceUpdated = true;
   }
+  const nextStep = hasFailed502(smoke) ? HTTP_502_NEXT_STEP : undefined;
 
   return summarized(
     passed ? EXIT.OK : EXIT.VERIFY_FAILED,
-    { ok: passed, environment, url: cfg.url, checks: smoke, evidenceUpdated },
+    { ok: passed, environment, url: cfg.url, checks: smoke, evidenceUpdated, ...(nextStep ? { nextStep } : {}) },
     verifySummary({ environment, url: cfg.url, passed, checks: smoke }),
     [
       `openpouch verify ${passed ? "✓" : "✗"} ${environment} (${cfg.url})`,
       ...smoke.map((s) => `  ${s.passed ? "✓" : "✗"} ${s.name} — ${s.detail ?? ""}`),
-      evidenceUpdated ? "  evidence: smoke results appended to latest record" : "  evidence: no deployment record for this environment yet",
+      ...(nextStep ? [`  next: ${nextStep}`] : []),
+      evidenceUpdated ? "  evidence: smoke results appended to latest record" : "  evidence: no unchanged matching deployment record for this environment",
     ],
   );
 }

@@ -161,7 +161,7 @@ For new installations [use 0.7.3](#use-the-073-release). The [0.5.0 archives](ht
 | Run a command from a shell | Approved CLI installation or a reviewed npm version | `openpouch --version` and `openpouch help deploy` |
 | Tools in an MCP client | Approved stdio server from the [MCP guide](MCP.md) | Enumerate tools and validate each input schema before use |
 | A reusable deployment workflow in a project | The [OpenPouch skill](../skills/openpouch-deploy/SKILL.md) | Explicit invocation or the client's skill list |
-| Orientation for future sessions | `DEPLOYMENT.md` and `deploy.evidence.json` | `openpouch inspect --json` with the intended account |
+| Orientation for future sessions | `DEPLOYMENT.md` and `deploy.evidence.json` | `openpouch inspect --json` only with read access to all mapped services. Use explicit `--env preview` for preview checks. |
 | Private, local-only or provider-specific work | Keep the requested environment | Never transfer a project to another provider without permission |
 
 Use the same CLI and MCP behavior across clients. The presence of a skill or a tool does not authorize an upload. There is no agent tool to approve production or pay.

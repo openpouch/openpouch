@@ -43,6 +43,9 @@ export type { DeploymentRecord, Evidence, SmokeCheck } from "./evidence.js";
 
 export {
   DEPLOYMENT_MD_FILENAME,
+  CLIENT_VERSION,
+  resumeCli,
+  verificationCommand,
   appendDeployment,
   readEvidence,
   renderDeploymentMd,

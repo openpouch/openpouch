@@ -343,6 +343,11 @@ describe("verifySummary", () => {
 });
 
 describe("planSummary", () => {
+  it("target guard never implies a blocked hosted plan can publish immediately", () => {
+    const result = planSummary("demo", { preview: { ready: false, blockers: ["policy"], decision: "denied", instant: true } });
+    expect(result).toContain("not ready");
+    expect(result).not.toMatch(/openpouch deploy|publishes instantly/);
+  });
   const plans = {
     preview: { ready: true, blockers: [], decision: "allowed" as const },
     production: { ready: false, blockers: ["missing required env vars: DATABASE_URL"], decision: "requires-approval" as const },

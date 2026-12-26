@@ -9,6 +9,7 @@ import {
   isExpired,
   readEvidence,
   renderDeploymentMd,
+  verificationCommand,
   type ApprovalRequest,
   type DeploymentRecord,
 } from "../src/index.js";
@@ -23,6 +24,57 @@ const record = (over: Partial<DeploymentRecord> = {}): DeploymentRecord => ({
   deployedAt: "2026-06-12T12:00:00Z",
   rollbackAnchor: "dep-0",
   ...over,
+});
+
+describe("resume target", () => {
+  it("rejects an invalid environment before rendering a command", () => {
+    const environment = "custom" as DeploymentRecord["environment"];
+    expect(() => verificationCommand("openpouch", environment)).toThrow();
+    expect(() => renderDeploymentMd({ version: 0, deployments: [record({ environment })] })).toThrow();
+  });
+
+  it.each(["preview", "staging", "production"] as const)("names %s on every direct check", environment => {
+    const md = renderDeploymentMd({ version: 0, deployments: [
+      record({ environment, healthPath: "/score", cliVersion: "0.1.1" }),
+      record({ environment: "production", healthPath: "/different" }),
+    ] });
+    const resume = md.slice(md.indexOf("## Resume"));
+    const steps = resume.split("\n").filter(l => /openpouch (verify|logs) /.test(l));
+    expect(steps).toHaveLength(4);
+    for (const line of steps) expect(line).toContain("--env " + environment + "`");
+    expect(resume).not.toContain("/different");
+    expect(resume).not.toContain("omitting the flag also works");
+    expect(resume.match(/--health-path \/score/g)).toHaveLength(2);
+    expect(resume).not.toContain("0.1.1");
+  });
+
+  it.each([undefined, "/example?with=parameters", "//other.test", "/bad path"])("keeps the correct env without interpolating %s", healthPath => {
+    const md = renderDeploymentMd({ version: 0, deployments: [
+      record({ environment: "preview", healthPath }),
+      record({ environment: "production", healthPath: "/other" }),
+    ] });
+    const resume = md.slice(md.indexOf("## Resume"));
+    expect(resume).toContain("verify --json --env preview`");
+    expect(resume).not.toContain("--health-path /other");
+    expect(resume).not.toContain("npx -y openpouch");
+    if (healthPath) expect(resume).not.toContain(healthPath);
+  });
+
+  it("does not send a mapped service to instant deployment", () => {
+    const md = renderDeploymentMd({ version: 0, deployments: [record({ provider: "vercel" })] });
+    expect(md).not.toContain("--update-only");
+    expect(md).not.toContain("openpouch preview");
+    expect(md).toContain("approved release path");
+  });
+
+  it("does not bypass room checks from the handoff", () => {
+    const md = renderDeploymentMd({ version: 0, deployments: [record({ environment: "preview", provider: "openpouch-run" })] });
+    const step = md.indexOf("openpouch deploy <dir>");
+    expect(step).toBeGreaterThan(0);
+    for (const part of ["Stop if matches are active or unknown", "new joins blocked", "zero live matches", "Keep conflicting history"]) {
+      expect(md.slice(0, step)).toContain(part);
+    }
+  });
 });
 
 describe("evidence io", () => {

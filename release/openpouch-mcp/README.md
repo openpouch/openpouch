@@ -6,6 +6,10 @@ As of 0.5.1, `openpouch_deploy` checks new preview capacity before sending an ar
 
 In 0.6.0, request `waitForCapacitySeconds: 120` on `openpouch_deploy` only for an authorized, new anonymous Node preview on OpenPouch. The optional wait (1 to 900 seconds) checks public availability before upload. It reserves no slot. A full or busy response with `error.preflight.wait` offers this choice. Keep the same reviewed folder and settings. Never replay a write automatically.
 
+Before replacing a multiplayer server, stop if any match is active or unknown. The game must block new joins and confirm zero live matches on the current server. Capacity and HTTP health do not establish this. Skip the optional capacity wait and recheck after any pause. A stable URL cannot transfer a live match.
+
+If a public check ends in HTTP 502, keep the same link. With permission, pause and verify the same routes once. If already rechecked or still failing, stop and investigate privately. Do not repeat the upload.
+
 In 0.7.0, `openpouch_update` also accepts `waitForCapacitySeconds` for a reviewed Node update. Get the exact link and revision from the owning account. Keep the same `slug`, `app`, reviewed `ifRevision`, folder and settings. The client checks ownership again before one upload. Replacing the process can interrupt live sessions. Never replay a write after an uncertain result or replace an update with a new link.
 
 In 0.7.2, a signed-in deployment that reaches a hosted app limit or is denied a requested plan option explains how the owner can get help. Check the plan and app list privately. Sleeping apps still count. Keep the original link and required options. The client sends no message and starts no purchase in response to a refusal.
@@ -24,7 +28,7 @@ This source has 19 tools. Check `tools/list` on the installed version. The 0.4.0
 - `openpouch_init` leaves project instructions alone unless `agents: true` was requested with permission.
 
 - Review a client demo with `openpouch_list` and match the full URL. On a record with `supportsExactUpdate: true`, use `openpouch_update` with the exact `slug`, `app` and reviewed local project. An unnamed link needs an unused name. Back up app files first. Sessions can disconnect. The listed `revision` must match the latest local preview revision. With no recorded revision, review the current source with its owner first and provide `ifRevision` on `openpouch_update`. On a mismatch stop and reconcile the code. Never change only the ID to retry.
-- Use `openpouch_deploy` for a new preview or a name-based deployment that can create a fresh address. Never fall back to this tool when an exact update fails. Check `openpouch_verify` and the actual content before sharing.
+- Use `openpouch_deploy` for a new preview or a name-based deployment that can create a fresh address. Never fall back to this tool when an exact update fails. Match the URL and provider, then run `openpouch_verify` with `environment: "preview"` and test the actual content before sharing. A mapped production target takes precedence if you omit the environment.
 - The other tools cover setup, inspection, planning, provider deployments, logs, rollback, approval status, account status, checkout links, deletion and data transfer. The CLI handles account creation and verification. Payment stays with the human.
 
 The private save link for an anonymous deployment stays in protected storage outside the project. Keep credentials, client data and private links out of tool arguments.

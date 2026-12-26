@@ -7,9 +7,9 @@ Use these JSON Schema 2020-12 contracts for the results below. The availability 
 | Schema | Produced by | Notes |
 |---|---|---|
 | [`deploy.schema.json`](schemas/deploy.schema.json) | `openpouch deploy [dir] --json` · MCP `openpouch_deploy` | success shape; claim fields exist only on ANONYMOUS deploys (there: exactly one of `claimUrl` / `claimUrlRedacted`); `ownership` + `expiryPolicy` since 0.3.1 — account-owned deploys carry no claim fields and `claimUrlIsPrivate` became conditional (was required ≤0.3.0) |
-| [`verify.schema.json`](schemas/verify.schema.json) | `openpouch verify --json` · MCP `openpouch_verify` | `ok` is the verdict (false = checks failed, exit 8) |
+| [`verify.schema.json`](schemas/verify.schema.json) | `openpouch verify --json --env <name>` · MCP `openpouch_verify` | `ok` is the verdict (false = checks failed, exit 8) |
 | [`inspect.schema.json`](schemas/inspect.schema.json) | `openpouch inspect --json` · MCP `openpouch_inspect` | the resume surface; optional top-level `url` |
-| [`logs.schema.json`](schemas/logs.schema.json) | `openpouch logs --json` · MCP `openpouch_logs` | instant lane: `[install]/[build]/[app]`-tagged lines |
+| [`logs.schema.json`](schemas/logs.schema.json) | `openpouch logs --json --env <name>` · MCP `openpouch_logs` | instant lane: `[install]/[build]/[app]`-tagged lines |
 | [`whoami.schema.json`](schemas/whoami.schema.json) | `openpouch whoami --json` · MCP `openpouch_whoami` | `account`/`tier`/`usage` present iff `authenticated` |
 | [`upgrade.schema.json`](schemas/upgrade.schema.json) | `openpouch upgrade --json` · MCP `openpouch_upgrade` (0.3.0+) | payment is human-only: relay `checkoutUrl`, never pay |
 | [`list.schema.json`](schemas/list.schema.json) | `openpouch list --json` · MCP `openpouch_list` | account's own deployments, secret-free |

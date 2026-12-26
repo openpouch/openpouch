@@ -6,6 +6,10 @@ All three files live in the **user's repo root**. All schemas are **strict**: un
 
 > **Server-side state is separate.** The instant lane's deployment registry and the B3 account/API-key/quota records are **box-server truth**, not repo files — they live in run-d's data dir, documented in [INSTANT-LANE.md](INSTANT-LANE.md) and [ACCOUNTS.md](ACCOUNTS.md). This page covers only the repo-file formats produced/consumed by the local CLI/MCP.
 
+## Deployment target in a plan
+
+The CLI and MCP share this computed response. Each configured key in `environments` has a policy `action` (preview deploy for preview, production deploy otherwise), its `decision`, boolean `mapped` (a nonblank service ID), `instant` (hosted provider), `ready`, plus arrays of strings `missingRequired`, `blockers` and `nextSteps`. The [plan rules](CLI.md#openpouch-plan---json) can block an allowed action. The response is transient. No new manifest, approval or evidence fields are stored.
+
 ## Shared enums
 
 | Enum | Values | Notes |
@@ -83,6 +87,16 @@ All three files live in the **user's repo root**. All schemas are **strict**: un
 | `deployments[].envVarNames` | string[] | no | — | NAMES of `--var`/`--env-file` vars — values are secrets (D7) and never recorded |
 | `deployments[].healthPath` | string | no | — | the `--health-path` the deploy was held to |
 | `deployments[].revision` | string | no | 32 lowercase hexadecimal characters | code ID returned by a compatible preview server. Required for automatic base matching on an exact update. An older entry without it needs an independently reviewed base. |
+
+### Target of generated checks
+
+The handoff derives its target from `deployments[0].environment` in the validated evidence, in array order. An empty history yields no recovery commands. A later verification can append observations to a different matching record without changing that order. The stored `cliVersion` is historical. The running bundle supplies the version for [fresh commands](CLI.md#confirm-the-environment-after-a-handoff). No stored field, default environment or file version changes in this patch.
+
+### Verification history
+
+**Built in this source after 0.7.3.** Use v0 unchanged. For standalone verification, snapshot the local evidence before requests. The newest deployment of that environment must match provider and exact URL. For `openpouch-run` its ID must also match the configured service ID. Do not search further back. If missing, different or already changed at the post-check comparison, return `evidenceUpdated: false` and leave both files untouched. Otherwise append the individual checks in order. Pass the original file bytes decoded as text to the guarded writer. A later detected write conflict is an error. Serialize local writers. This cannot prove a remote revision or provide a multi-file transaction.
+
+`DEPLOYMENT.md` lists cumulative passed and failed counts per deployment. Individual checks have no run identifier or timestamp. A single failure in history cannot prove current failure, and a later successful home page cannot establish an API recovery. Use the actual verification result for the most recent request. Preserve the deployment-time health entry.
 
 ## 4. `.openpouch/approvals.json` — local approval state (gitignored)
 

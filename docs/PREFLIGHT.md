@@ -115,6 +115,8 @@ For an unnamed preview repeat the read with `--app agreed-name` after confirming
 
 ## Check an update at the original address
 
+For multiplayer, [protect live matches first](WORKFLOWS.md#update-a-multiplayer-game-at-the-same-url). A successful local comparison checks the target. It cannot confirm whether a game is empty. Defer the update when in doubt.
+
 **Built in the current skill.** This is a conservative comparison for a single hosted project. It needs both local records. The helper has no network access and cannot authenticate a response. Use a fresh, successful read from the trusted owner CLI, keep its output private and confirm the exact origin with the owner. For separate service mappings, conflicting records or missing files, stop and review the [full account workflow](WORKFLOWS.md#keep-the-link-after-a-client-review) with the owner.
 
 ### Before an update
@@ -145,7 +147,7 @@ Require `receiptMatches: true`. The immediately preceding preview must be live, 
 openpouch list --json | node "$CHECK" --keep "$URL" --app "$APP" --owner
 ```
 
-A plausible file can be stale or forged. A receipt establishes only that the supplied records agree. The helper cannot identify the original source for a missing base, authenticate the owner, prove current state or grant permission. With permission, run `openpouch verify --json` against the actual project and confirm the expected root and backend responses. Test the changed behavior and persistence separately. The CLI verification can append smoke results. Keep records private. Never retry a write on unknown state.
+A plausible file can be stale or forged. A receipt establishes only that the supplied records agree. The helper cannot identify the original source for a missing base, authenticate the owner, prove current state or grant permission. With permission, run `openpouch verify --json --env preview` against the actual project and confirm the expected root and backend responses. Test the changed behavior and persistence separately. The CLI verification can append smoke results. Keep records private. Never retry a write on unknown state.
 
 ## Inputs and result contract
 

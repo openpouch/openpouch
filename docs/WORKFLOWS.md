@@ -1,6 +1,6 @@
 # WORKFLOWS — the agent-legible recipes (PRD R9)
 
-**As of:** 2026-12-25 (0.7.3 client source) · derived from the actual CLI/MCP code in this repo. On any conflict, the code + tests win and this doc must be fixed.
+**As of:** 2026-12-26 (0.7.4 client source) · derived from the actual CLI/MCP code in this repo. On any conflict, the code + tests win and this doc must be fixed.
 
 openpouch's surfaces (CLI, MCP, `AGENTS.md`, `llms.txt`) list *verbs*. This doc lists the **workflows** — the ordered sequences those verbs combine into — so an agent runs a recipe, not a guess. R9 ("agent-legibility") treats this as a standing requirement: every multi-step thing an agent should do has a named recipe here, written so any harness can follow it.
 
@@ -13,6 +13,10 @@ Check the actual CLI help and MCP tool list. For tools that wrap the same CLI op
 ---
 
 When a new anonymous Node project meets a full or busy lane, [review one bounded pre-upload wait](PREFLIGHT.md#when-the-node-lane-is-full). Check the local root and any separate health route. The client must confirm any isolated offer. Existing links remain on the owner path. Never repeat an upload after uncertainty.
+
+## Keep the requested target
+
+Check the owner, service and URL. A [plan](CLI.md#openpouch-plan---json) can succeed with blocked entries. Read the one for the requested environment. If the owner asked for staging, stop before a deploy and clarify the workflow. For inspection and planning obtain read access to all mappings first. For one check select the target explicitly. Use `--env preview` for CLI verification and logs of a preview, or `environment: "preview"` with MCP. Confirm the same environment again after a human approval. A plain deploy can create a separate link.
 
 ## The workflow-spec schema
 
@@ -55,7 +59,7 @@ Check permission and the intended provider. If the user needs a specific existin
 **Steps — configured lane (Render/Vercel via a manifest):**
 
 1. `openpouch init` — detects framework/build/env vars, writes `deploy.manifest.json` + `deploy.policy.json` (idempotent).
-2. `openpouch inspect` and/or `openpouch plan` — read what's deployed and what's ready (read-only; never acts).
+2. With access to all mapped services, use `openpouch inspect` and `openpouch plan` to check the deployment and readiness.
 3. `openpouch preview` — deploys the preview environment (autonomous under the default policy: policy → deploy → poll → smoke → evidence).
    - Read: exit `0` and top-level `url`.
 
@@ -66,21 +70,21 @@ Check permission and the intended provider. If the user needs a specific existin
 
 ## 2. Self-repair loop (the signature move)
 
-- **Goal:** turn a broken or not-yet-healthy deploy into a healthy one without a human.
-- **When:** a deploy came back unhealthy — a deploy failure (exit `7`), a failed smoke/verify (exit `8`), a non-200 app, or an instant deploy whose `healthStatus` is `"degraded"` (live but `/` ≠ 200, e.g. an unbuilt frontend served by an app server → workflow 3) or `"pending"` (still starting).
+- **Goal** Restore verified access at the agreed address with the least disruption.
+- **When** An upload failed, the host is still starting or a required route did not pass. Distinguish the three outcomes before taking action. A lost upload response may mean the change already happened.
 
 **Steps:**
 
-1. `openpouch logs` (optionally `--limit <n>`) — the runtime logs of the mapped service. **This is the entry point of the loop.**
-   - Read: the log lines for the actual cause (crash, missing env var, wrong start command, bad path). For an instant-lane dynamic app the logs include the captured install and app startup output (lines tagged `[install]`/`[app]`), so the real error is visible — e.g. an `[install]` failure, or an `[app]` crash / a server serving an unbuilt frontend. Widen with `--limit` if the tail is truncated.
-2. Decide where the fault is: the app code/config, or the openpouch manifest/policy. (`openpouch inspect` confirms what's mapped and which required env vars are missing — names only.)
-3. Fix it in the source/repo.
+1. If still starting, wait before checking. If a link check returned HTTP 502, follow [the one-recheck rule](CLI.md#http-502-after-deployment). Stop after a failed recheck. For other failures match the target first and use `openpouch logs --env <name>` privately if authorized.
+   - Look for a specific crash, missing environment setting, wrong start command or bad route. Local startup and build logs may help. An unavailable host can also cause a failed request.
+2. Determine which claim the evidence supports. Check the URL, provider and required variable names with `openpouch inspect` only if all mapped reads are authorized. If the cause is unknown, stop and report it.
+3. Correct only a diagnosed defect within scope. Reproduce the issue and verify the change locally first.
 4. Confirm the original target and the user's intent. For the same link, use the exact account workflow below. If the user requested a new URL, repeat workflow 1. A mapped provider uses `openpouch preview` under policy. Do not retry uploads on an unknown result.
-5. `openpouch verify` — runs the healthcheck/smoke against the live URL and appends the result to evidence. **Full-stack app?** Add `--health-path /api/health` (or deploy with it, which records it in the manifest): `verify` then proves BOTH `/` and the API path — a live shell can hide a dead backend.
+5. `openpouch verify --env <name>` — runs the healthcheck/smoke against the live URL and [conditionally appends](DATA-MODEL.md#verification-history) the result to evidence. **Full-stack app?** Add `--health-path /api/health` (or deploy with it, which records it in the manifest): `verify` then proves BOTH `/` and the API path — a live shell can hide a dead backend.
    - Read: exit `0` ("healthy") vs exit `8` ("has a problem", with the failing check's detail).
-6. If still failing, go back to step 1.
+6. Stop on repeated failure. Report the failing route and what remains uncertain. Do not retry uploads automatically.
 
-- **Done when:** `openpouch verify` exits `0`.
+- **Done when** verification exits `0` for the intended environment and all required checks passed.
 - **If it fails repeatedly:** report the `summary` and the failing check detail to your human — don't hand over a broken or still-`pending` URL.
 
 > Check the user's authorization and project policy before a write. An earlier successful repair does not authorize another deployment.
@@ -159,12 +163,13 @@ Check permission and the intended provider. If the user needs a specific existin
 - **Goal:** pick up a project's deployment state with no prior conversation.
 - **When:** a fresh agent/session lands in a repo that already uses openpouch.
 
-**Steps (read-only, in order):**
+**Review the files first, then confirm access before any request.**
 
 1. `DEPLOYMENT.md` — human-readable: what is live, where, on which commit, the rollback anchor. Fastest orientation.
 2. `deploy.evidence.json` — the append-only machine record (newest first): every deploy, its status, URL, anchors.
 3. `deploy.manifest.json` (what/where) + `deploy.policy.json` (what you may do autonomously vs. what needs approval).
-4. `openpouch inspect` — reconcile the files against the provider's current truth (drift, missing env vars).
+4. Match the user's target, URL, provider, service and revision. The newest deployment can belong to another environment. Stop on conflict. Use `openpouch inspect` only with read access to every mapped service. Otherwise check the intended service through an approved read or report what remains unknown.
+5. For any subsequent verification or log read [name the environment explicitly](CLI.md#confirm-the-environment-after-a-handoff). For example, after a preview use `--env preview` or MCP `environment: "preview"`. With multiple mappings, omitting it can reach production. Verification may append local evidence. Confirm the result names the right target and includes the required checks.
 
 - **Done when** you have verified the current target, live state, ownership and permitted next action. Files alone can be stale.
 
@@ -182,10 +187,10 @@ Check permission and the intended provider. If the user needs a specific existin
 3. In `package.json` set `"start": "node server.js"` and keep Vite's `"build"`. openpouch detects a dynamic app, builds on deploy (`vite build`), then runs `start`.
 4. On an isolated local copy of this build confirm that unauthenticated `GET /` and `GET /api/health` each return 200 without redirects. [Check both responses before upload](PREFLIGHT.md#check-a-node-app-before-upload). A `listen EPERM` error leaves the local run unverified. Keep private routes protected.
 5. `openpouch deploy . --json --health-path /api/health --redact-secrets` (redaction keeps the private claim link out of your report JSON — field agents paste raw results into docs and chats; use a protected `--env-file` outside the project for secrets; use `--var NAME=value` only for nonsecret configuration — names are recorded in evidence, values never).
-6. Continue as workflow 1 (verify the app and summarize the result); `openpouch verify --json` re-checks `/` AND the recorded health path.
+6. Continue as workflow 1 (verify the app and summarize the result); `openpouch verify --json --env preview` re-checks `/` AND the recorded health path.
 
 - **Done when:** exit `0`, top-level `url`, `healthStatus: "healthy"`, `healthPathCheck.passed: true`.
-- **Note (Express 5):** the catch-all SPA fallback `app.get("*", …)` is invalid under Express 5's path-to-regexp — use `app.get(/.*/, …)` (or `app.use`). This is the most common app-start failure in this recipe; `openpouch logs` shows it under `[app]`.
+- **Note (Express 5):** the catch-all SPA fallback `app.get("*", …)` is invalid under Express 5's path-to-regexp — use `app.get(/.*/, …)` (or `app.use`). This is the most common app-start failure in this recipe; `openpouch logs --env preview` shows it under `[app]`.
 
 ---
 
@@ -214,7 +219,7 @@ Check permission and the intended provider. If the user needs a specific existin
 1. **Check the honest fit first** (tell your human about any mismatch BEFORE moving): runtime must be static or **Node.js** (other runtimes aren't hosted yet — hand off honestly); openpouch has **no managed database** (an external DB keeps working — pass its URL via `--var`; an on-disk DB needs `--volume`, a paid feature); **no custom domains yet** (the app gets a `<name>.openpouch.sh` URL — if the old URL must survive, keep a redirect on the old host or wait for custom domains).
 2. **Deploy the app itself as a NAMED app:** `npx openpouch deploy . --app <name> --json` (account key; build-on-deploy) — with its real env vars: a protected `--env-file` outside the project (`--var KEY=value` is for nonsecret configuration) (values are injected at runtime, never echoed). Add `--volume` when the app stores data on disk (paid tiers); app data then lives under `/data`. The first deploy mints the app's ONE stable URL — every future `deploy --app <name>` updates the app behind that same URL (health-gated; cold rollback on failure, with quarantine if safe recovery cannot be proved), so the link you hand over in step 4 keeps working across all later updates.
 3. **Bring the stored data (if any):** export it from the old host with your own means — its shell, a dashboard download, or a temporary export route you add to the app (you own the code) — then `openpouch data push <name> <dir>`: it REPLACES the app's `/data` deterministically (container stopped for the write, restarted health-gated — a SQLite file is never swapped under a running process). Verify with `openpouch data ls <name>`; `openpouch data pull <name>` is your tar backup at any time.
-4. **Verify on openpouch before touching the old host:** `openpouch verify --json` (add `--health-path /api/…` for a full-stack app), `openpouch logs --json` on anything unhealthy — the self-repair loop (recipe 2). If the app holds data, prove a data-bearing route returns the migrated records.
+4. **Verify on openpouch before touching the old host:** `openpouch verify --json --env preview` (add `--health-path /api/…` for a full-stack app), `openpouch logs --json --env preview` on anything unhealthy — the self-repair loop (recipe 2). If the app holds data, prove a data-bearing route returns the migrated records.
 5. **Cut over:** point whatever references the old URL (links, DNS redirect on the old host, webhook receivers, uptime checks) at the new `https://<name>.openpouch.sh` URL — it stays stable across future updates. Relay `tellYourUser` to your human: the new URL, the keep/expiry story, and that the OLD host keeps running untouched as the rollback anchor.
 6. **Only after the human confirms the cutover works: retire the old host.** Never delete the old service in the same run that created the new deploy — the old host IS the rollback anchor until the new URL is proven in real use. Retiring it is the human's decision, not yours.
 
@@ -228,7 +233,7 @@ Check permission and the intended provider. If the user needs a specific existin
 Workflows 1–10 are the recipes openpouch's own surfaces should teach. The agent-facing surfaces point here:
 
 - In 0.6.0, `openpouch init` leaves `AGENTS.md` alone by default. With permission, use `openpouch init --agents` or `openpouch_init` with `agents: true` to request a marked section in this project. The section describes deployment checks and approval boundaries. It grants no permissions.
-- The MCP `openpouch_logs` tool description names the self-repair loop (workflow 2) as its purpose.
+- Use `openpouch_logs` privately with the confirmed `environment` when available. Start with the failed response and preserve the current link (workflow 2).
 - [Harness routing](HARNESSES.md#route-the-request) and the repo-root `llms.txt` point at this doc for the full set.
 
 ## Account access recovery (source, 0.5.0)
@@ -245,11 +250,33 @@ For a 409 explicitly reporting a concurrent operation, retry once it completes. 
 
 1. For a first demo on a signed-in account, choose an app name once. When a client already has a URL, start with `openpouch list --json` or `openpouch_list` on its owning account. If absent, stop. A temporary extension without an account is insufficient. Verify the account through its normal channel.
 2. Cross-check the selected code, local manifest and latest preview record with the owner list. The listed `revision` must match the latest local preview revision. With no recorded revision, review the current source with its owner first and provide `--if-revision <reviewed-id>` or MCP `ifRevision`. On a mismatch stop and reconcile the code. Never change only the ID to retry. Pin the revision before reviewing changes. A revision identifies a code version, not a backup or source checkout. Preserve any conflicting history and stop. Compare the full link and current app name. Require `supportsExactUpdate: true` and a compatible client. With an unnamed link, choose an unused name. Inspect the existing persistence model first. A stable origin may preserve access to origin-scoped browser data, but cannot preserve incompatible formats, server files, open connections or active sessions on its own.
+   - For multiplayer, apply [the live game checks](#update-a-multiplayer-game-at-the-same-url) before any replacement. Defer while players are active or their status is unknown.
 3. On a compatible CLI and server, upload the complete reviewed project once with `openpouch deploy . --app studio --update-only atelier-abc123 --json`, substituting the chosen name, actual slug and project folder. Use `openpouch_update` on MCP. Keep the same kind and mount. For a backend, include its entry point. Confirm any environment replacement explicitly.
 4. Require the original URL, `updated: true`, matching name and slug and a healthy result. Verify the page and actual application route from the user's side. Do not share links on degraded, pending or unknown outcomes. Later revisions should repeat the exact-target operation.
 5. On rejection check why. A busy response can be retried after the current operation finishes. Name, ownership, runtime or version mismatches need correction. If uncertain, inspect the account and check the existing application before another action. Never remove the target flag to bypass failure.
 
 A new copy of the portable skill can [compare a reviewed revision and the already captured update result](PREFLIGHT.md#check-an-update-at-the-original-address). Use the same reviewed base before and after the write. Independently confirm the **new** recorded revision and assigned name against a fresh owner list. Check the API and saved state in the original browser profile. A receipt alone cannot establish that the current version is correct.
+
+## Update a multiplayer game at the same URL
+
+**Two rooms are still playing. Should I deploy now?** No. Leave both rooms on their current server. A new Node.js process starts with empty memory. A stable link, a healthy home page, a quiet minute between polls and a persistent disk cannot tell you that a match is over.
+
+| What the player cares about | Check before a change |
+|---|---|
+| Scores and unlocks saved in the browser | Keep the exact scheme, hostname and port. Test the same storage key and format with artificial saves in two separate profiles. An address alone cannot recover cleared data. |
+| A match in memory | Wait for every current match to finish. A reconnect to another process cannot recover the old room. This applies to HTTP polling as well as WebSockets. |
+| Files or database records | Check the actual store, compatibility, a tested backup and a recovery plan with the owner. Never request player records in chat. |
+
+### Before replacing the process
+
+1. Confirm the owner's permission, live URL, revision and project using [the existing link checks](#keep-the-link-after-a-client-review). Prepare and test the build locally first.
+2. With the game operator's permission, use the game's own controls to block **new** rooms, restarts and late joins. Let current players finish. Avoid a change that also cuts off their polls, moves or reconnects.
+3. Require a trusted live reading from the game on that same server. It must still be closed to new play and report **zero** active matches. A missing count, a new process or a stale reading means stop. OpenPouch has no room counter or automatic handoff. If the game cannot do this, defer the update and agree on a safe time with its owner.
+4. Recheck the target and the game immediately before upload. A queue or a pause can invalidate the reading. Skip the optional capacity wait. After any wait, reopening or revision change start the review again. If blocked, tell the operator how far you got and coordinate reopening on the confirmed version.
+5. Only then make the single authorized exact update. Keep the game closed to new play through verification. If the old or the new build cannot maintain that protection, defer. For an uncertain result inspect the [original link](CLI.md#http-502-after-deployment) and revision before any further action. Never create a replacement URL to get past a refusal.
+6. Confirm the same address, the intended version, load, saves, a second player's reconnect and a new test round where authorized. Reopen play with the operator and report the checks and any interruption. A code rollback cannot reconstruct a lost match.
+
+The [local Lantern Relay exercise](../examples/lantern-relay/README.md) shows how a saved score can survive while the shared round resets. It has no admission lock. Use it with disposable players only.
 
 ## Full host or wrong folder
 
@@ -259,4 +286,4 @@ For a fresh, anonymous Node preview on the hosted service, an agent with permiss
 
 ## Wait for an existing Node update
 
-With an authorized replacement and a verified account, follow [the 0.7.3 update procedure](CLI.md#waiting-for-an-owned-node-update). Wait for active rooms to end. Preserve the exact URL and reviewed revision. An anonymous capacity read can only delay an update. Check who owns the link again after waiting. On timeout, stop and preserve the original. Never switch to a new name to avoid a refusal.
+With an authorized replacement and a verified account, follow [the 0.7.3 update procedure](CLI.md#waiting-for-an-owned-node-update). For live games [check active rooms](#update-a-multiplayer-game-at-the-same-url) and skip the optional wait. Preserve the exact URL and reviewed revision. An anonymous capacity read can only delay an update. Check who owns the link again after waiting. On timeout, stop and preserve the original. Never switch to a new name to avoid a refusal.

@@ -7,6 +7,7 @@ import { createVercelAdapter } from "@openpouch/adapter-vercel";
 import {
   readProjectFile,
   writeProjectFile,
+  CLIENT_VERSION,
   MANIFEST_FILENAME,
   POLICY_FILENAME,
   defaultPolicy,
@@ -20,12 +21,7 @@ import {
 } from "@openpouch/core";
 import { errorSummary } from "./summary.js";
 
-// Version is injected at bundle time by release/build.mjs (esbuild `define`,
-// sourced from release/openpouch/package.json). `typeof` keeps it safe in dev,
-// where the identifier is undeclared at runtime → the fallback applies. Lives
-// here (not main.ts) so commands can record it without an import cycle.
-declare const __OPENPOUCH_VERSION__: string;
-export const VERSION = typeof __OPENPOUCH_VERSION__ !== "undefined" ? __OPENPOUCH_VERSION__ : "0.0.0-dev";
+export const VERSION = CLIENT_VERSION;
 
 /** Outcome of a post-deploy health probe (instant-lane GET / gate). */
 export interface HealthProbeResult {

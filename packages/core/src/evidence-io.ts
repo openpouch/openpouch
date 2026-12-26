@@ -1,5 +1,6 @@
 import { inspectProjectFile, readProjectFile, writeProjectFile } from "./project-files.js";
 import { join } from "node:path";
+import { environmentNameSchema } from "./manifest.js";
 import {
   EVIDENCE_FILENAME,
   evidenceSchema,
@@ -9,6 +10,24 @@ import {
 
 export const DEPLOYMENT_MD_FILENAME = "DEPLOYMENT.md";
 
+// The bundled version comes exclusively from release/build.mjs. A saved
+// deployment, repository config or environment variable must never choose
+// the package URL. Development builds use the developer's installed CLI.
+declare const __OPENPOUCH_VERSION__: string;
+export const CLIENT_VERSION = typeof __OPENPOUCH_VERSION__ !== "undefined" ? __OPENPOUCH_VERSION__ : "0.0.0-dev";
+
+export function resumeCli(): string {
+  if (!/^\d+\.\d+\.\d+$/.test(CLIENT_VERSION)) return "openpouch";
+  const asset = `https://github.com/openpouch/openpouch/releases/download/v${CLIENT_VERSION}/openpouch-${CLIENT_VERSION}.tgz`;
+  return `npx --yes --package=${asset} openpouch`;
+}
+
+/** Preserve a plain path. Leave other configured paths to the manifest. */
+export function verificationCommand(bin: string, environment: DeploymentRecord["environment"], path?: string): string {
+  const extra = path && /^\/(?!\/)[A-Za-z0-9._/-]+$/.test(path) ? ` --health-path ${path}` : "";
+  return `${bin} verify --json${extra} --env ${environmentNameSchema.parse(environment)}`;
+}
+
 /** Missing file → empty evidence; invalid file → throws (never silently overwrite history). */
 export async function readEvidence(dir: string): Promise<Evidence> {
   const raw = await readProjectFile(join(dir, EVIDENCE_FILENAME));
@@ -16,12 +35,13 @@ export async function readEvidence(dir: string): Promise<Evidence> {
   return evidenceSchema.parse(JSON.parse(raw));
 }
 
-export async function writeEvidence(dir: string, evidence: Evidence): Promise<void> {
+/** A verifier can require the exact pre-check file to still be present on write. */
+export async function writeEvidence(dir: string, evidence: Evidence, options?: { expected: string }): Promise<void> {
   const validated = evidenceSchema.parse(evidence);
   const data = `${JSON.stringify(validated, null, 2)}\n`;
   if (Buffer.byteLength(data) > 16 * 1024 * 1024) throw new Error("archive existing deployment evidence before adding a new record");
   await inspectProjectFile(join(dir, DEPLOYMENT_MD_FILENAME));
-  await writeProjectFile(join(dir, EVIDENCE_FILENAME), data);
+  await writeProjectFile(join(dir, EVIDENCE_FILENAME), data, options);
   await writeProjectFile(join(dir, DEPLOYMENT_MD_FILENAME), renderDeploymentMd(validated));
 }
 
@@ -97,37 +117,31 @@ export function renderDeploymentMd(evidence: Evidence): string {
     }
     lines.push("## History (newest first)", "");
     for (const d of evidence.deployments) {
-      const smoke =
-        d.smoke === undefined
-          ? ""
-          : ` | smoke: ${d.smoke.every((s) => s.passed) ? "passed" : "FAILED"} (${d.smoke.length} checks)`;
+      // Several runs can append individual checks. There are no run boundaries
+      // in v0. One old failure cannot determine current health or last run.
+      const checks = d.smoke ?? [];
+      const passed = checks.filter((check) => check.passed).length;
+      const smoke = checks.length === 0
+        ? ""
+        : ` | smoke history: ${passed} passed, ${checks.length - passed} failed (individual checks)`;
       lines.push(
         `- ${d.deployedAt} · **${d.environment}** · ${d.status} · ${d.commit?.slice(0, 10) ?? d.id}${d.approvedBy !== undefined ? ` · approved by ${d.approvedBy}` : ""}${smoke}`,
       );
     }
     lines.push("");
-    // Resume-after-context-loss checklist (Hermes 2026-07-02): the re-check
-    // commands an agent needs live in the file itself, so it can resume without
-    // re-reading external docs. Universal across lanes (instant + governed).
-    // When the latest deploy carried a non-root health path, write the EXACT
-    // verify command — a fresh agent otherwise checks only `/` and can miss API
-    // breakage (OpenClaw 2026-07-05 #3). Commands use the `npx -y` form: this
-    // file is read by a FRESH session that may have no global `openpouch`
-    // binary — a bare command would exit 127 there (Codex F-02, 2026-07-12);
-    // npx also resolves a locally/globally installed copy first.
-    // A previous app or a different environment must never supply a command.
-    const currentPath = evidence.deployments[0]?.healthPath;
-    const resumeHealthPath = currentPath && /^\/[A-Za-z0-9._/-]+$/.test(currentPath) ? currentPath : undefined;
-    const verifyCmd = resumeHealthPath !== undefined ? `npx -y openpouch verify --json --health-path ${resumeHealthPath}` : "npx -y openpouch verify --json";
+    // The manifest may default to production even when the last deployment
+    // was a preview. Never rely on the default in a handoff command.
+    const current = evidence.deployments[0]!;
+    const environment = environmentNameSchema.parse(current.environment);
+    const bin = resumeCli();
+    const verifyCmd = verificationCommand(bin, environment, current.healthPath);
+    const target = `--env ${environment}`;
     lines.push("## Resume after context loss", "");
-    lines.push("An agent returning to this project re-establishes state with:", "");
-    lines.push("- `npx -y openpouch inspect --json` — current deployment status (environment, URL, provider)");
-    lines.push(
-      resumeHealthPath !== undefined
-        ? `- \`${verifyCmd}\` — health-check the live URL (GET / AND GET ${resumeHealthPath}; omitting the flag also works — the manifest healthcheck is applied automatically)`
-        : "- `npx -y openpouch verify --json` — health-check the live URL (GET / expects 200)",
-    );
-    lines.push("- `npx -y openpouch logs --json` — recent install/build/app output (shows why a deploy is unhealthy)");
+    lines.push(`The newest record is for **${environment}**. Confirm that this is the intended environment and match its URL, provider and service against the manifest before any call. Stop on a mismatch. For a different target review its own record first.`, "");
+    lines.push("Use a trusted client. Review any download and confirm the installed version. Keep one-off checks and compare the manifest health path. The counts above are history.", "");
+    lines.push(`- \`${bin} inspect --json\` covers the project. Skip it unless authorized to read all mapped services.`);
+    lines.push(`- \`${verifyCmd}\` checks the home page and the configured extra path if present. A command-line path overrides the manifest path. Confirm the expected checks in the result.`);
+    lines.push(`- \`${bin} logs --json ${target}\` reads logs when available. Keep output private.`);
     lines.push("");
     lines.push(
       "For an anonymous preview, let the owner use the private claim link before expiry. Treat `.openpouch/claim.json` as private. Older clients may include the capability itself. Never copy it into chat.",
@@ -136,19 +150,19 @@ export function renderDeploymentMd(evidence: Evidence): string {
     // Self-repair runbook (Hermes 2026-07-04): resume tells an agent where it
     // IS; this tells it what to do when the app is broken — in the file itself.
     lines.push("## If the app is unhealthy (self-repair)", "");
-    lines.push("1. `npx -y openpouch logs --limit 200 --json` — find the failing phase (lines are tagged `[install]` / `[build]` / `[app]`).");
+    lines.push("HTTP 502 alone gives no cause. Keep the same URL. With permission, pause and verify the same checks once. If already rechecked or still failing, stop and investigate privately. Avoid new uploads, rollbacks or links.", "");
+    lines.push("Only proceed if a specific app issue is confirmed and the change is authorized.", "");
+    lines.push(`1. \`${bin} logs --limit 200 --json ${target}\` in private, if available. Identify the failing phase.`);
     lines.push("2. Fix the source or config the logs point at.");
-    // Neutral about the path arg: the first deploy may have been `deploy`,
-    // `deploy .` or `deploy dist` — a hard-coded `deploy .` here contradicted a
-    // bare-`deploy` first run (Codex 2026-07-05).
-    lines.push(
-      "3. Confirm the intended URL and authorization before any retry. For the same link, use `openpouch list --json` on the owning account and match the full URL, live slug and `supportsExactUpdate: true`. Keep the name or choose an unused name for an unnamed link. Back up files first. Then `openpouch deploy <dir> --app <name> --update-only <slug> --redact-secrets --json` or `openpouch_update`. Keep the health path. Require updated=true and the original URL. If unsupported or uncertain, stop. A plain deploy can create another URL. For a new link only, check `openpouch availability --json` first. For a mapped provider, use `openpouch preview` under project policy.",
-    );
-    lines.push(
-      resumeHealthPath !== undefined
-        ? `4. \`${verifyCmd}\` — proves \`/\` AND the API path, not just the shell.`
-        : "4. `npx -y openpouch verify --json` — for a full-stack app add `--health-path /api/...` so the API is proven too, not just `/`.",
-    );
+    lines.push("3. Confirm the intended URL and authorization before any retry. Back up files first.");
+    lines.push("For multiplayer games, check the current process through an approved game control. Stop if matches are active or unknown. Proceed only with new joins blocked and after the game confirms zero live matches. Recheck after any wait.");
+    if (current.provider === "openpouch-run" && environment === "preview") {
+      lines.push("For the same link, use `openpouch list --json` on the owning account and match the full URL, slug and `supportsExactUpdate: true`. Keep conflicting history and stop. Require the reviewed live revision to match the latest local preview. If no revision was saved, review the live source with its owner first and supply `--if-revision <reviewed-id>`. Keep the name or choose an unused name for an unnamed link. Never substitute an ID to retry.");
+      lines.push("Only after those checks use `openpouch deploy <dir> --app <name> --update-only <slug> --redact-secrets --json` or `openpouch_update`. Keep the health path. Require updated=true and the original URL. If unsupported or uncertain, stop. A plain deploy can create another URL.");
+    } else {
+      lines.push("Follow the approved release path and policy for this environment. A new hosted preview cannot update a mapped service.");
+    }
+    lines.push(`4. \`${verifyCmd}\` after confirming the environment, URL and any extra API path again. A healthy shell alone cannot prove a working API.`);
     lines.push("5. Stop on uncertainty. Report the verified URL and limits. Never share a URL as healthy without checking it.");
     lines.push("");
   }
