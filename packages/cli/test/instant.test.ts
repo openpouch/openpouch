@@ -1714,6 +1714,60 @@ describe("before the archive", () => {
   const occupied = "you already run 1 always-on app(s); the starter tier allows 1";
   const noStorage = "persistent /data volumes are not part of the free tier";
   const ownHost = "https://openpouch.sh";
+  const unsupportedRevision = "this revision needs a different runtime";
+  it.each([
+    [409, unsupportedRevision, "exact", true],
+    [409, unsupportedRevision, "trailing-slash", true],
+    [409, unsupportedRevision, "custom", false],
+    [409, unsupportedRevision, "logs", false],
+    [409, unsupportedRevision, "new", false],
+    [409, unsupportedRevision + ".", "exact", false],
+    [409, unsupportedRevision + " check instructions", "exact", false],
+    [409, "the live revision changed", "exact", false],
+    [409, "worker publication in progress", "exact", false],
+    [403, unsupportedRevision, "exact", false],
+    [503, unsupportedRevision, "exact", false],
+  ] as const)("isolated revision advice for %i %s (%s)", async (status, detail, path, help) => {
+    const { ctx, events } = await fixture({ ...capacity, dynamic: "open" }, [existing]);
+    const make = ctx.createAdapter!;
+    const custom: CliContext = { ...ctx, env: { ...ctx.env,
+      ...(path === "custom" ? { OPENPOUCH_RUN_API: ownHost + ".example.org" } : {}),
+      ...(path === "trailing-slash" ? { OPENPOUCH_RUN_API: ownHost + "/" } : {}),
+    }, createAdapter: (id, key) => ({
+      ...make(id, key),
+      instantDeploy: async (_tar: Uint8Array, opts?: { updateOnly?: string }) => {
+        events.push(opts?.updateOnly ? "exact-attempt" : "new-attempt");
+        throw Object.assign(new Error("openpouch-run " + status + ": " + detail), {
+          status, category: "provider", fix: "untrusted upstream steps",
+          ...(path === "logs" ? { serverLogs: "log entry" } : {}),
+        });
+      },
+    }) };
+    const exact = path !== "new";
+    const result = await instantCommand(custom, ".", exact
+      ? { app: existing.app, updateOnly: existing.slug, ifRevision: existing.revision } : { app: "peer" });
+    expect(events.filter(e => e.endsWith("-attempt"))).toEqual([exact ? "exact-attempt" : "new-attempt"]);
+    expect(result.exitCode).toBe(5);
+    const error = result.json.error as { message: string; fix: string; suggestedCommand?: string };
+    expect(error.message).toBe("openpouch-run " + status + ": " + detail);
+    expect(error.suggestedCommand).toBeUndefined();
+    if (help) {
+      expect(error.fix).toMatch(/self-contained Node/i);
+      expect(error.fix).toMatch(/outbound network/i);
+      expect(error.fix).toMatch(/--update-only/);
+      expect(error.fix).toMatch(/contact support/i);
+      expect(error.fix).toMatch(/openpouch_update/);
+      expect(error.fix).toContain("require('fs')");
+      expect(error.fix).toContain("Do not remove required features");
+      expect(error.fix).toContain("could not be confirmed");
+      expect(error.fix).not.toMatch(/untrusted|latest source|reconcile|purchase|starter|upgrade|revert/i);
+      expect(result.human.join(" ")).toContain(error.fix);
+    } else {
+      expect(error.fix).not.toMatch(/self-contained Node/i);
+      if (detail === "the live revision changed") expect(error.fix).toContain("reconcile changes");
+      if (exact) expect(error.fix).toContain("--update-only");
+    }
+  });
   it.each([
     [403, needsAwake, "exact", true],
     [403, needsAwake, "create", true],

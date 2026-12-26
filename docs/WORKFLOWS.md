@@ -1,5 +1,11 @@
 # WORKFLOWS — the agent-legible recipes (PRD R9)
 
+## When an update needs a different runtime
+
+1. Stop on `this revision needs a different runtime`. Keep the account, public origin, name, saved history and reviewed base. Confirm the original link and state privately. Sending the same request with a newer revision cannot resolve runtime compatibility.
+2. Check the proposed files locally against the [isolated Node profile](API.md#ordinary-guest-placement). Review the one HTTP entry, built-ins and required environment. For example, a plain Node server that adds `require('fs')` may fail this check even without npm packages. Do not delete features, change the destination, enable a paid tier or upload a different project to get past a refusal.
+3. If you need a rejected capability or the reason is unclear, stop and ask support about that capability. Keep keys, claim links, private logs, source and player data private. For a reviewed compatible change, get authorization, back up data and confirm sessions can end safely before another exact update. Review source again if the base changed. A response about a changed base calls for reconciliation with the owner, not a forced retry.
+
 ## Change agents without changing accounts
 
 **BUILT in this source.** A browser confirmation can save an address to an account even when the new assistant cannot see it. With permission, use the [two read-only checks](CLI.md#resume-with-the-owning-account) in the environment that will perform the update. A missing profile, rejected profile, empty result or different link means stop. The owner can verify private configuration in the trusted original environment. Avoid creating a second account, sending a recovery message or re-uploading to locate the app.

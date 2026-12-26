@@ -1,8 +1,10 @@
 # openpouch 🦘
 
-**Keep a previous URL.** Older MCP clients such as 0.4.0 can ignore a supplied name. When a project has a prior preview, 0.7.5 can stop a name-only upload with `previous-link`. Preserve the project history. Check the original account and URL privately. Follow the [exact update procedure](https://github.com/openpouch/openpouch/blob/main/docs/WORKFLOWS.md#continue-from-an-older-client) with approval. Repeating a plain upload creates a new address.
+**Keep a previous URL.** Older MCP clients such as 0.4.0 can ignore a supplied name. When a project has a prior preview, 0.7.6 can stop a name-only upload with `previous-link`. Preserve the project history. Check the original account and URL privately. Follow the [exact update procedure](https://github.com/openpouch/openpouch/blob/main/docs/WORKFLOWS.md#continue-from-an-older-client) with approval. Repeating a plain upload creates a new address.
 
-**Client 0.7.5.** Review the [two release downloads](https://github.com/openpouch/openpouch/releases/tag/v0.7.5) and checksums before installation. If either is missing or the version differs, stop. A package name alone can select an older local copy. Confirm the install with the owner. Installing a tool gives no permission to share a project.
+**Client 0.7.6.** Review the [two release downloads](https://github.com/openpouch/openpouch/releases/tag/v0.7.6) and checksums before installation. If either is missing or the version differs, stop. A package name alone can select an older local copy. Confirm the install with the owner. Installing a tool gives no permission to share a project.
+
+**If the replacement needs a different runtime**, keep the URL and review the isolated Node requirements with the owner. Never change just the revision, switch to a new link or discard required features. [Review the build locally](https://github.com/openpouch/openpouch/blob/main/docs/WORKFLOWS.md#when-an-update-needs-a-different-runtime).
 
 Publish a public preview of a static site or supported Node.js app from a reviewed folder. Start with synthetic data in a clean folder. For a new URL check `openpouch availability --json` first. Availability requires a compatible server. An unknown response is not a reservation. Only open indicates possible capacity.
 
@@ -48,7 +50,7 @@ Only use the next command for an approved new preview in a clean project. Review
 > **Framework frontends (React/Vite/Next/Svelte…): deploy the _built output_, not the source folder.** Build first, then point `deploy` at the build directory:
 > ```bash
 > npm run build
-> npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.7.5/openpouch-0.7.5.tgz openpouch deploy dist     # Vite → dist/ · CRA → build/ · Next static export → out/
+> npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.7.6/openpouch-0.7.6.tgz openpouch deploy dist     # Vite → dist/ · CRA → build/ · Next static export → out/
 > ```
 > If you run `openpouch deploy` in an unbuilt frontend root, it **stops and tells you which folder to deploy** instead of silently shipping source that won't run (use `openpouch deploy .` to force the current folder). Server-side build-on-deploy is live — pass the source folder explicitly (`openpouch deploy .`) and the server runs `npm run build` for you, for both full-stack apps (an Express/Node server with a build step) and unbuilt static SPAs (a Vite/CRA frontend with no server → built, then served as files).
 

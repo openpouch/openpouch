@@ -1,5 +1,11 @@
 # API reference — `@openpouch/core`
 
+## Exact update compatibility
+
+**BUILT in client 0.7.6.** A POST for an authenticated exact update may return HTTP 409 with `error` equal to `this revision needs a different runtime`. The current hosted service could not validate the candidate against the isolated Node profile. This includes an inconclusive compatibility check. It refuses that replacement before publishing it. Do not infer the base changed, infer the precise file responsible, or treat a failed check as guaranteed support on another target.
+
+The run adapter presents `openpouch-run 409: this revision needs a different runtime`. Only while posting to the exact default hosted base (with or without the trailing slash), with authentication, an explicit update target and no attached server logs, the client chooses local compatibility guidance before the general revision conflict check. It keeps the sanitized message, provider error and exit 5. There is no suggested command, retry, new API field, data migration, extra lookup or server requirement. A preflight conflict still stops before an upload. See [the decision procedure](WORKFLOWS.md#when-an-update-needs-a-different-runtime).
+
 ## Client handling of owner-only idle metadata
 
 **BUILT in client 0.7.5.** The run adapter types `alwaysOn?: boolean` on the owner list and deployment response, plus `alwaysOnEnded?: true` on the response. A missing property is unknown. The adapter sends only the existing positive request. There is no new HTTP operation. See [the CLI fields](CLI.md#idle-setting-after-an-upload).

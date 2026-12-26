@@ -1,5 +1,9 @@
 # CLI specification — command by command
 
+## A refused runtime change
+
+**BUILT in 0.7.6.** After one authorized exact update, a [hosted compatibility refusal](API.md#exact-update-compatibility) returns exit 5. Human output and `error.fix` in JSON ask you to keep `--update-only`, check the Node entry and contact support for unsupported requirements. The upload was attempted. Preserve the existing URL and history. Do not substitute a newer revision or fall back to a create. Follow [the review steps](WORKFLOWS.md#when-an-update-needs-a-different-runtime).
+
 ## A name after a previous preview
 
 **BUILT in client 0.7.5.** A request to keep a URL always needs an [exact update](WORKFLOWS.md#keep-the-link-after-a-client-review). An old client may have ignored an app name. When continuing someone else's project, ask for the original public address and confirm ownership in the correct account. Keep the saved handoff even if a tool reports a problem.

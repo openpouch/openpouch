@@ -1,8 +1,10 @@
 # @openpouch/mcp 🦘
 
-**Keep a previous URL.** Older MCP clients such as 0.4.0 can ignore a supplied name. When a project has a prior preview, 0.7.5 can stop a name-only upload with `previous-link`. Preserve the project history. Check the original account and URL privately. Follow the [exact update procedure](https://github.com/openpouch/openpouch/blob/main/docs/WORKFLOWS.md#continue-from-an-older-client) with approval. Repeating a plain upload creates a new address.
+**Keep a previous URL.** Older MCP clients such as 0.4.0 can ignore a supplied name. When a project has a prior preview, 0.7.6 can stop a name-only upload with `previous-link`. Preserve the project history. Check the original account and URL privately. Follow the [exact update procedure](https://github.com/openpouch/openpouch/blob/main/docs/WORKFLOWS.md#continue-from-an-older-client) with approval. Repeating a plain upload creates a new address.
 
-**Client 0.7.5.** Review the [two release downloads](https://github.com/openpouch/openpouch/releases/tag/v0.7.5) and checksums before installation. If either is missing or the version differs, stop. A package name alone can select an older local copy. Confirm the install with the owner. Installing a tool gives no permission to share a project.
+**Client 0.7.6.** Review the [two release downloads](https://github.com/openpouch/openpouch/releases/tag/v0.7.6) and checksums before installation. If either is missing or the version differs, stop. A package name alone can select an older local copy. Confirm the install with the owner. Installing a tool gives no permission to share a project.
+
+**If the replacement needs a different runtime**, keep the URL and review the isolated Node requirements with the owner. Never change just the revision, switch to a new link or discard required features. [Review the build locally](https://github.com/openpouch/openpouch/blob/main/docs/WORKFLOWS.md#when-an-update-needs-a-different-runtime).
 
 The **openpouch MCP server** — the same governed deploy capabilities as the `openpouch` CLI, exposed as standard [Model Context Protocol](https://modelcontextprotocol.io) tools over stdio. Works with **any** MCP-capable harness (Claude Code, Codex, Cursor, Windsurf, …) — harness neutrality is a design rule.
 
@@ -46,15 +48,15 @@ The private save link for an anonymous deployment stays in protected storage out
 For a reviewed download, configure your client with the following command. The first run may fetch the archive.
 
 ```
-npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.7.5/openpouch-mcp-0.7.5.tgz openpouch-mcp
+npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.7.6/openpouch-mcp-0.7.6.tgz openpouch-mcp
 ```
 
-It speaks MCP over stdio. Check that the selected server reports version 0.7.5 and lists all 19 tools including `openpouch_update` and `openpouch_availability`. If a configuration already exists, inspect it with its owner before changing it.
+It speaks MCP over stdio. Check that the selected server reports version 0.7.6 and lists all 19 tools including `openpouch_update` and `openpouch_availability`. If a configuration already exists, inspect it with its owner before changing it.
 
 ### Claude Code
 
 ```
-claude mcp add openpouch -- npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.7.5/openpouch-mcp-0.7.5.tgz openpouch-mcp
+claude mcp add openpouch -- npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.7.6/openpouch-mcp-0.7.6.tgz openpouch-mcp
 ```
 
 ### Codex / Cursor / Windsurf (and most clients) — config block
@@ -64,13 +66,13 @@ claude mcp add openpouch -- npx --yes --package=https://github.com/openpouch/ope
   "mcpServers": {
     "openpouch": {
       "command": "npx",
-      "args": ["--yes", "--package=https://github.com/openpouch/openpouch/releases/download/v0.7.5/openpouch-mcp-0.7.5.tgz", "openpouch-mcp"]
+      "args": ["--yes", "--package=https://github.com/openpouch/openpouch/releases/download/v0.7.6/openpouch-mcp-0.7.6.tgz", "openpouch-mcp"]
     }
   }
 }
 ```
 
-(Codex uses `~/.codex/config.toml`; the equivalent is `command = "npx"`, `args = ["--yes", "--package=https://github.com/openpouch/openpouch/releases/download/v0.7.5/openpouch-mcp-0.7.5.tgz", "openpouch-mcp"]` under an `[mcp_servers.openpouch]` table.)
+(Codex uses `~/.codex/config.toml`; the equivalent is `command = "npx"`, `args = ["--yes", "--package=https://github.com/openpouch/openpouch/releases/download/v0.7.6/openpouch-mcp-0.7.6.tgz", "openpouch-mcp"]` under an `[mcp_servers.openpouch]` table.)
 
 ## Links
 

@@ -1,5 +1,9 @@
 # MCP server specification — tool by tool
 
+## Runtime refusal on an update
+
+**BUILT in 0.7.6.** For the [hosted compatibility response](API.md#exact-update-compatibility), `openpouch_update` returns the CLI's provider error and static guidance in `error.fix`. Preserve the exact target. Show the compatibility issue to the owner, [review locally](WORKFLOWS.md#when-an-update-needs-a-different-runtime) and stop. No call to `openpouch_deploy`, automatic retry or change of `ifRevision`. The tool count, schemas and permissions are unchanged.
+
 ## Check the original account
 
 **BUILT in this source.** `openpouch_whoami` and `openpouch_list` take empty arguments, operate in the client process profile and remain read only. The first text block contains the same summary as the JSON in the last block. Relay the outcome without identifiers. With `authenticated: false`, the tool did not consult an account. A rejected profile returns `isError` and category `auth`. It never exposes the host's account-creation hint. Stop in either case if a link should already exist. An authenticated empty list can belong to a different account. Confirm the full URL before any change. Never request a key or a private link in chat. [Decision steps](CLI.md#resume-with-the-owning-account).

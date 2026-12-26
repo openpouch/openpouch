@@ -1375,10 +1375,21 @@ export async function instantCommand(
         }
         return safe;
       };
-      const refusal = posting && authenticated &&
+      const hostedRefusal = posting && authenticated &&
         (ownerBase === "https://openpouch.sh" || ownerBase === "https://openpouch.sh/") &&
-        (e as { serverLogs?: unknown }).serverLogs === undefined
-        ? planRefusal(e.status, e.message, envOpts) : undefined;
+        (e as { serverLogs?: unknown }).serverLogs === undefined;
+      // The isolated worker can reject a compatible base with unsuitable new
+      // source. Its 409 also contains "revision", but rebasing cannot fix it.
+      if (hostedRefusal && target !== undefined && e.status === 409 &&
+          e.message === "openpouch-run 409: this revision needs a different runtime") {
+        return errorResult(EXIT.PROVIDER, e.category, clean(e.message),
+          "Stop. Keep the existing URL and --update-only (MCP: openpouch_update). Review the project locally. " +
+          "Compatibility could not be confirmed. This isolated runtime needs one self-contained Node entry " +
+          "with no npm dependencies, build step or outbound network. Imports such as require('fs') are unsupported. " +
+          "Do not rely on local files for persistent data. If the project needs more, contact support. " +
+          "Do not remove required features, change the target or retry automatically.");
+      }
+      const refusal = hostedRefusal ? planRefusal(e.status, e.message, envOpts) : undefined;
       if (refusal) {
         const fix = [
           "Check openpouch whoami and openpouch list privately.",
