@@ -2,7 +2,7 @@
 
 **Derived from:** `packages/cli/src/` (actual implementation) · **As of:** 2026-12-26 (0.7.4 source) · Built: `availability`, `deploy`, `list`, `delete`, `signup`, `activate`, `whoami`, `upgrade`, `data`, `init`, `inspect`, `plan`, `preview`, `prod`, `approve`, `verify`, `logs`, `rollback`, `feedback` (+ `--version`/`-v`/`version`, `help [command]`). The MCP server (BUILT, see MCP.md) wraps these same command functions. Account/API-key/quota subsystem (B3, SSOT D16): full spec in [ACCOUNTS.md](ACCOUNTS.md).
 
-For the pinned CLI, follow the [0.7.3 installation guide](HARNESSES.md#use-the-073-release) and verify `openpouch --version`. npm 0.4.0 lacks the availability and exact-update commands.
+For the pinned CLI, follow the [0.7.4 installation guide](HARNESSES.md#use-the-074-release) and verify `openpouch --version`. npm 0.4.0 lacks the availability and exact-update commands.
 
 ## Invocation & global behavior
 
@@ -293,7 +293,7 @@ The 0.7.4 client renders four direct checks in `DEPLOYMENT.md`. Both verificatio
 
 ### HTTP 502 after deployment
 
-**Built in this source after 0.7.3.** A final HTTP 502 from the instant deployment checks or a failed standalone check with detail `received 502` supplies bounded advice in `nextStep`, terminal output and summary. The status alone cannot identify the cause. The root and extra checks are distinguished. Keep the same URL. Wait and, if authorized, use verify once in the original folder with the same environment and any explicit path. Confirm the target first. If this is already the recheck, stop on failure and investigate privately. Do not edit the app, repeat an upload, change links, roll back or recommend a paid plan from this signal. The advice makes no additional requests. Status, existing poll budget and exit codes are unchanged.
+**Built in client 0.7.4.** A final HTTP 502 from the instant deployment checks or a failed standalone check with detail `received 502` supplies bounded advice in `nextStep`, terminal output and summary. The status alone cannot identify the cause. The root and extra checks are distinguished. Keep the same URL. Wait and, if authorized, use verify once in the original folder with the same environment and any explicit path. Confirm the target first. If this is already the recheck, stop on failure and investigate privately. Do not edit the app, repeat an upload, change links, roll back or recommend a paid plan from this signal. The advice makes no additional requests. Status, existing poll budget and exit codes are unchanged.
 
 If a custom manifest explicitly expects a 502, a passing 502 alone never triggers this branch. Other failures retain diagnostic advice. A 502 **during submission** is a separate, potentially unknown write outcome. Reconcile ownership and target before considering any further change.
 

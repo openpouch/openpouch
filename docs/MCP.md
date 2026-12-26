@@ -6,7 +6,7 @@ The 0.7.4 source offers **19 tools**, including `openpouch_availability` and `op
 
 A [feedback note](CLI.md#openpouch-feedback-text---json) is an optional CLI operation. MCP has no feedback or email tool. A hint in an error never confirms contact with support.
 
-Use the [pinned 0.7.3 install and client configuration](HARNESSES.md#use-the-073-release). The standalone binary speaks MCP on stdio and stays quiet until a client connects. For a reviewed source checkout, `npm run build:release` builds `release/openpouch-mcp/openpouch-mcp.js`. Check `--version` and `--help` before enabling the client. Check the registry channel separately with `npm view @openpouch/mcp version`.
+Use the [pinned 0.7.4 install and client configuration](HARNESSES.md#use-the-074-release). The standalone binary speaks MCP on stdio and stays quiet until a client connects. For a reviewed source checkout, `npm run build:release` builds `release/openpouch-mcp/openpouch-mcp.js`. Check `--version` and `--help` before enabling the client. Check the registry channel separately with `npm view @openpouch/mcp version`.
 
 **Before sending a project.** Since 0.5.1, `openpouch_deploy` checks the selected folder and the host's public capacity before building the upload. A supplied app name can also cause a private account read when capacity is full. `openpouch_update` checks the original project and account separately. A [typed stop](CLI.md#capacity-before-the-archive) has `isError: true` and `error.preflight.uploaded: false` in the final JSON block. Keep the requested address and the backend intact. Use `openpouch_availability` for advice. The separate read is the only capacity check in 0.5.0.
 
@@ -68,7 +68,7 @@ Match the requested URL, provider and service first. Set `environment` explicitl
 
 ### HTTP 502 after deployment
 
-**Built in this source after 0.7.3.** Follow the [CLI contract](CLI.md#http-502-after-deployment) for `openpouch_deploy`, `openpouch_update` and `openpouch_verify`. A successful upload with a degraded link stays a successful tool call without a hand-off. A failed verification remains `isError: true` and may include `nextStep`. Read the leading summary and JSON. Keep the same cwd, environment, URL and any one-off healthPath when authorized to verify once. There is no new tool, retry timer or external telemetry.
+**Built in client 0.7.4.** Follow the [CLI contract](CLI.md#http-502-after-deployment) for `openpouch_deploy`, `openpouch_update` and `openpouch_verify`. A successful upload with a degraded link stays a successful tool call without a hand-off. A failed verification remains `isError: true` and may include `nextStep`. Read the leading summary and JSON. Keep the same cwd, environment, URL and any one-off healthPath when authorized to verify once. There is no new tool, retry timer or external telemetry.
 
 ### Existing public preview
 

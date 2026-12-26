@@ -1,6 +1,6 @@
 # Use OpenPouch from a coding agent
 
-**Built in this source, 0.7.3.** A repository, a package and an installed assistant can have different capabilities. Check the installed version, command help and MCP `tools/list`. In particular 0.4.0 lacks `availability` and the exact-update command. Never approximate an update with a create.
+**Built in this source, 0.7.4.** A repository, a package and an installed assistant can have different capabilities. Check the installed version, command help and MCP `tools/list`. In particular 0.4.0 lacks `availability` and the exact-update command. Never approximate an update with a create.
 
 **Try a local handoff.** In [Lantern Relay](../examples/lantern-relay/README.md), two browser profiles play a shared WebSocket game. Ask your agent to verify the API, change the server edition and check both profiles again. Keep the exercise local unless the owner explicitly requests a public deployment.
 
@@ -65,7 +65,11 @@ Look for `openpouch-preview` version `0.1.3`, enabled with a single skill, `publ
 
 Open a fresh session. Ask “I want to publish my app. A colleague needs to test the Node.js API tomorrow. Plan only.” Check that it asks about visibility and link lifetime, preserves any chosen provider, flags capacity limits and waits for permission. For a negative check, request a private internal service. A public preview would be unsuitable.
 
-## Use the 0.7.3 release
+## Use the 0.7.4 release
+
+**Picking up another agent's work?** [Check the target](CLI.md#confirm-the-environment-after-a-handoff) before the next request. Match the owner, full URL, environment and revision. Check the installed version on the machine that will run the command. A preview check should name the preview environment explicitly.
+
+**Keeping an existing URL?** For [multiplayer games](WORKFLOWS.md#update-a-multiplayer-game-at-the-same-url), let players finish and wait for open WebSockets to close normally. Defer if the game cannot prevent new play and confirm zero active matches. For [HTTP 502 during a link check](CLI.md#http-502-after-deployment), keep the link and follow the single recheck procedure.
 
 **Need a reply?** A [feedback note](CLI.md#openpouch-feedback-text---json) stays local by default. Check `delivery` before assuming anyone received it. For help on the shared service, the owner can email kontakt@openpouch.dev separately. Omit private details.
 
@@ -73,46 +77,48 @@ If a deployment hits an [account limit](CLI.md#account-limits-during-deployment)
 
 **Changing plans?** Check [purchase availability](https://openpouch.dev/#pricing) first. If purchases are paused, stop. A deployment error can have other causes. When an earlier [checkout request](CLI.md#openpouch-upgrade-030) has an unclear outcome, stop and check the account privately. Do not request another link. Keep payment links and receipts out of chat and logs.
 
-For a new preview, 0.7.3 checks capacity before making the archive. `error.preflight.uploaded` set to `false` confirms the project files stayed local. Check [the reason and the target](CLI.md#capacity-before-the-archive) before trying again. An owner may still update a saved URL when no new slots are free. Use the exact update flow for that address.
+For a new preview, 0.7.4 checks capacity before making the archive. `error.preflight.uploaded` set to `false` confirms the project files stayed local. Check [the reason and the target](CLI.md#capacity-before-the-archive) before trying again. An owner may still update a saved URL when no new slots are free. Use the exact update flow for that address.
 
 For a fresh, anonymous Node preview on the hosted service, an agent with permission to deploy can [wait before the first upload](CLI.md#new-anonymous-node-preview-during-temporary-pressure). Set `--wait-for-capacity 120` or MCP `waitForCapacitySeconds: 120` for up to two minutes of capacity checks. The optional limit is 1–900 seconds. A timeout does not reserve a place. Never retry a submission with an unknown outcome.
 
-For a reviewed change to an existing Node app, use [the update wait](CLI.md#waiting-for-an-owned-node-update) with `--app`, `--update-only` and the reviewed `--if-revision`, or use `openpouch_update` with `slug`, `app`, `ifRevision` and `waitForCapacitySeconds`. The client checks the target again before uploading. Finish active sessions before replacing the process.
+For a reviewed change to an existing Node app without live matches, use [the update wait](CLI.md#waiting-for-an-owned-node-update) with `--app`, `--update-only` and the reviewed `--if-revision`, or use `openpouch_update` with `slug`, `app`, `ifRevision` and `waitForCapacitySeconds`. The client checks the target again before uploading. For a [multiplayer game](WORKFLOWS.md#update-a-multiplayer-game-at-the-same-url), skip the optional wait and confirm the room and connection state before updating.
 
-Use maintained [Node.js](https://nodejs.org/) matching the declared engines (20.19+, 22.12+ within 22, or 24+). The [release page](https://github.com/openpouch/openpouch/releases/tag/v0.7.3) lists standalone npm-format archives and checksums. The CLI and MCP server have separate binaries. An older version on npm cannot update a claimed, unnamed URL in place.
+Use maintained [Node.js](https://nodejs.org/) matching the declared engines (20.19+, 22.12+ within 22, or 24+). The [release page](https://github.com/openpouch/openpouch/releases/tag/v0.7.4) lists standalone npm-format archives and checksums. The CLI and MCP server have separate binaries. An older version on npm cannot update a claimed, unnamed URL in place.
 
 To check the hosted service, run the following command after reviewing the package. It downloads the CLI and makes a read-only availability request. No source file or account is required.
 
 ```sh
-npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.7.3/openpouch-0.7.3.tgz openpouch availability --json
+npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.7.4/openpouch-0.7.4.tgz openpouch availability --json
 ```
 
 For repeated use, install the pinned packages in an empty tools directory **outside** the application. This example uses a new directory in your home folder. If it already exists, inspect it before reusing it. Unpack only a release you trust. Stop if any command fails. To verify both downloads on macOS or Linux, compare them to the published SHA-256 values.
 
 ```sh
-mkdir -m 700 "$HOME/openpouch-tools-0.7.3" && cd "$HOME/openpouch-tools-0.7.3"
-curl -fLSs -O https://github.com/openpouch/openpouch/releases/download/v0.7.3/openpouch-0.7.3.tgz
-curl -fLSs -O https://github.com/openpouch/openpouch/releases/download/v0.7.3/openpouch-mcp-0.7.3.tgz
-curl -fLSs -O https://github.com/openpouch/openpouch/releases/download/v0.7.3/SHA256SUMS
+mkdir -m 700 "$HOME/openpouch-tools-0.7.4" && cd "$HOME/openpouch-tools-0.7.4"
+curl -fLSs -O https://github.com/openpouch/openpouch/releases/download/v0.7.4/openpouch-0.7.4.tgz
+curl -fLSs -O https://github.com/openpouch/openpouch/releases/download/v0.7.4/openpouch-mcp-0.7.4.tgz
+curl -fLSs -O https://github.com/openpouch/openpouch/releases/download/v0.7.4/SHA256SUMS
 shasum -a 256 -c SHA256SUMS
 ```
 
 The two published archive digests are shown below. Check the names and hashes against the files you expect before installing.
 
 ```text
-f2e019d8fcdb3c90edd441283efd2c6469c4d2add908cfc70e17ad1d7ace39ac  openpouch-0.7.3.tgz
-c55983561239f1bbe65f2610ab09f85503b0af47b4781a6472af428aaf0e3fa4  openpouch-mcp-0.7.3.tgz
+c80545d5f207dd36fd1b4c5121ac608e71b346236ccf939199cd51d38cab5322  openpouch-0.7.4.tgz
+004dfd84739ba185e85e7332b17c4a07ab889e7b55da28b39b3095805b698ef7  openpouch-mcp-0.7.4.tgz
 ```
 
 Proceed only after both files pass. Install locally without npm lifecycle scripts and add that directory to the current shell. Return to your project before inspecting or deploying files.
 
 ```sh
-npm install --prefix . --ignore-scripts --no-save --no-audit --no-fund ./openpouch-0.7.3.tgz ./openpouch-mcp-0.7.3.tgz
-export PATH="$HOME/openpouch-tools-0.7.3/node_modules/.bin:$PATH"
+npm install --offline --prefix . --ignore-scripts --no-save --no-audit --no-fund ./openpouch-0.7.4.tgz ./openpouch-mcp-0.7.4.tgz
+export PATH="$HOME/openpouch-tools-0.7.4/node_modules/.bin:$PATH"
 openpouch --version
 openpouch deploy --help
 openpouch-mcp --version
 ```
+
+Confirm both versions report 0.7.4. If you have an older project-local installation, use the absolute path to the verified executable.
 
 For MCP, point the client at the absolute path to the installed `openpouch-mcp` binary with no arguments, or use this reviewed stdio configuration. Confirm `openpouch_availability` and `openpouch_update` appear in the client's tool list before relying on them.
 
@@ -121,7 +127,7 @@ For MCP, point the client at the absolute path to the installed `openpouch-mcp` 
   "mcpServers": {
     "openpouch": {
       "command": "npx",
-      "args": ["--yes", "--package=https://github.com/openpouch/openpouch/releases/download/v0.7.3/openpouch-mcp-0.7.3.tgz", "openpouch-mcp"]
+      "args": ["--yes", "--package=https://github.com/openpouch/openpouch/releases/download/v0.7.4/openpouch-mcp-0.7.4.tgz", "openpouch-mcp"]
     }
   }
 }
@@ -129,29 +135,33 @@ For MCP, point the client at the absolute path to the installed `openpouch-mcp` 
 
 Never paste a key, a private claim link or a recovery URL into a prompt, repository or issue. If downloading a new binary is inappropriate, keep the current setup and ask the project owner.
 
+## Use the 0.7.3 release
+
+For new installations [use 0.7.4](#use-the-074-release). The [0.7.3 archives](https://github.com/openpouch/openpouch/releases/tag/v0.7.3) distinguish local feedback from a submitted note. In older handoffs, verify the target independently. Name the environment explicitly for verification and logs, especially when production and preview share a project.
+
 ## Use the 0.7.2 release
 
-For new installations [use 0.7.3](#use-the-073-release). The [0.7.2 archives](https://github.com/openpouch/openpouch/releases/tag/v0.7.2) distinguish app counts from running processes. In that version a locally saved feedback note can look like a delivered message. Check `sent` privately before drawing conclusions.
+For new installations [use 0.7.4](#use-the-074-release). The [0.7.2 archives](https://github.com/openpouch/openpouch/releases/tag/v0.7.2) distinguish app counts from running processes. In that version a locally saved feedback note can look like a delivered message. Check `sent` privately before drawing conclusions.
 
 ## Use the 0.7.1 release
 
-For new installations [use 0.7.3](#use-the-073-release). The [0.7.1 archives](https://github.com/openpouch/openpouch/releases/tag/v0.7.1) check checkout replies. Their account summary can describe sleeping Node apps as running. Check the status of each app with `openpouch list`.
+For new installations [use 0.7.4](#use-the-074-release). The [0.7.1 archives](https://github.com/openpouch/openpouch/releases/tag/v0.7.1) check checkout replies. Their account summary can describe sleeping Node apps as running. Check the status of each app with `openpouch list`.
 
 ## Use the 0.7.0 release
 
-For new installations [use 0.7.3](#use-the-073-release). The [0.7.0 archives](https://github.com/openpouch/openpouch/releases/tag/v0.7.0) support waiting before an owned Node update. They predate the checks for uncertain checkout replies. If you already requested a payment link and lost the reply, check the account and contact the operator. Do not request a second link.
+For new installations [use 0.7.4](#use-the-074-release). The [0.7.0 archives](https://github.com/openpouch/openpouch/releases/tag/v0.7.0) support waiting before an owned Node update. They predate the checks for uncertain checkout replies. If you already requested a payment link and lost the reply, check the account and contact the operator. Do not request a second link.
 
 ## Use the 0.6.0 release
 
-For new installations [use 0.7.3](#use-the-073-release). The [0.6.0 archives](https://github.com/openpouch/openpouch/releases/tag/v0.6.0) support the optional wait for new anonymous Node projects. If you have an existing link, use the exact update flow. With 0.6.0, omit the wait option for updates.
+For new installations [use 0.7.4](#use-the-074-release). The [0.6.0 archives](https://github.com/openpouch/openpouch/releases/tag/v0.6.0) support the optional wait for new anonymous Node projects. If you have an existing link, use the exact update flow. With 0.6.0, omit the wait option for updates.
 
 ## Use the 0.5.1 release
 
-For new installations [use 0.7.3](#use-the-073-release). The [0.5.1 archives](https://github.com/openpouch/openpouch/releases/tag/v0.5.1) check capacity before packaging a new project. They lack the optional wait. Keep a working link and use the exact update flow for any owned address.
+For new installations [use 0.7.4](#use-the-074-release). The [0.5.1 archives](https://github.com/openpouch/openpouch/releases/tag/v0.5.1) check capacity before packaging a new project. They lack the optional wait. Keep a working link and use the exact update flow for any owned address.
 
 ## Use the 0.5.0 release
 
-For new installations [use 0.7.3](#use-the-073-release). The [0.5.0 archives](https://github.com/openpouch/openpouch/releases/tag/v0.5.0) remain available for existing setups. In 0.5.0 check `availability` explicitly before starting a new deploy. These versions support an exact owned-link update when the host and account record advertise it.
+For new installations [use 0.7.4](#use-the-074-release). The [0.5.0 archives](https://github.com/openpouch/openpouch/releases/tag/v0.5.0) remain available for existing setups. In 0.5.0 check `availability` explicitly before starting a new deploy. These versions support an exact owned-link update when the host and account record advertise it.
 
 ## Choose a connection
 
@@ -180,7 +190,7 @@ In desktop plugin 0.4.0, Claude Code plugin 0.6.0 and Kimi plugin 0.9.0 the [off
 
 The desktop plugin 0.5.0, Claude Code plugin 0.7.0 and Kimi plugin 0.10.0 add the [optional capacity wait hint](PREFLIGHT.md#when-the-node-lane-is-full). Check for support in the installed client. This skill update does not install a CLI or grant permission.
 
-Claude Code plugin 0.7.3 and Kimi plugin 0.10.3 pin the 0.7.3 MCP archive. Check the launch URL and `tools/list` in the installed copy. Older catalogs can still launch an earlier version. The desktop plugin has no bundled server.
+The desktop plugin 0.5.1 adds guidance for active game connections. Claude Code plugin 0.7.4 and Kimi plugin 0.10.4 pin the 0.7.4 MCP archive. Check the launch URL and `tools/list` in the installed copy. Older catalogs can still launch an earlier version. The desktop plugin has no bundled server.
 
 **Codex.** Use a client with `codex plugin` support. The [catalog](../.agents/plugins/marketplace.json) exposes a [skills-only desktop plugin](../plugins/openpouch/plugin.json). It contains no hook or MCP launcher. It includes a local Node.js checker. The OpenPouch CLI is separate.
 

@@ -55,7 +55,7 @@ function verifyDiscovery() {
     throw new Error("Missing or inconsistent server discovery metadata");
   }
   // Update user-facing links only when the two tested downloads are live.
-  const published = "0.7.3"; // Update only after verifying both downloads from an empty installation.
+  const published = "0.7.4"; // Update only after verifying both downloads from an empty installation.
   if (server.version !== "0.7.4") throw new Error("Unexpected release client version");
   const root = "https://github.com/openpouch/openpouch/releases/";
   const archiveBase = root + "download/v" + published + "/";
@@ -78,13 +78,14 @@ function verifyDiscovery() {
   }
   // These are the two standalone GitHub assets, independent of npm registry metadata.
   const expected = new Map([
-    ["openpouch-0.7.3.tgz", "f2e019d8fcdb3c90edd441283efd2c6469c4d2add908cfc70e17ad1d7ace39ac"],
-    ["openpouch-mcp-0.7.3.tgz", "c55983561239f1bbe65f2610ab09f85503b0af47b4781a6472af428aaf0e3fa4"],
+    ["openpouch-0.7.4.tgz", "c80545d5f207dd36fd1b4c5121ac608e71b346236ccf939199cd51d38cab5322"],
+    ["openpouch-mcp-0.7.4.tgz", "004dfd84739ba185e85e7332b17c4a07ab889e7b55da28b39b3095805b698ef7"],
   ]);
   const stamps = [...setup.matchAll(/^([a-f0-9]{64})  (openpouch(?:-mcp)?-[\d.]+\.tgz)$/gm)];
   if (stamps.length !== 2 || stamps.some(([, hash, name]) => expected.get(name) !== hash) || new Set(stamps.map(r => r[1])).size !== 2 ||
       ["openpouch", "openpouch-mcp"].some(name => !stamps.some(r => r[2] === name + "-" + published + ".tgz")) ||
       !setup.includes("## Use the " + published + " release\n") ||
+      !setup.includes("## Use the 0.7.3 release\n") ||
       !setup.includes("## Use the 0.7.2 release\n") ||
       !setup.includes("## Use the 0.7.1 release\n") ||
       !setup.includes("## Use the 0.7.0 release\n") ||
@@ -93,6 +94,14 @@ function verifyDiscovery() {
       !setup.includes("## Use the 0.5.0 release\n") ||
       !setup.includes("](#" + current + ")")) {
     throw new Error("Check release hashes, version and legacy setup links");
+  }
+  const sessionRule = "wait for open WebSockets to close normally";
+  const game = read("examples/lantern-relay/README.md");
+  if (!setup.includes(sessionRule) || !setup.includes("CLI.md#confirm-the-environment-after-a-handoff") ||
+      !read("docs/WORKFLOWS.md").includes(sessionRule) || !game.includes("HTTP 409") ||
+      !game.includes("return to the same URL in both original profiles") ||
+      !game.includes("releases/tag/v" + published + ")")) {
+    throw new Error("Missing session handoff instructions");
   }
   const texts = [server.description, cli.description, mcpPackage.description];
   for (const dir of ["claude-code", "claude-code-plugin", "kimi-plugin", "openclaw"]) {
@@ -130,6 +139,9 @@ function verifySkillCopies() {
   }
   if (!helper.includes("suggestedSeconds:120") || !helper.includes("capacityReserved:false") || !helper.includes("receiptMatches") || !helper.includes("stop-and-review-current-state")) {
     throw new Error("Missing local result checks");
+  }
+  if (!main.includes("Wait for open WebSockets to close normally") || !main.includes("Never force a disconnect")) {
+    throw new Error("Missing game connection check");
   }
   if (!main.startsWith("---\nname: openpouch-deploy\ndescription: ") ||
       !skill("skills/openpouch-deploy/agents/openai.yaml").includes("$openpouch-deploy")) {
