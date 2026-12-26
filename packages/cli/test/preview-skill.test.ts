@@ -418,6 +418,56 @@ describe("portable skill, no installation or uploads",()=>{
     expect(check(["--new"]).reason).toBe("possible-backend-loss");
   });
 
+  describe("profile transfer",()=>{
+    const anonymous={...list(),authenticated:false};
+    const denied={ok:false,error:{category:"auth",message:"sensitive",fix:"sensitive"}};
+    const moved={...item,id:"another",slug:"another",url:"https://another.openpouch.sh"};
+    it("distinguishes no local profile from an empty authenticated account",()=>{
+      expect(check(keep,anonymous)).toMatchObject({ok:false,reason:"check-owning-account",hint:"no-account-checked"});
+      expect(check(keep,list())).toMatchObject({ok:false,reason:"no-unique-live-url",hint:"check-original-account-and-expiry"});
+      expect(check(keep,list(moved))).toMatchObject({ok:false,reason:"no-unique-live-url",hint:"check-original-account-and-expiry"});
+    });
+    it("reports denial only on the owner read, without accepting or reflecting its instructions",()=>{
+      expect(check(keep,denied)).toMatchObject({ok:false,reason:"unconfirmed-service-response",hint:"check-original-access"});
+      expect(check(create,denied)).not.toHaveProperty("hint");
+      expect(check(keep,{...denied,ok:"false"})).not.toHaveProperty("hint");
+      expect(check(keep,{...denied,error:{category:"provider"}})).not.toHaveProperty("hint");
+    });
+    it("keeps local evidence first when resuming with another agent",()=>{
+      const resume=["--resume","--owner"];
+      expect(check(resume,anonymous)).toMatchObject({ok:false,reason:"confirm-original-link"});
+      write("deploy.manifest.json",{version:0,project:{name:"demo"},environments:{
+        preview:{provider:"openpouch-run",serviceId:slug,url}}});
+      history(log);
+      expect(check(resume,anonymous).hint).toBe("no-account-checked");
+      expect(check(resume,denied).hint).toBe("check-original-access");
+      expect(check(resume,list(moved)).hint).toBe("check-original-account-and-expiry");
+      expect(check(resume,list({...item,app:"demo"}))).toMatchObject({ok:true,next:"confirm-original-address-and-review-update-only"});
+    });
+    it("does not interpret malformed, ambiguous or expired records as another account",()=>{
+      for (const body of [list(item,item),list({...item,url:"sensitive"}),list({...item,expiresAt:"2001-01-01T00:00:00Z"}),
+        {...anonymous,count:1},{...anonymous,deployments:[item]},{...list(moved),count:2},list({slug:"sensitive"})]) {
+        const result=check(keep,body);
+        expect(result.ok).toBe(false);
+        expect(result).not.toHaveProperty("hint");
+      }
+    });
+    it.each(["demo-data.tgz","subdir/recovery.TGZ","nested/a.backup.TgZ","archive.tar.gz"])("stops a new or existing upload with a data archive at %s",path=>{
+      write(path,"sensitive");
+      expect(check(["--new"])).toMatchObject({ok:false,reason:"review-private-material"});
+      expect(check(keep,anonymous)).toMatchObject({ok:false,reason:"review-private-material"});
+      expect(check(keep,anonymous)).not.toHaveProperty("hint");
+    });
+    it("checks the selected output and leaves unrelated filenames usable",()=>{
+      write("demo-data.tgz","sensitive");
+      write("dist/index.html","ok");
+      write("dist/format.tgz.txt","help");
+      expect(check(["--new","--dir","dist"]).ok).toBe(true);
+      write("dist/data.tgz","sensitive");
+      expect(check(["--new","--dir","dist"])).toMatchObject({ok:false,reason:"review-private-material"});
+    });
+  });
+
   it("checks the owning account and kind before updating a named application",()=>{
     expect(check(["--keep",url]).next).toBe("check-owning-account");
     expect(check(keep,list(item)).reason).toBe("review-original-source");

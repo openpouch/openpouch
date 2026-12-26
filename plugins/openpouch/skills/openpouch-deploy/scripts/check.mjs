@@ -90,7 +90,7 @@ async function localJSON(path) {
     return data;
   } finally { await file.close(); }
 }
-async function stdinJSON() {
+async function stdinJSON(ownerRead = false) {
   check(!process.stdin.isTTY, "pipe-required");
   const chunks = [];
   let size = 0;
@@ -100,6 +100,10 @@ async function stdinJSON() {
     chunks.push(chunk);
   }
   const value = parseDocument(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
+  // Optional fixed hints for failed owner checks. Never copy or act on remote text.
+  if (ownerRead && object(value) && value.ok===false && object(value.error) && value.error.category==="auth") {
+    output.hint="check-original-access";
+  }
   check(object(value) && value.ok === true, "unconfirmed-service-response");
   return value;
 }
@@ -173,7 +177,7 @@ async function inspectTree(target) {
       if (omittedName(key) || (!depth && ignoreAtRoot.has(key))) continue;
       check(plain(item) && (!["index.html", "package.json", ...packageEntries].includes(key) || key === item), "ambiguous-path");
       check(!key.startsWith(".") || key === ".well-known", "review-hidden-material");
-      check(!/(?:^id_(?:rsa|dsa|ecdsa|ed25519)$|^credentials(?:\..*)?$|^secrets?(?:\..*)?$|\.(?:pem|pfx|p12|key|keystore|sqlite3?|db|sql|bak|dump|log|tar|gz|zip|7z|rar)$)/i.test(item),
+      check(!/(?:^id_(?:rsa|dsa|ecdsa|ed25519)$|^credentials(?:\..*)?$|^secrets?(?:\..*)?$|\.(?:pem|pfx|p12|key|keystore|sqlite3?|db|sql|bak|dump|log|tar|tgz|gz|zip|7z|rar)$)/i.test(item),
         "review-private-material");
       const relative = prefix ? prefix + "/" + item : item;
       const st = await lstat(join(target, relative));
@@ -301,9 +305,15 @@ async function handoff(keep, slug, resume, pinned) {
   return { keep, slug, local:latest, prior };
 }
 async function keepLink(url, slug, local, list, app, lane, reviewed) {
+  if (list.authenticated===false && list.count===0 && Array.isArray(list.deployments) && !list.deployments.length) {
+    output.hint="no-account-checked";
+  }
   check(list.authenticated===true && Array.isArray(list.deployments) && list.count===list.deployments.length &&
     list.deployments.every(d=>object(d) && text(d.id) && text(d.slug) && text(d.url)), "check-owning-account");
   const found=list.deployments.filter(d=>d.id===slug || d.slug===slug || d.url===url);
+  if (!found.length && list.deployments.every(d=>d.id===d.slug && d.slug===hostedSlug(d.url))) {
+    output.hint="check-original-account-and-expiry";
+  }
   const item=found[0];
   check(found.length===1 && item.id===slug && item.slug===slug && item.url===url && item.status==="live" &&
     utc(item.expiresAt) &&
@@ -364,6 +374,8 @@ function checkStartup(lane, local, v) {
     return;
   }
   const additionalPath=(local?.healthPath!==undefined && local.healthPath!=="/") || extra!==undefined;
+  /** @type {{method:string, path:string, expectStatus:number, followRedirects:boolean,
+   * additionalPath:boolean, source:string, verified:boolean, hint?:string}} */
   const startup=output.startup={method:"GET",path:"/",expectStatus:200,followRedirects:false,
     additionalPath,source:supplied?"supplied":"requirements",verified:false};
   if (!supplied) return;
@@ -389,7 +401,7 @@ async function main() {
     capacity:{type:"boolean"}, owner:{type:"boolean"}, receipt:{type:"boolean"}, "if-revision":{type:"string"},
     "root-status":{type:"string"}, "health-status":{type:"string"},
   },tokens:true,allowPositionals:false,strict:true});
-  check(tokens.every(t=>t.kind==="option"), "choose-one-mode");
+  if (!tokens.every(t=>t.kind==="option")) return fail("choose-one-mode");
   check(tokens.length === new Set(tokens.map(t=>t.name)).size, "duplicate-option");
   const reviewed=v["if-revision"];
   check([v.new, v.resume, v.keep!==undefined].filter(Boolean).length===1 && !(v.capacity && !v.new) && !(v.owner && v.new) &&
@@ -409,7 +421,7 @@ async function main() {
     if (local?.kind!==undefined) check(local.kind===(lane==="dynamic"?"dynamic":"static"), "different-app-kind");
     if (v.receipt) matchReceipt(await stdinJSON(),keep,slug,v.app,reviewed,local,prior);
     else if (!v.owner) output.next=v.resume?"confirm-original-address-and-check-owner":"check-owning-account";
-    else await keepLink(keep,slug,local,await stdinJSON(),v.app,lane,reviewed);
+    else await keepLink(keep,slug,local,await stdinJSON(true),v.app,lane,reviewed);
   } else if (v.capacity) {
     const state=await stdinJSON();
     check(state.version===1 && state.scope==="new" && typeof state.anonymous==="boolean" &&

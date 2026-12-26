@@ -113,6 +113,25 @@ For an unnamed preview repeat the read with `--app agreed-name` after confirming
 2. Missing records, multiple preview addresses, a later record out of order or a tie for the latest time with conflicting identity or revision all stop automatic matching. Confirm the original address from the user or a trustworthy earlier handoff. Inspect the history and resolve it with the owner. Use `--keep` only for an explicitly confirmed target. For a folder with no recorded revision, see [the owner review below](#check-an-update-at-the-original-address).
 3. With `--owner`, the same checks as `--keep` apply. The selected name is never derived from a path, an approximate match or a private save token. The check does not change anything. Confirm the exact address separately and keep the original service intact until the authorized update is verified. Full new-preview capacity alone does not prevent an owned update.
 
+### Find the owning account
+
+Saving an anonymous link in the browser can attach it to the account while a different agent still has no local access. Keep the project, address and local history. Use the same trusted profile the owner used before. Compare the full address including HTTPS and the complete hostname. Keep browser storage on that origin. Recheck the app's own data format and any live sessions.
+
+Stop at the first failed read. A `--keep` or `--resume` owner check can add a fixed `hint` without changing the existing failure reason, exit 2 or instruction to stop.
+
+| Local result | What to do next |
+|---|---|
+| `check-owning-account` with `no-account-checked` | An unauthenticated empty list confirms no account was checked. Ask the owner to run the read in the original profile. |
+| `unconfirmed-service-response` with `check-original-access` | An authentication error prevented the read. An environment key takes priority over a key file. Have the owner check the chosen profile privately, including the agent process. |
+| `no-unique-live-url` with `check-original-account-and-expiry` | The authenticated list has no matching identifier, slug or URL. Check the original account, address and expiry with the owner. The list alone cannot explain the absence. |
+| No hint or ambiguous data | Keep the records intact. Follow the [stop conditions](#stop-and-recover). |
+
+Never ask for keys in chat, send records to a model, print environment values, switch profiles silently or initiate recovery. Creating a second account will not restore this link. With the owner's permission, repeat only the private list read in the intended profile. Ask support if the original link is still missing. A signed-in list without the address is insufficient for a new upload.
+
+The helper sees the list, not the client version. The 0.4.0 clients can return a matching record but cannot make an exact update. Review the installed command help or tool schema separately. For a compatible option see [the verified 0.7.4 archives](HARNESSES.md#use-the-074-release). A match and a compatible client still require an explicit choice to publish.
+
+Keep all backups outside the upload. A local `*.tgz` filename such as the default `<app>-data.tgz` now stops the preflight with `review-private-material` regardless of letter case. The checker reviews the selected output only. This safeguard relies on that review and does not change file handling by the CLI or MCP server. Inspect custom archive names and generated output manually.
+
 ## Check an update at the original address
 
 For multiplayer, [protect live matches first](WORKFLOWS.md#update-a-multiplayer-game-at-the-same-url). A successful local comparison checks the target. It cannot confirm whether a game is empty. Defer the update when in doubt.
@@ -162,6 +181,7 @@ The checker prints one JSON object. Successful review exits 0. A blocked or inva
 | `version`, `ok` | Schema 1 and whether the requested checks completed |
 | `uploaded`, `writes`, `network`, `permissionGranted` | Always false for the helper. The separate CLI read has its own network behavior. |
 | `intent`, `lane` | When known, `new`, `keep` or `resume` and `static`, `build` or `dynamic` |
+| `hint` | Optional fixed [owner guidance](#find-the-owning-account) on a failed owner check. This field is separate from `startup.hint`. |
 | `wait` | Optional [fresh Node wait parameters](#when-the-node-lane-is-full) on a failed check. Advisory only. |
 | `startup` | For dynamic pre-upload review. `method: "GET"`, `path: "/"`, `expectStatus: 200`, `followRedirects: false`, `verified: false`. `source` is `requirements` or `supplied`. `additionalPath` is true if a distinct check was recorded or supplied. A failed comparison also includes a `hint`. No status value, project-specific path, body or redirect location is returned. |
 | `files`, `uncompressedBytes` | When available, regular files and their total size in bytes after local selection. No archive or compressed-size prediction. |
