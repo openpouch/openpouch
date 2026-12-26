@@ -2,7 +2,7 @@
 
 The CLI and MCP share the validated evidence writer in `packages/core/src/evidence-io.ts`. It derives a [target-specific recovery command](CLI.md#confirm-the-environment-after-a-handoff) from the newest deployment. The release builder injects the client version, and the CLI reuses the same command formatter after instant deployment. The provider selection defaults and service API stay unchanged.
 
-Architecture of the 0.5.0 service and 0.7.5 clients. Availability, account, checkout and runtime settings depend on the target service. Check the running service separately.
+Architecture of the 0.5.0 service and 0.7.6 clients. Availability, account, checkout and runtime settings depend on the target service. Check the running service separately.
 
 The CLI and MCP server run locally. Both call the same command handlers; MCP exposes 19 tools and deliberately no approve tool. The core package defines strict manifest/policy/evidence schemas, policy decisions, signing payloads and the provider interface. Three adapters connect to Render, Vercel and openpouch-run. The instant lane's server, run-d, is included in this repository; the optional governed lane controls the user's own provider service.
 

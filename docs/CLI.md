@@ -25,9 +25,9 @@ When required protection, previously confirmed protection or a reported setting 
 
 For a link that must remain awake, use the reviewed `--app NAME --update-only SLUG --if-revision REVISION --always-on` on an eligible Node app after permission and capacity checks. Never combine this request with `--wait-for-capacity`. Omission leaves behavior to the server. An older host can lose a reservation on a name-only update. No new flag or request header.
 
-**Derived from:** `packages/cli/src/` (actual implementation) · **As of:** 2026-12-26 (0.7.5 source) · Built: `availability`, `deploy`, `list`, `delete`, `signup`, `activate`, `whoami`, `upgrade`, `data`, `init`, `inspect`, `plan`, `preview`, `prod`, `approve`, `verify`, `logs`, `rollback`, `feedback` (+ `--version`/`-v`/`version`, `help [command]`). The MCP server (BUILT, see MCP.md) wraps these same command functions. Account/API-key/quota subsystem (B3, SSOT D16): full spec in [ACCOUNTS.md](ACCOUNTS.md).
+**Derived from:** `packages/cli/src/` (actual implementation) · **As of:** 2026-12-26 (0.7.6 source) · Built: `availability`, `deploy`, `list`, `delete`, `signup`, `activate`, `whoami`, `upgrade`, `data`, `init`, `inspect`, `plan`, `preview`, `prod`, `approve`, `verify`, `logs`, `rollback`, `feedback` (+ `--version`/`-v`/`version`, `help [command]`). The MCP server (BUILT, see MCP.md) wraps these same command functions. Account/API-key/quota subsystem (B3, SSOT D16): full spec in [ACCOUNTS.md](ACCOUNTS.md).
 
-For the pinned CLI, follow the [0.7.5 installation guide](HARNESSES.md#use-the-075-release) and verify `openpouch --version`. npm 0.4.0 lacks the availability and exact-update commands.
+For the pinned CLI, follow the [0.7.6 installation guide](HARNESSES.md#use-the-076-release) and verify `openpouch --version`. npm 0.4.0 lacks the availability and exact-update commands.
 
 ## Invocation & global behavior
 

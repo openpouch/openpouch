@@ -24,7 +24,7 @@ With client 0.7.5 a [previous-link stop](CLI.md#a-name-after-a-previous-preview)
 
 Read the effective setting from the deployment reply or the same revision in the authenticated list. If the result is unclear, stop and investigate privately. Keep the link and evidence. Avoid automatic retries, creating a new name, releasing a reservation or using a different account. Confirm health independently.
 
-**As of:** 2026-12-26 (0.7.5 client source) · derived from the actual CLI/MCP code in this repo. On any conflict, the code + tests win and this doc must be fixed.
+**As of:** 2026-12-26 (0.7.6 client source) · derived from the actual CLI/MCP code in this repo. On any conflict, the code + tests win and this doc must be fixed.
 
 openpouch's surfaces (CLI, MCP, `AGENTS.md`, `llms.txt`) list *verbs*. This doc lists the **workflows** — the ordered sequences those verbs combine into — so an agent runs a recipe, not a guess. R9 ("agent-legibility") treats this as a standing requirement: every multi-step thing an agent should do has a named recipe here, written so any harness can follow it.
 
@@ -311,4 +311,4 @@ For a fresh, anonymous Node preview on the hosted service, an agent with permiss
 
 ## Wait for an existing Node update
 
-With an authorized replacement and a verified account, follow [the 0.7.5 update procedure](CLI.md#waiting-for-an-owned-node-update). For live games [check active rooms](#update-a-multiplayer-game-at-the-same-url) and skip the optional wait. Preserve the exact URL and reviewed revision. An anonymous capacity read can only delay an update. Check who owns the link again after waiting. On timeout, stop and preserve the original. Never switch to a new name to avoid a refusal.
+With an authorized replacement and a verified account, follow [the 0.7.6 update procedure](CLI.md#waiting-for-an-owned-node-update). For live games [check active rooms](#update-a-multiplayer-game-at-the-same-url) and skip the optional wait. Preserve the exact URL and reviewed revision. An anonymous capacity read can only delay an update. Check who owns the link again after waiting. On timeout, stop and preserve the original. Never switch to a new name to avoid a refusal.
