@@ -18,7 +18,7 @@ The 0.7.5 source offers **19 tools**, including `openpouch_availability` and `op
 
 A [feedback note](CLI.md#openpouch-feedback-text---json) is an optional CLI operation. MCP has no feedback or email tool. A hint in an error never confirms contact with support.
 
-Use the [pinned 0.7.4 install and client configuration](HARNESSES.md#use-the-074-release). The standalone binary speaks MCP on stdio and stays quiet until a client connects. For a reviewed source checkout, `npm run build:release` builds `release/openpouch-mcp/openpouch-mcp.js`. Check `--version` and `--help` before enabling the client. Check the registry channel separately with `npm view @openpouch/mcp version`.
+Use the [pinned 0.7.5 install and client configuration](HARNESSES.md#use-the-075-release). The standalone binary speaks MCP on stdio and stays quiet until a client connects. For a reviewed source checkout, `npm run build:release` builds `release/openpouch-mcp/openpouch-mcp.js`. Check `--version` and `--help` before enabling the client. Check the registry channel separately with `npm view @openpouch/mcp version`.
 
 **Before sending a project.** Since 0.5.1, `openpouch_deploy` checks the selected folder and the host's public capacity before building the upload. A supplied app name can also cause a private account read when capacity is full. `openpouch_update` checks the original project and account separately. A [typed stop](CLI.md#capacity-before-the-archive) has `isError: true` and `error.preflight.uploaded: false` in the final JSON block. Keep the requested address and the backend intact. Use `openpouch_availability` for advice. The separate read is the only capacity check in 0.5.0.
 
@@ -105,7 +105,7 @@ The example needs matching local revision evidence. A clean project or older ent
 Use the [verified local installation](HARNESSES.md). With a POSIX shell and Node, run the whole block after installation. It launches only the named file, checks the version and matches all 19 tool names. It does not configure your agent, read your account or call any tools.
 
 ```sh
-node - "$HOME/openpouch-tools-0.7.4/node_modules/.bin/openpouch-mcp" 0.7.4 <<'NODE'
+node - "$HOME/openpouch-tools-0.7.5/node_modules/.bin/openpouch-mcp" 0.7.5 <<'NODE'
 const {spawnSync} = require("node:child_process")
 const [file, version] = process.argv.slice(2)
 const input = [

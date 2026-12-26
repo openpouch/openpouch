@@ -55,7 +55,7 @@ function verifyDiscovery() {
     throw new Error("Missing or inconsistent server discovery metadata");
   }
   // Update user-facing links only when the two tested downloads are live.
-  const published = "0.7.4"; // Update only after verifying both downloads from an empty installation.
+  const published = "0.7.5"; // Update only after verifying both downloads from an empty installation.
   if (server.version !== "0.7.5") throw new Error("Unexpected release client version");
   const root = "https://github.com/openpouch/openpouch/releases/";
   const archiveBase = root + "download/v" + published + "/";
@@ -74,9 +74,8 @@ function verifyDiscovery() {
       !help.stdout.includes(reg + "\n") || !help.stdout.includes(invoke("openpouch") + " --help\n") ||
       !help.stdout.includes("human-only") || !forAgents.includes(reg + "\n") ||
       !forAgents.includes("\n" + invoke("openpouch-mcp") + "\n") ||
-      forAgents.split(configArgs).length !== 3 || !forShell.includes(invoke("openpouch") + " deploy dist ") ||
-      !read("docs/MCP.md").includes(probe)) {
-    throw new Error("Check bundled help, package guides and the local tool probe");
+      forAgents.split(configArgs).length !== 3 || !forShell.includes(invoke("openpouch") + " deploy dist ")) {
+    throw new Error("Check bundled help and package guides");
   }
   for (const guide of [help.stdout, forShell, forAgents, ...["README.md", "llms.txt", "docs/MCP.md",
       "docs/CLI.md", "docs/WORKFLOWS.md", "docs/HARNESSES.md"].map(read)]) {
@@ -88,6 +87,10 @@ function verifyDiscovery() {
   }
   const current = "use-the-" + published.replaceAll(".", "") + "-release";
   const setup = read("docs/HARNESSES.md");
+  const lines = read("docs/MCP.md").split("\n").filter(line => line.includes("/node_modules/.bin/openpouch-mcp"));
+  if (lines.length !== 1 || lines[0] !== probe || !setup.includes('export PATH="$HOME/openpouch-tools-' + published + '/node_modules/.bin:$PATH"')) {
+    throw new Error("The MCP probe must check the same installation and version as the guide");
+  }
   for (const file of ["README.md", "llms.txt", "docs/CLI.md", "docs/MCP.md", "docs/HARNESSES.md",
       "integrations/claude-code-plugin/README.md", "integrations/kimi-plugin/README.md",
       "integrations/claude-code/README.md"]) {
@@ -105,13 +108,14 @@ function verifyDiscovery() {
   }
   // These are the two standalone GitHub assets, independent of npm registry metadata.
   const expected = new Map([
-    ["openpouch-0.7.4.tgz", "c80545d5f207dd36fd1b4c5121ac608e71b346236ccf939199cd51d38cab5322"],
-    ["openpouch-mcp-0.7.4.tgz", "004dfd84739ba185e85e7332b17c4a07ab889e7b55da28b39b3095805b698ef7"],
+    ["openpouch-0.7.5.tgz", "7577f1f76261035d249927ae6d587ed44f84c2909085c64ea9a79b1ac39fcd9b"],
+    ["openpouch-mcp-0.7.5.tgz", "d5148b6a7c94d6c035f14798326026565b68bea02c23b29d430b1e0829e5c562"],
   ]);
   const stamps = [...setup.matchAll(/^([a-f0-9]{64})  (openpouch(?:-mcp)?-[\d.]+\.tgz)$/gm)];
   if (stamps.length !== 2 || stamps.some(([, hash, name]) => expected.get(name) !== hash) || new Set(stamps.map(r => r[1])).size !== 2 ||
       ["openpouch", "openpouch-mcp"].some(name => !stamps.some(r => r[2] === name + "-" + published + ".tgz")) ||
       !setup.includes("## Use the " + published + " release\n") ||
+      !setup.includes("## Use the 0.7.4 release\n") ||
       !setup.includes("## Use the 0.7.3 release\n") ||
       !setup.includes("## Use the 0.7.2 release\n") ||
       !setup.includes("## Use the 0.7.1 release\n") ||

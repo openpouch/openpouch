@@ -18,17 +18,17 @@
 
 > Share only material intended for public access. Keep the private save link on the owner's device.
 
-**Version 0.7.4** · [Download the CLI and MCP server](https://github.com/openpouch/openpouch/releases/tag/v0.7.4) · [Verify and install](docs/HARNESSES.md#use-the-074-release)
+**Version 0.7.5** · [Download the CLI and MCP server](https://github.com/openpouch/openpouch/releases/tag/v0.7.5) · [Verify and install](docs/HARNESSES.md#use-the-075-release)
 
-**Is there room right now?** [Read the live JSON](https://openpouch.sh/api/availability) without installing anything. For a new guest link, look for `anonymous: true` and `open` in the right field. Choose `static` for ready files, `build` for a build that produces static files or `dynamic` for an app that runs a Node.js server. A full Node.js lane is a reason to wait, even if the frontend works alone. [OpenAPI](openapi.json) · [Decision rules](docs/API.md#public-preview-capacity)
+**Is there room right now?** [Read the live JSON](https://openpouch.sh/api/availability) without installing anything. For a new guest link, look for `anonymous: true` and `open` in the right field. Choose `static` for ready files, `build` for a build that produces static files or `dynamic` for an app that runs a Node.js server. When the standard Node.js lane is full, a small, fresh anonymous app may still fit the [isolated runtime](docs/CLI.md#new-anonymous-node-preview-during-temporary-pressure). It has no outbound network and only temporary scratch writes. A compatible client checks eligibility before a single authorized upload. Keep the backend if the app needs it. [OpenAPI](openapi.json) · [Decision rules](docs/API.md#public-preview-capacity)
 
 To check from a terminal, this command downloads the pinned CLI and asks about capacity without uploading files.
 
 ```sh
-npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.7.4/openpouch-0.7.4.tgz openpouch availability --json
+npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.7.5/openpouch-0.7.5.tgz openpouch availability --json
 ```
 
-**If there is no room**, 0.7.4 can stop a new upload before it sends project files. Look for `error.preflight.uploaded` set to `false` and [read the reason](docs/CLI.md#capacity-before-the-archive). An existing, owned address has a separate update path. An availability check cannot reserve space.
+**If there is no room**, 0.7.5 can stop a new upload before it sends project files. Look for `error.preflight.uploaded` set to `false` and [read the reason](docs/CLI.md#capacity-before-the-archive). An existing, owned address has a separate update path. An availability check cannot reserve space.
 
 For a fresh, anonymous Node preview on the hosted service, an agent with permission to deploy can [wait before the first upload](docs/CLI.md#new-anonymous-node-preview-during-temporary-pressure). Set `--wait-for-capacity 120` or MCP `waitForCapacitySeconds: 120` for up to two minutes of capacity checks. The optional limit is 1–900 seconds. A timeout does not reserve a place. Never retry a submission with an unknown outcome.
 
@@ -36,7 +36,7 @@ For a reviewed change to an existing Node app without live matches, use [the upd
 
 Version 0.4.0 predates exact-link updates. Use the pinned binaries for these instructions. Previews are public. Use synthetic data for reviews. New paid checkouts are paused. If a previous plan change is unclear, [check your account privately](docs/CLI.md#openpouch-upgrade-030) before doing anything else. Do not repeat the purchase.
 
-**Already sent a link?** [Check the intended environment](docs/CLI.md#confirm-the-environment-after-a-handoff). [Resume the original project](docs/PREFLIGHT.md#resume-after-changing-assistants) before publishing a correction, even after switching assistants. The optional helper checks previous addresses and code revisions locally. If the records disagree, it stops without creating a replacement.
+**Already sent a link?** [Keep its full URL](docs/WORKFLOWS.md#keep-the-link-after-a-client-review). A name alone can create a second app. [Check the intended environment](docs/CLI.md#confirm-the-environment-after-a-handoff). [Resume the original project](docs/PREFLIGHT.md#resume-after-changing-assistants) before publishing a correction, even after switching assistants. The optional helper checks previous addresses and code revisions locally. If the records disagree, it stops without creating a replacement.
 
 **Use your existing agent.** Start with the [portable deployment skill](skills/openpouch-deploy/SKILL.md), [install it in one project](docs/HARNESSES.md#install-the-skill-in-one-project), the [CLI or MCP setup](docs/HARNESSES.md), or command help. The skill is optional. Only `openpouch init --agents` writes project instructions in this source.
 
@@ -53,7 +53,7 @@ Check `openpouch availability --json` or `openpouch_availability` before a new u
 For a first public preview, run this inside a folder you have checked for private files.
 
 ```bash
-npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.7.4/openpouch-0.7.4.tgz openpouch deploy --redact-secrets --json
+npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.7.5/openpouch-0.7.5.tgz openpouch deploy --redact-secrets --json
 ```
 
 Check the returned `url` and `healthStatus`. Share the public address only after a healthy check. An anonymous preview normally expires after 72 hours. In this source the private save link is stored in a protected file outside the project. `.openpouch/claim.json` only points to it. Never paste the private link into a conversation. An account-owned deployment is already saved.

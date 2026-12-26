@@ -22,9 +22,9 @@ Read the effective setting from the deployment reply or the same revision in the
 
 openpouch's surfaces (CLI, MCP, `AGENTS.md`, `llms.txt`) list *verbs*. This doc lists the **workflows** — the ordered sequences those verbs combine into — so an agent runs a recipe, not a guess. R9 ("agent-legibility") treats this as a standing requirement: every multi-step thing an agent should do has a named recipe here, written so any harness can follow it.
 
-**When the owner wants a reply.** A [feedback note](CLI.md#openpouch-feedback-text---json) stays local by default. In 0.7.4 check `delivery` before reporting an outcome. For hosted support give the owner kontakt@openpouch.dev. Let them choose whether to send a separate message. Keep all private data out.
+**When the owner wants a reply.** A [feedback note](CLI.md#openpouch-feedback-text---json) stays local by default. In 0.7.5 check `delivery` before reporting an outcome. For hosted support give the owner kontakt@openpouch.dev. Let them choose whether to send a separate message. Keep all private data out.
 
-**When an account limit stops a request.** Read the [0.7.4 refusal](CLI.md#account-limits-during-deployment) with the owner. Check the plan and list privately. A sleeping Node app still uses an app slot. A host capacity error is a separate condition. Keep the existing URL and required options. Only the owner decides whether to seek support. A request for help creates no order.
+**When an account limit stops a request.** Read the [0.7.5 refusal](CLI.md#account-limits-during-deployment) with the owner. Check the plan and list privately. A sleeping Node app still uses an app slot. A host capacity error is a separate condition. Keep the existing URL and required options. Only the owner decides whether to seek support. A request for help creates no order.
 
 Check the actual CLI help and MCP tool list. For tools that wrap the same CLI operation, inspect the JSON and check the MCP error flag. Production approval, payment and several account steps require the human. For a first review, the [local preflight](PREFLIGHT.md) can flag a partial upload, an existing URL or a stale checkout before a transfer.
 
@@ -299,10 +299,10 @@ The [local Lantern Relay exercise](../examples/lantern-relay/README.md) shows ho
 
 ## Full host or wrong folder
 
-Use the [client 0.7.4 checks](CLI.md#capacity-before-the-archive). A stop with `error.preflight.uploaded: false` leaves the files on the operator's machine. Preserve the last working link and project history. Reconfirm the intended address or a complete backend before another attempt. A separate `availability` call is safe for new-link advice. Never invoke a deployment as a probe.
+Use the [client 0.7.5 checks](CLI.md#capacity-before-the-archive). A stop with `error.preflight.uploaded: false` leaves the files on the operator's machine. Preserve the last working link and project history. Reconfirm the intended address or a complete backend before another attempt. A separate `availability` call is safe for new-link advice. Never invoke a deployment as a probe.
 
 For a fresh, anonymous Node preview on the hosted service, an agent with permission to deploy can [wait before the first upload](CLI.md#new-anonymous-node-preview-during-temporary-pressure). Set `--wait-for-capacity 120` or MCP `waitForCapacitySeconds: 120` for up to two minutes of capacity checks. The optional limit is 1–900 seconds. A timeout does not reserve a place. Never retry a submission with an unknown outcome.
 
 ## Wait for an existing Node update
 
-With an authorized replacement and a verified account, follow [the 0.7.4 update procedure](CLI.md#waiting-for-an-owned-node-update). For live games [check active rooms](#update-a-multiplayer-game-at-the-same-url) and skip the optional wait. Preserve the exact URL and reviewed revision. An anonymous capacity read can only delay an update. Check who owns the link again after waiting. On timeout, stop and preserve the original. Never switch to a new name to avoid a refusal.
+With an authorized replacement and a verified account, follow [the 0.7.5 update procedure](CLI.md#waiting-for-an-owned-node-update). For live games [check active rooms](#update-a-multiplayer-game-at-the-same-url) and skip the optional wait. Preserve the exact URL and reviewed revision. An anonymous capacity read can only delay an update. Check who owns the link again after waiting. On timeout, stop and preserve the original. Never switch to a new name to avoid a refusal.

@@ -1,6 +1,6 @@
 # Review a preview without uploading
 
-**Available in this source.** The [portable skill](../skills/openpouch-deploy/SKILL.md) includes a [local checker](../skills/openpouch-deploy/scripts/check.mjs). No npm install, OpenPouch account, application script or service call is required for the local check. The standalone CLI and MCP archives omit this helper. The [built-in capacity check in 0.7.4](CLI.md#capacity-before-the-archive) runs during a real deployment and can contact the service. Use a reviewed copy of the skill or the repository. Install only if the user requests it.
+**Available in this source.** The [portable skill](../skills/openpouch-deploy/SKILL.md) includes a [local checker](../skills/openpouch-deploy/scripts/check.mjs). No npm install, OpenPouch account, application script or service call is required for the local check. The standalone CLI and MCP archives omit this helper. The [built-in capacity check in 0.7.5](CLI.md#capacity-before-the-archive) runs during a real deployment and can contact the service. Use a reviewed copy of the skill or the repository. Install only if the user requests it.
 
 ## Check a user action separately
 
@@ -132,7 +132,7 @@ Stop at the first failed read. A `--keep` or `--resume` owner check can add a fi
 
 Never ask for keys in chat, send records to a model, print environment values, switch profiles silently or initiate recovery. Creating a second account will not restore this link. With the owner's permission, repeat only the private list read in the intended profile. Ask support if the original link is still missing. A signed-in list without the address is insufficient for a new upload.
 
-The helper sees the list, not the client version. The 0.4.0 clients can return a matching record but cannot make an exact update. Review the installed command help or tool schema separately. For a compatible option see [the verified 0.7.4 archives](HARNESSES.md#use-the-074-release). A match and a compatible client still require an explicit choice to publish.
+The helper sees the list, not the client version. The 0.4.0 clients can return a matching record but cannot make an exact update. Review the installed command help or tool schema separately. For a compatible option see [the verified 0.7.5 archives](HARNESSES.md#use-the-075-release). A match and a compatible client still require an explicit choice to publish.
 
 Keep all backups outside the upload. A local `*.tgz` filename such as the default `<app>-data.tgz` now stops the preflight with `review-private-material` regardless of letter case. The checker reviews the selected output only. This safeguard relies on that review and does not change file handling by the CLI or MCP server. Inspect custom archive names and generated output manually.
 

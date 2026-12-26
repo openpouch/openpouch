@@ -1,7 +1,7 @@
 {
-  "sourceCommit": "6b4599fa8309818f1e42d5cc86a66c1b2d7cbd1d",
+  "sourceCommit": "13d5c0b7feebfa28e6e9790004bfb4304f6c4a32",
   "sourcePackageVersion": "0.7.5",
-  "assembledAt": "2026-12-26T15:45:01.422191+00:00",
+  "assembledAt": "2026-12-26T16:58:10.734663+00:00",
   "publicationVerified": false,
   "note": "Local curated source snapshot. A matching package version does not assert publication of this commit."
 }
