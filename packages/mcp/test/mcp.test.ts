@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { defaultPolicy, type ProviderAdapter } from "@openpouch/core";
-import { createOpenpouchServer, mcpCliResponse } from "../src/server.js";
+import { createOpenpouchServer, installationHelp, mcpCliResponse } from "../src/server.js";
 
 const stubAdapter: ProviderAdapter = {
   id: "render",
@@ -156,6 +156,7 @@ describe("openpouch MCP server (harness-neutral, stdio-compatible)", () => {
     let seenApp: string | undefined;
     let seenEnv: Record<string, string> | undefined;
     const runStub = {
+      listDeployments: async () => [],
       id: "openpouch-run" as const,
       listServices: async () => [],
       getService: async (id: string) => ({ id, name: id }),
@@ -214,7 +215,14 @@ describe("openpouch MCP server (harness-neutral, stdio-compatible)", () => {
     const inventory = await client.listTools();
     expect(inventory.tools.find((tool) => tool.name === "openpouch_deploy")!.inputSchema.properties).toHaveProperty("app");
     expect(inventory.tools.find((tool) => tool.name === "openpouch_data_ls")!.annotations?.readOnlyHint).not.toBe(true);
-    await client.callTool({ name: "openpouch_deploy", arguments: { app: "stable-fixture" } });
+    const duplicate = await client.callTool({ name: "openpouch_deploy", arguments: { app: "stable-fixture" } });
+    expect(duplicate.isError).toBe(true);
+    expect(parseText(duplicate)).toMatchObject({ error: { preflight: { uploaded:false, reason:"previous-link" } } });
+    expect(JSON.stringify(duplicate)).toContain("openpouch_update");
+    expect(seenApp).toBeUndefined();
+    const clean = await mkdtemp(join(tmpdir(),"op-new-"));
+    await writeFile(join(clean,"index.html"),"<p>new project</p>");
+    await client.callTool({ name: "openpouch_deploy", arguments: { cwd: clean, app: "stable-fixture" } });
     expect(seenApp).toBe("stable-fixture");
     const envFile = join(home, "fixture.env"); await writeFile(envFile, "PRIVATE_CONFIG=fictional-env-marker\n", { mode: 0o600 });
     const privateResult = await client.callTool({ name: "openpouch_deploy", arguments: { envFile, redactSecrets: false } });
@@ -252,6 +260,26 @@ describe("openpouch MCP server (harness-neutral, stdio-compatible)", () => {
     expect(update.annotations?.destructiveHint).toBe(true);
   });
 
+  it.each(["pull", "push", "ls"])("backup receipt safeguards appear before data %s", async verb => {
+    const client = await setup();
+    try {
+      const tool = (await client.listTools()).tools.find(t => t.name === "openpouch_data_" + verb)!;
+      expect(tool.description).toMatch(/permission/i);
+      expect(tool.description).toMatch(/shared/i);
+      expect(tool.description).toMatch(/pause|stop/i);
+      expect(tool.description!.length).toBeLessThan(700);
+      expect(tool.annotations?.readOnlyHint).not.toBe(true);
+      if (verb === "ls") return;
+      expect(tool.description).toMatch(/25 MiB/);
+      expect(tool.description).toContain("isolated");
+      if (verb === "pull") expect(tool.description).toMatch(/unverified/i);
+      if (verb === "push") {
+        expect(tool.description).toMatch(/replace/i);
+        expect(tool.annotations?.destructiveHint).toBe(true);
+      }
+    } finally { await client.close(); }
+  });
+
   it("treats a shared URL, deletion and payment as separate decisions", async () => {
     const client = await setup();
     const tools = (await client.listTools()).tools;
@@ -285,6 +313,21 @@ describe("openpouch MCP server (harness-neutral, stdio-compatible)", () => {
     const json = parseText(result) as { authenticated: boolean; deployments: unknown[] };
     expect(json.authenticated).toBe(false);
     expect(json.deployments).toEqual([]);
+  });
+
+  it.each(["openpouch_list", "openpouch_whoami"])("account handoff via %s stops at owner confirmation", async name => {
+    const client = await setup();
+    try {
+      const descriptor = (await client.listTools()).tools.find(t => t.name === name);
+      expect(descriptor?.annotations?.readOnlyHint).toBe(true);
+      expect(descriptor?.description).toMatch(/authenticated.*false.*no account was checked/i);
+      const reply = await client.callTool({ name, arguments: {} });
+      const json = parseText(reply);
+      expect(json.authenticated).toBe(false);
+      expect(String(json.summary)).toMatch(/stop.*owning account/i);
+      expect(relayText(reply)).toContain(json.summary);
+      expect(String(json.summary)).not.toMatch(/--recover|you don't have/i);
+    } finally { await client.close(); }
   });
 
   it("whoami through MCP reports anonymous when no key is set (R8: agent-usable, read-only)", async () => {
@@ -348,6 +391,43 @@ describe("openpouch MCP server (harness-neutral, stdio-compatible)", () => {
   });
 });
 
+describe("installation source", () => {
+  const example = "3.17.26";
+  const download = "https://github.com/openpouch/openpouch/releases/download/v3.17.26/";
+
+  it("uses the matching stdio archive and executable", () => {
+    const setup = installationHelp(example).join("\n");
+    expect(setup).toContain(`claude mcp add openpouch -- npx --yes --package=${download}openpouch-mcp-${example}.tgz openpouch-mcp`);
+  });
+
+  it("uses the matching CLI and asks for help only", () => {
+    const setup = installationHelp(example).join("\n");
+    expect(setup).toContain(`npx --yes --package=${download}openpouch-${example}.tgz openpouch --help`);
+    expect(setup).not.toMatch(/\b(?:deploy|activate|approve|signup)\b/);
+  });
+
+  it("does not point an unversioned build at a registry or another build", () => {
+    const setup = mcpCliResponse(["-h"])!;
+    expect(setup).toContain("reviewed local build");
+    expect(setup).not.toMatch(/\bnpx\b|\.tgz/);
+    expect(setup).toBe(mcpCliResponse(["--help"]));
+  });
+
+  it("keeps local setup out of version and server output", () => {
+    expect(mcpCliResponse(["--help", "--version"])).toBe("@openpouch/mcp 0.0.0-dev");
+    expect(mcpCliResponse(["--stdio"])).toBeUndefined();
+    expect(mcpCliResponse(["unrelated"])).toBeUndefined();
+  });
+
+  it.each(["", "latest", "1.2.3-beta", "1.2.3\n", "1.2.3 --package=elsewhere"])(
+    "does not build a download from a non-release string %j", (version) => {
+      const setup = installationHelp(version).join("\n");
+      expect(setup).toContain("reviewed local build");
+      expect(setup).not.toMatch(/\bnpx\b|\.tgz|--package=|elsewhere/);
+    },
+  );
+});
+
 describe("mcpCliResponse — --version/--help shell probes (OpenClaw 2026-07-06)", () => {
   it("answers --version with the package version instead of silent exit 0", () => {
     expect(mcpCliResponse(["--version"])).toContain("@openpouch/mcp");
@@ -363,6 +443,58 @@ describe("mcpCliResponse — --version/--help shell probes (OpenClaw 2026-07-06)
 
   it("stays in server mode when no flags are passed (an MCP client passes none)", () => {
     expect(mcpCliResponse([])).toBeUndefined();
+  });
+});
+
+describe("idle handoff", () => {
+  it.each(["openpouch_update","openpouch_deploy"])("stops an ambiguous false on %s before reading a project or sending an upload", async name => {
+    let calls = 0;
+    const server = createOpenpouchServer({ baseCtx: { cwd: "/nonexistent", env: {},
+      createAdapter: () => { calls++; return stubAdapter; } } });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test-idle-input", version: "0" });
+    await server.connect(b);
+    await client.connect(a);
+    try {
+      const result = await client.callTool({ name,
+        arguments: { app: "demo", ...(name === "openpouch_update" ? { slug: "demo-abc123" } : {}), alwaysOn: false } });
+      expect(result.isError).toBe(true);
+      expect(parseText(result)).toMatchObject({ ok: false, error: { category: "usage", message: expect.stringContaining("alwaysOn: false") } });
+      expect(calls).toBe(0);
+    } finally { await client.close(); await server.close(); }
+  });
+
+  it.each([true, false])("relays the same idle outcome in text and JSON for %s", async protectedApp => {
+    const cwd = await mkdtemp(join(tmpdir(), "openpouch-idle-"));
+    await writeFile(join(cwd, "package.json"), JSON.stringify({ name: "server", scripts: { start: "node server.js" } }));
+    await writeFile(join(cwd, "server.js"), "// fixture");
+    const calls: unknown[] = [];
+    const slug = "demo-1234";
+    const item = { id: slug, app: "demo", slug, kind: "dynamic", status: "live", url: "https://" + slug + ".openpouch.sh",
+      alwaysOn: true, supportsExactUpdate: true, revision: "a".repeat(32) };
+    const adapter = {
+      ...stubAdapter, id: "openpouch-run" as const, listDeployments: async () => [item],
+      instantDeploy: async (_bytes: Uint8Array, opts: unknown) => {
+        calls.push(opts);
+        return { ...item, revision: "b".repeat(32), ownership: "account", updated: true,
+          alwaysOn: protectedApp, ...(!protectedApp ? { alwaysOnEnded: true } : {}), expiresAt: "2030-01-02T03:04:05.000Z" };
+      },
+    };
+    const server = createOpenpouchServer({ baseCtx: { cwd, env: { OPENPOUCH_API_KEY: "fixture" },
+      createAdapter: () => adapter, probeUrl: async () => ({ healthy: true, status: 200, detail: "accepted" }) } });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test-idle-response", version: "0" });
+    await server.connect(b);
+    await client.connect(a);
+    try {
+      const result = await client.callTool({ name: "openpouch_update", arguments: { slug, app: "demo", ifRevision: item.revision } });
+      expect(result.isError).toBeFalsy();
+      expect(calls).toHaveLength(1);
+      const json = parseText(result);
+      const phrase = protectedApp ? "will stay awake when idle" : "Always-on ended";
+      expect(json).toMatchObject({ alwaysOn: protectedApp, summary: expect.stringContaining(phrase), tellYourUser: expect.stringContaining(phrase) });
+      expect((result.content as Array<{ text: string }>)[0]?.text).toContain(phrase);
+    } finally { await client.close(); await server.close(); }
   });
 });
 

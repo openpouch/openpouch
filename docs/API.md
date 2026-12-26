@@ -1,5 +1,13 @@
 # API reference — `@openpouch/core`
 
+## Client handling of owner-only idle metadata
+
+**BUILT in client 0.7.5.** The run adapter types `alwaysOn?: boolean` on the owner list and deployment response, plus `alwaysOnEnded?: true` on the response. A missing property is unknown. The adapter sends only the existing positive request. There is no new HTTP operation. See [the CLI fields](CLI.md#idle-setting-after-an-upload).
+
+In the command, require authentication and an owned live Node result matching the request, valid revision, matching slug and ID, exact HTTPS origin with the slug as its first label, and no claim data. Exact updates already require a new revision and the reviewed URL. A standalone true end marker applies only to exact updates with no explicit request for protection, no previous confirmed false, and no confirmation of continued protection. Do not synthesize a boolean from the marker. Prior protection without an explicit end, conflicting values and malformed metadata must never be treated as permission to try again. A request to stay awake takes precedence over an unexpected end marker. The returned flag is behavioral metadata only.
+
+During a name-only deployment, check the owning app list after the public capacity response. If the selected server is protected or does not report its idle setting, omission stops the upload before packaging with `error.preflight.reason` equal to `exact-required`. A private list failure, ambiguous target or conflicting folder must also stop the update. If the project has a previous preview, [check its saved identity and revision](CLI.md#a-name-after-a-previous-preview). A missing or mismatched handoff or a new name for that preview can stop the upload with `previous-link` and `uploaded: false`. An unused name may proceed on an open host for a new project. An unchanged name is never a substitute for the reviewed exact address and revision.
+
 **Derived from:** `packages/core/src/index.ts` exports · **Core reference dated** 2026-07-02 · Package is `private: true` (bundled into `openpouch`, not published standalone), ESM. Source entry `src/index.ts`; the package `exports["."]` resolves to the compiled `./dist/index.js` (types `./dist/index.d.ts`) — so a consumer imports the built output, not `src`.
 
 ## Manifest (`manifest.ts`)

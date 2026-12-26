@@ -3,7 +3,7 @@ import {
   ANONYMOUS_KEY,
   EXIT,
   errorResult,
-  isProviderApiError,
+  accountReadFailure,
   makeAdapter,
   resolveProviderApiKey,
   summarized,
@@ -21,15 +21,12 @@ import { whoamiSummary } from "../summary.js";
 export async function whoamiCommand(ctx: CliContext): Promise<CommandResult> {
   const key = (await resolveProviderApiKey(ctx.env, "openpouch-run")) ?? ANONYMOUS_KEY;
   if (key === ANONYMOUS_KEY) {
+    const notice = whoamiSummary({ authenticated: false });
     return summarized(
       EXIT.OK,
       { ok: true, authenticated: false },
-      whoamiSummary({ authenticated: false }),
-      [
-        "openpouch whoami — not signed in (anonymous instant lane)",
-        "  Deploys use the free anonymous tier.",
-        "  Create an account: openpouch signup --email <you@example.com>  (or --github)",
-      ],
+      notice,
+      ["openpouch whoami — not signed in (anonymous instant lane)", "  " + notice],
     );
   }
 
@@ -58,9 +55,6 @@ export async function whoamiCommand(ctx: CliContext): Promise<CommandResult> {
       ],
     );
   } catch (e) {
-    if (isProviderApiError(e)) {
-      return errorResult(e.category === "auth" ? EXIT.AUTH : EXIT.PROVIDER, e.category, e.message, e.fix);
-    }
-    throw e;
+    return accountReadFailure(e);
   }
 }

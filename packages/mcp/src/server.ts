@@ -188,13 +188,17 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
     alwaysOn: z
       .boolean()
       .optional()
-      .describe("Paid tiers: keep the container running (no scale-to-zero cold start). Capped per tier; denied with an honest fix when unavailable."),
+      .describe("Set true to require an idle exemption on an eligible Node app. Omit to use server behavior. A named deploy or update rejects false. Omission on an older host can lose a reservation by name. Use the reviewed exact update. An ended plan can allow sleep."),
   }).strict();
   const runInstant = ({ cwd, dir, app, envFile, env, healthPath, redactSecrets, volume, alwaysOn, slug, ifRevision, waitForCapacitySeconds }:
     z.infer<typeof instantInput> & { app?: string; slug?: string; ifRevision?: string; waitForCapacitySeconds?: number },
     extra: { signal: AbortSignal }) =>
-    runTool(() =>
-      instantCommand(makeCtx(cwd), dir, {
+    runTool(async () => {
+      if (alwaysOn === false && app !== undefined) {
+        return errorResult(EXIT.USAGE, "usage", "alwaysOn: false is ambiguous for a named app",
+          "No upload. Check the original account and link. Set true to require idle protection. Omit only after reviewing the intended behavior. Never use false to release a reservation.");
+      }
+      return instantCommand(makeCtx(cwd), dir, {
         signal: extra.signal,
         ...(waitForCapacitySeconds !== undefined ? { waitForCapacitySeconds } : {}),
         ...(envFile !== undefined ? { envFile } : {}),
@@ -206,8 +210,8 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
         ...(app !== undefined ? { app } : {}),
         ...(slug !== undefined ? { updateOnly: slug } : {}),
         ...(ifRevision !== undefined ? { ifRevision } : {}),
-      }),
-    );
+      });
+    });
 
   // A separate tool prevents an older server from dropping an unfamiliar field
   // on a normal deploy. Keep both inputs strict to catch a misrouted update.
@@ -219,7 +223,7 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
       annotations: { destructiveHint: true, readOnlyHint: false },
       inputSchema: instantInput.extend({
         waitForCapacitySeconds: z.number().int().min(1).max(900).optional().describe("Only for a new anonymous hosted Node preview with no local history, account, environment or persistence. Checks before a single upload. Allow time for the deploy after the wait. Never repeat an uncertain upload."),
-        app: name.optional().describe("Account-owned app name. If absent from the account, a new link is created."),
+        app: name.optional().describe("Account-owned name. A fresh folder can create a link. If a previous preview conflicts or has no name, stop. Review it with openpouch_list and use openpouch_update only for an authorized same-link change."),
       }),
     },
     runInstant,
@@ -265,7 +269,7 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
     "openpouch_verify",
     {
       description:
-        "Select the intended environment. Production is the default when configured. Check the manifest URL and append results only to an unchanged matching deployment. Use healthPath for a real API route in addition to the home page. On HTTP 502 keep the same URL. With permission, pause and verify the same checks once. Stop on repeated failure. Do not upload, roll back or share based on a 502. Relay the summary.",
+        "Select the intended environment. Production is the default when configured. Check the manifest URL and append results only to an unchanged matching deployment. Use healthPath for a read-only API route alongside the home page. A pass means the expected HTTP statuses matched. User actions are untested. On unexpected HTTP 502 keep the same URL. With permission, pause and verify the same read-only checks once. Stop on repeated failure. Do not replay actions, upload, roll back or share based on a 502. Relay the summary.",
       inputSchema: z.object({
         ...cwdField,
         ...envField,
@@ -317,7 +321,7 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
     "openpouch_whoami",
     {
       description:
-        "Report the openpouch account behind the current API key: tier (plan) and current usage (live apps, deploys this hour/day), or that the caller is anonymous. Read-only. The key is read from OPENPOUCH_API_KEY / ~/.openpouch/openpouch-run.key and never echoed. Carries a plain-language `summary` you can relay to your human. (Signup/activation are CLI/web only — they involve a human email or browser step.)",
+        "Privately check the configured account, plan and usage. With authenticated: false no account was checked. For an existing link, stop and have the owner confirm access locally before using openpouch_list. Never request keys or send private account details in chat. Read-only.",
       inputSchema: {},
       annotations: readOnly,
     },
@@ -349,7 +353,7 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
     "openpouch_list",
     {
       description:
-        "Read the signed-in account's live apps. Match the exact URL, current name and supportsExactUpdate before a revision. Anonymous previews are not listed. Missing or unknown links require an ownership check. An empty list is not permission to create or remove a deployment.",
+        "Read live apps on the signed-in account. With authenticated: false no account was checked. If the link is missing, stop and confirm the owning account privately. Never replace an existing link with a fresh deployment. Match the exact URL, current name, revision and supportsExactUpdate before a change.",
       inputSchema: {},
       annotations: readOnly,
     },
@@ -373,7 +377,7 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
     "openpouch_data_push",
     {
       description:
-        "Replace a named app's persistent /data volume with a local directory's contents (L13 — the migration/restore primitive). Updated servers stop all shared-volume writers, snapshot old data and accept only after required restarts pass health; failed restoration requires operator recovery. Use an offline export of regular files; data packing preserves dotfiles and build/dependency directories. Owner-only (account key); file CONTENTS never appear in logs or results (counts/sizes only). Typical migration: export data from the old host (your own means — you own the code), then push it here.",
+        "Replace all files in a named app's persistent /data with an offline directory, including dotfiles. Get explicit permission from the owner for the exact target and interruption. Updated servers stop shared writers and check restarts. Confirm recovery with an isolated copy first. Each push replaces the previous contents. Never split the upload. Check the 25 MiB compressed limit, archive overhead and account usage. A failed rollback requires operator recovery. Use an account key. File contents stay out of tool results.",
       annotations: { destructiveHint: true, readOnlyHint: false },
       inputSchema: {
         app: z.string().describe("The named app (created with deploy --app <name> --volume)"),
@@ -387,10 +391,10 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
     "openpouch_data_pull",
     {
       description:
-        "Download a named app's persistent /data volume as a gzipped tar file (L13 — the BACKUP primitive: your human's data is never locked in). Owner-only (account key). Updated servers stop/resume shared-volume writers for a cold snapshot. Streams to a new private local file without overwriting an existing path and returns its location + size.",
+        "Download a named app's /data to a new private .tgz file outside the working folder. Get owner permission for a cold snapshot. Updated servers stop shared writers temporarily. Requires an account key. Returns a local path and compressed bytes. Restore is unverified even for small downloads. Keep the original and test an isolated copy before any replacement. Push takes a directory, with a 25 MiB compressed upload limit and separate server limits.",
       inputSchema: {
         app: z.string().describe("The named app whose /data to back up"),
-        dest: z.string().optional().describe("Local file path for the backup (default: <app>-data.tgz)"),
+        dest: z.string().optional().describe("New local file outside all upload folders (default: ~/.openpouch/backups/<app>-data.tgz)"),
       },
       // No readOnlyHint: it WRITES the backup archive to the local filesystem.
     },
@@ -401,7 +405,7 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
     "openpouch_data_ls",
     {
       description:
-        "List the files in a named app's persistent /data volume — names, sizes and timestamps only, never contents. Owner-only (account key). Updated servers briefly stop and resume all shared-volume writers for a cold inventory; this affects availability.",
+        "List names, sizes and timestamps in a named app's persistent /data volume. Get permission for a cold inventory. Updated servers briefly stop all shared writers, affecting availability. Requires the owner's account key. File contents stay out of the result.",
       inputSchema: { app: z.string().describe("The named app whose /data to list") },
       // No readOnlyHint: taking a cold inventory stops/resumes runtime writers.
     },
@@ -422,10 +426,25 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
   return server;
 }
 
+/** Only the build-time package version may select a release archive. */
+export function installationHelp(version: string): string[] {
+  if (!/^\d+\.\d+\.\d+$/.test(version)) {
+    return ["Use the reviewed local build over stdio. See docs/MCP.md for local registration."];
+  }
+  const base = `https://github.com/openpouch/openpouch/releases/download/v${version}/`;
+  return [
+    "After reviewing the release and getting permission to install, register this stdio server.",
+    `  claude mcp add openpouch -- npx --yes --package=${base}openpouch-mcp-${version}.tgz openpouch-mcp`,
+    "For the matching CLI, check its help first.",
+    `  npx --yes --package=${base}openpouch-${version}.tgz openpouch --help`,
+    "If the download fails, stop. A package name alone can select an older version.",
+  ];
+}
+
 /**
  * `--version`/`--help` answers for the bin entrypoints. Without flags the
  * binary speaks MCP over stdio and is deliberately silent until a client
- * connects — but an agent probing `npx @openpouch/mcp --version` used to get
+ * connects — but an agent probing `openpouch-mcp --version` used to get
  * silent exit 0, which reads as broken (OpenClaw 2026-07-06). Returns
  * undefined when the process should start the actual server.
  */
@@ -437,14 +456,11 @@ export function mcpCliResponse(argv: readonly string[]): string | undefined {
     return [
       `@openpouch/mcp ${VERSION} — openpouch 🦘 MCP server (stdio).`,
       ``,
-      `This is not an interactive CLI: run without flags it speaks the Model Context`,
-      `Protocol on stdin/stdout and waits for an MCP client, so register it in your`,
-      `harness instead of running it by hand, e.g.:`,
-      `  claude mcp add openpouch -- npx -y @openpouch/mcp`,
-      `19 tools (openpouch_availability, _deploy, _update, _verify, _logs, …) — and deliberately no`,
-      `approve tool: production approval stays human-only in every harness.`,
-      `Per-tool spec + one-command toolset probe from any shell: https://openpouch.dev/docs/MCP.md`,
-      `Prefer a plain CLI? npx -y openpouch --help (same functions, --json output).`,
+      "Run without flags to speak the Model Context Protocol over stdin and stdout.",
+      ...installationHelp(VERSION),
+      "19 tools include openpouch_availability, openpouch_deploy, openpouch_update and openpouch_verify.",
+      "Production approval is human-only. No MCP tool can grant it.",
+      "Check tools/list before use. https://openpouch.dev/docs/MCP.md",
     ].join("\n");
   }
   return undefined;

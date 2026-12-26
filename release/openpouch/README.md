@@ -1,14 +1,20 @@
 # openpouch 🦘
 
+**Keep a previous URL.** Older MCP clients such as 0.4.0 can ignore a supplied name. When a project has a prior preview, 0.7.5 can stop a name-only upload with `previous-link`. Preserve the project history. Check the original account and URL privately. Follow the [exact update procedure](https://github.com/openpouch/openpouch/blob/main/docs/WORKFLOWS.md#continue-from-an-older-client) with approval. Repeating a plain upload creates a new address.
+
+**Client 0.7.5.** Review the [two release downloads](https://github.com/openpouch/openpouch/releases/tag/v0.7.5) and checksums before installation. If either is missing or the version differs, stop. A package name alone can select an older local copy. Confirm the install with the owner. Installing a tool gives no permission to share a project.
+
 Publish a public preview of a static site or supported Node.js app from a reviewed folder. Start with synthetic data in a clean folder. For a new URL check `openpouch availability --json` first. Availability requires a compatible server. An unknown response is not a reservation. Only open indicates possible capacity.
 
 Since 0.5.1 the CLI checks capacity before it uploads a new preview. A compatible service is required. If `error.preflight.uploaded` is `false`, no project files were uploaded. A full server can still accept an update to an existing app. Keep the backend with the app and use `--update-only` for an exact URL.
 
 With 0.6.0, use `openpouch deploy . --wait-for-capacity 120 --json` only for an authorized, new anonymous Node preview on OpenPouch. The optional wait (1 to 900 seconds) checks public availability before upload. It reserves no slot. A full or busy response with `error.preflight.wait` offers this choice. Keep the same reviewed folder and settings. Never replay a write automatically.
 
+Coming back with a different agent? Check the original account in the same profile first. A missing login or an empty list cannot establish loss of ownership. Never ask for a credential in chat. Match the exact link and revision before making a change. Check the returned idle setting. Stop if a required setting is missing or different. Keep private backups outside app folders. Test restores separately before relying on them.
+
 Before replacing a multiplayer server, stop if any match is active or unknown. The game must block new joins and confirm zero live matches on the current server. Capacity and HTTP health do not establish this. Skip the optional capacity wait and recheck after any pause. A stable URL cannot transfer a live match.
 
-If a public check ends in HTTP 502, keep the same link. With permission, pause and verify the same routes once. If already rechecked or still failing, stop and investigate privately. Do not repeat the upload.
+A successful HTTP check covers only the tested response. Verify the intended behavior separately. If a public check ends in HTTP 502, keep the same link. With permission, pause and recheck the same known read-only GET once. Never replay an app action. If already rechecked or still failing, stop and investigate privately. Do not repeat the upload.
 
 For an approved update in 0.7.0, use `openpouch deploy . --app NAME --update-only SLUG --if-revision REVIEWED_REVISION --wait-for-capacity 120 --json` from the reviewed Node project. Take the exact name, slug and revision from the owning account after reviewing the current code. Keep settings, local files and credentials fixed. The same link can outlive a restarted process. Let live sessions finish first. A capacity check cannot reserve space. No other link is created.
 
@@ -37,10 +43,12 @@ openpouch verify --json --env preview
 
 A plain `--app` can create another URL. Keep `--update-only` when revising an existing link. A failed or uncertain result requires checking the original URL and owner list. A stable link does not preserve unmounted files.
 
+Only use the next command for an approved new preview in a clean project. Review the build script and the entire output folder first.
+
 > **Framework frontends (React/Vite/Next/Svelte…): deploy the _built output_, not the source folder.** Build first, then point `deploy` at the build directory:
 > ```bash
 > npm run build
-> npx openpouch deploy dist     # Vite → dist/ · CRA → build/ · Next static export → out/
+> npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.7.5/openpouch-0.7.5.tgz openpouch deploy dist     # Vite → dist/ · CRA → build/ · Next static export → out/
 > ```
 > If you run `openpouch deploy` in an unbuilt frontend root, it **stops and tells you which folder to deploy** instead of silently shipping source that won't run (use `openpouch deploy .` to force the current folder). Server-side build-on-deploy is live — pass the source folder explicitly (`openpouch deploy .`) and the server runs `npm run build` for you, for both full-stack apps (an Express/Node server with a build step) and unbuilt static SPAs (a Vite/CRA frontend with no server → built, then served as files).
 

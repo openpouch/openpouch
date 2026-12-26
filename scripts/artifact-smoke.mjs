@@ -56,9 +56,36 @@ function verifyDiscovery() {
   }
   // Update user-facing links only when the two tested downloads are live.
   const published = "0.7.4"; // Update only after verifying both downloads from an empty installation.
-  if (server.version !== "0.7.4") throw new Error("Unexpected release client version");
+  if (server.version !== "0.7.5") throw new Error("Unexpected release client version");
   const root = "https://github.com/openpouch/openpouch/releases/";
   const archiveBase = root + "download/v" + published + "/";
+  // Package instructions stay with their own build. Site links move only after verified release.
+  const source = root + "download/v" + server.version + "/";
+  const from = bin => "--package=" + source + bin + "-" + server.version + ".tgz";
+  const invoke = bin => "npx --yes " + from(bin) + " " + bin;
+  const help = spawnSync(process.execPath, [entry("release/openpouch-mcp/openpouch-mcp.js"), "--help"],
+    { cwd: home, env, timeout: 15000, encoding: "utf8" });
+  const forAgents = read("release/openpouch-mcp/README.md");
+  const forShell = read("release/openpouch/README.md");
+  const configArgs = '["--yes", "' + from("openpouch-mcp") + '", "openpouch-mcp"]';
+  const reg = "claude mcp add openpouch -- " + invoke("openpouch-mcp");
+  const probe = 'node - "$HOME/openpouch-tools-' + published + '/node_modules/.bin/openpouch-mcp" ' + published + " <<'NODE'";
+  if (help.status !== 0 || !help.stdout.includes("@openpouch/mcp " + server.version + " ") ||
+      !help.stdout.includes(reg + "\n") || !help.stdout.includes(invoke("openpouch") + " --help\n") ||
+      !help.stdout.includes("human-only") || !forAgents.includes(reg + "\n") ||
+      !forAgents.includes("\n" + invoke("openpouch-mcp") + "\n") ||
+      forAgents.split(configArgs).length !== 3 || !forShell.includes(invoke("openpouch") + " deploy dist ") ||
+      !read("docs/MCP.md").includes(probe)) {
+    throw new Error("Check bundled help, package guides and the local tool probe");
+  }
+  for (const guide of [help.stdout, forShell, forAgents, ...["README.md", "llms.txt", "docs/MCP.md",
+      "docs/CLI.md", "docs/WORKFLOWS.md", "docs/HARNESSES.md"].map(read)]) {
+    if (/\bnpx\s+(?:(?:--yes|-y)\s+)?(?:@openpouch\/mcp|openpouch)(?=\s|$|[\x60"'])/.test(guide) ||
+        /\["(?:-y|--yes)",\s*"@openpouch\/mcp"\]/.test(guide) ||
+        guide.includes("npm_config_cache=.openpouch-npm-cache")) {
+      throw new Error("Installer can select an older local package or include a cache in the upload");
+    }
+  }
   const current = "use-the-" + published.replaceAll(".", "") + "-release";
   const setup = read("docs/HARNESSES.md");
   for (const file of ["README.md", "llms.txt", "docs/CLI.md", "docs/MCP.md", "docs/HARNESSES.md",

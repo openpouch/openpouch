@@ -1,6 +1,8 @@
 # Use OpenPouch from a coding agent
 
-**Built in this source, 0.7.4.** A repository, a package and an installed assistant can have different capabilities. Check the installed version, command help and MCP `tools/list`. In particular 0.4.0 lacks `availability` and the exact-update command. Never approximate an update with a create.
+**Changing machines or assistants?** Keep the same owner, project and public link. [Check the local MCP tools](MCP.md#check-the-installed-tools-without-uploading-a-project) and the version that your agent actually sees. If the owner account, target or revision is uncertain, [recover the original profile](CLI.md#resume-with-the-owning-account) before taking action. Version 0.7.5 adds this guidance to the client. A named package in an older project can launch an older build.
+
+**Built in this source, 0.7.5.** A repository, a package and an installed assistant can have different capabilities. Check the installed version, command help and MCP `tools/list`. In particular 0.4.0 lacks `availability` and the exact-update command. Never approximate an update with a create.
 
 **Try a local handoff.** In [Lantern Relay](../examples/lantern-relay/README.md), two browser profiles play a shared WebSocket game. Ask your agent to verify the API, change the server edition and check both profiles again. Keep the exercise local unless the owner explicitly requests a public deployment.
 

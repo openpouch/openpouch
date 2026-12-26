@@ -1,3 +1,5 @@
+import { DATA_UPLOAD_BYTES } from "./data-files.js";
+
 /**
  * Plain-language summaries (PRD R3) — the human-readable `summary` field every
  * command output carries next to its structured JSON.
@@ -49,7 +51,8 @@ export function sanitizeLogMessage(s: string): string {
 export const HTTP_502_NEXT_STEP =
   "HTTP 502 does not identify the cause. Keep the same URL and environment. Use the same checks. " +
   "If this was the recheck, stop. Otherwise, when authorized, pause and retry once with verify in the original folder. " +
-  "Confirm the target and any one-off path first. If still failing, stop and investigate privately. " +
+  "Confirm the target and any one-off path first. Use only a known read-only GET. Never replay an app action. " +
+  "If still failing, stop and investigate privately. " +
   "Do not change code, upload, roll back or share the link based on this response.";
 
 export function hasFailed502(checks: ReadonlyArray<{ passed: boolean; detail?: string | undefined }>): boolean {
@@ -58,7 +61,10 @@ export function hasFailed502(checks: ReadonlyArray<{ passed: boolean; detail?: s
 
 const keepAddress =
   "Keep the same address. If this was a recheck, stop and investigate. Otherwise, with permission, " +
-  "check once more after a pause. Hold off on changes and sharing.";
+  "check once more after a pause using only a read-only page check. Never repeat an app action. Hold off on changes and sharing.";
+
+const actionsUntested = "Actions in the app were not tested.";
+const linkScope = `The address responded. ${actionsUntested}`;
 
 export interface InstantDeploySummaryInput {
   name: string;
@@ -143,13 +149,11 @@ export function instantDeploySummary(i: InstantDeploySummaryInput): string {
   }
   if (i.app?.updated === true) {
     return (
-      `Your app "${i.app.name}" was just updated and is live at its usual address ${i.url} — ` +
-      `the link you've already shared keeps working. ${tail}`
+      `Your app "${i.app.name}" was just updated and is live at its usual address ${i.url}. ${linkScope} ${tail}`
     );
   }
   return (
-    `Your app "${i.name}" is now live on the internet at ${i.url} — anyone you share ` +
-    `that link with can open it right away. ${tail}`
+    `Your app "${i.name}" is now live on the internet at ${i.url}. ${linkScope} ${tail}`
   );
 }
 
@@ -176,20 +180,20 @@ export function tellYourUser(i: {
       `without a single visit, and you'd get a warning email first.`;
     return i.app.updated
       ? `Your app "${i.app.name}" was updated and is live at its usual address ${i.url} — ` +
-        `the link stays the same. Updates may interrupt sessions or replace server files. ${lifecycle}`
+        `the link stays the same. ${linkScope} Updates may interrupt sessions or replace server files. ${lifecycle}`
       : `Your app "${i.app.name}" is live at ${i.url}. The address stays the same ` +
-        `when you update this link from the owning account. Back up server files before a change. ${lifecycle}`;
+        `when you update this link from the owning account. ${linkScope} Back up server files before a change. ${lifecycle}`;
   }
   if (i.ownership === "account") {
     return (
-      `Your app is live at ${i.url}. It's saved to your openpouch account and stays live ` +
+      `Your app is live at ${i.url}. ${linkScope} It's saved to your openpouch account and stays live ` +
       `as long as it's being used — it only expires after about 90 days without a single ` +
       `visit, and you'd get a warning email first. Check this link in your account before a revision. ` +
       `A new deployment can create a different address.`
     );
   }
   return (
-    `Your app is live at ${i.url}. It's a free preview and expires on ${friendlyUtc(i.expiresAt)} ` +
+    `Your app is live at ${i.url}. ${linkScope} It's a free preview and expires on ${friendlyUtc(i.expiresAt)} ` +
     `unless you keep it. A free save link extends the preview to 7 days. A free account keeps it while it is used. ` +
     `Find the same address in your account before sending a revision. Paid plans are listed from $15/month ` +
     `at openpouch.dev/pricing. Check availability first. Doing nothing is fine if you only need this preview.`
@@ -249,8 +253,7 @@ export function deploySummary(i: DeploySummaryInput): string {
       `may want me to confirm it's responding.`
     );
   }
-  const checked = i.smokePassed === true ? ` and I checked that it's responding correctly` : "";
-  return `${lead}${subject} is live${at}${checked}. Nothing else is needed from you.`;
+  return `${lead}${subject} is live${at}. The check returned the expected status. ${actionsUntested}`;
 }
 
 // ── inspect ──────────────────────────────────────────────────────────────────
@@ -298,10 +301,19 @@ export function verifySummary(i: VerifySummaryInput): string {
   const total = i.checks.length;
   const passedCount = i.checks.filter((c) => c.passed).length;
   if (i.passed) {
-    return (
-      `Good news — your ${i.environment} app at ${i.url} is healthy and responding ` +
-      `correctly. ${total === 1 ? "The check" : `All ${total} checks`} passed.`
-    );
+    // A configured status can be an error. Echo only the three digits from a
+    // complete result, never a path, query string or arbitrary response detail.
+    const expected = (detail?: string) => {
+      const code = /^received ([1-5][0-9]{2})$/.exec(detail ?? "")?.[1];
+      return code ? `returned the expected status ${code}` : "returned the expected status";
+    };
+    const [main, extra] = i.checks;
+    const where = `For ${i.environment} at ${i.url}`;
+    if (!main || total > 2 || passedCount !== total) {
+      return `${where}, ${passedCount} of ${total} checks passed. ${actionsUntested}`;
+    }
+    const second = extra ? ` The extra check ${expected(extra.detail)}.` : "";
+    return `${where}, the main page ${expected(main.detail)}.${second} ${actionsUntested}`;
   }
   if (hasFailed502(i.checks)) {
     const root = i.checks[0];
@@ -419,9 +431,9 @@ export function rollbackSummary(i: RollbackSummaryInput): string {
     i.smokePassed === false
       ? ` My health check still flags a problem, so you may want me to look closer.`
       : i.smokePassed === true
-        ? ` I checked that it's responding correctly.`
+        ? ` The check returned the expected status. ${actionsUntested}`
         : "";
-  return `I restored your ${i.environment} app to the previous working version. It's live again${at}.${health}`;
+  return `I restored the previous version of your ${i.environment} app. It's live again${at}.${health}`;
 }
 
 // ── approvals ────────────────────────────────────────────────────────────────
@@ -487,15 +499,18 @@ export interface WhoamiSummaryInput {
   maxLive?: number | undefined;
 }
 
+/** Missing local access gives no evidence about the user's existing account or links. */
+function localAccountNotice(): string {
+  return (
+    "You're not signed in here. No account was checked. For an existing link, stop. " +
+    "Have the owner check access to the owning account privately, then match the original URL with openpouch list. " +
+    "Keep keys out of chat. Only for a new account, the owner can run `openpouch signup --email you@example.com` " +
+    "(or `--github`) in a terminal."
+  );
+}
+
 export function whoamiSummary(i: WhoamiSummaryInput): string {
-  if (!i.authenticated) {
-    return (
-      `You don't have an openpouch account set up here yet, so your apps publish ` +
-      `anonymously on the free temporary tier. To get your own account — higher ` +
-      `limits, and your apps grouped together — run \`openpouch signup --email ` +
-      `you@example.com\` (or \`--github\`) in a terminal and open the link it sends you.`
-    );
-  }
+  if (!i.authenticated) return localAccountNotice();
   const using =
     i.liveDeployments !== undefined && i.maxLive !== undefined
       ? ` You're using ${i.liveDeployments} of your ${i.maxLive} live apps.`
@@ -513,15 +528,9 @@ export interface ListDeploymentsSummaryInput {
 }
 
 export function listDeploymentsSummary(i: ListDeploymentsSummaryInput): string {
-  if (!i.authenticated) {
-    return (
-      `You don't have an openpouch account set up here, so there are no apps ` +
-      `grouped under you to show. To keep your apps in one place and manage them, ` +
-      `run \`openpouch signup --email you@example.com\` (or \`--github\`) in a terminal.`
-    );
-  }
+  if (!i.authenticated) return localAccountNotice();
   const n = i.count ?? 0;
-  if (n === 0) return `There aren't any saved apps on this account right now. If a link is missing, check the owning account before publishing again.`;
+  if (n === 0) return "There aren't any saved apps on this account right now. Missing an existing link? Stop and check the owning account privately. Do not publish a replacement.";
   // T4 (user feedback #1): surface the soonest expiry so a later `list` still
   // carries the keep-story — honest about the rolling window, no sales pitch
   // (this is an account surface; the owner already knows `openpouch upgrade`).
@@ -574,7 +583,11 @@ export function dataSummary(i: { verb: "push" | "pull" | "ls"; app: string; file
     return `I moved your data into the app "${i.app}" — ${i.files ?? 0} file(s) are now in place, replacing what was there before. ${restart}`;
   }
   if (i.verb === "pull") {
-    return `I saved a backup of the app "${i.app}"'s stored data to ${i.dest ?? "a local file"} (${i.bytes ?? 0} bytes, compressed). Keep it somewhere safe — it can be pushed back any time.`;
+    const limit = `${DATA_UPLOAD_BYTES / (1024 * 1024)} MiB`;
+    const size = i.bytes !== undefined && i.bytes > DATA_UPLOAD_BYTES
+      ? `This download is above the ${limit} upload limit. Repacking the folder can change its size.`
+      : `The ${limit} upload limit and the server's storage limits still apply.`;
+    return `I saved a private backup of "${i.app}" (${i.bytes ?? 0} bytes, compressed). Restore is unverified. ${size} Keep the original and test a copy in an isolated environment. Get permission before replacing any live data.`;
   }
   return `The app "${i.app}" currently stores ${i.files ?? 0} data file(s), ${i.bytes ?? 0} bytes in total.`;
 }

@@ -422,6 +422,18 @@ describe("openpouch --version", () => {
 describe("command-specific help (OpenClaw 2026-07-04)", () => {
   const bare = { cwd: ".", env: {} };
 
+  it.each(["", "--json"])("backup receipt guidance is visible before a data operation %j", async flag => {
+    const reply = await run(["data", "--help", ...(flag ? [flag] : [])], bare);
+    expect(reply.exitCode).toBe(0);
+    const text = flag ? JSON.parse(reply.output).help.join("\n") : reply.output;
+    expect(text).toContain("25 MiB");
+    expect(text).toContain("isolated");
+    expect(text).toContain("permission");
+    expect(text).toContain("archive overhead");
+    expect(text).toContain("shared");
+    expect(text).not.toContain("agent-autonomous");
+  });
+
   it.each(["", "--json"])("match safety in deploy help %j", async flag => {
     const result = await run(["deploy", "--help", ...(flag ? [flag] : [])], bare);
     expect(result.exitCode).toBe(0);
@@ -447,6 +459,18 @@ describe("command-specific help (OpenClaw 2026-07-04)", () => {
     const verify = await run(["help", "verify"], bare);
     expect(verify.output).toContain("--health-path");
     expect(verify.output).toContain("exit 8");
+  });
+
+  it.each(["whoami", "list"])("account handoff in help for %s", async command => {
+    for (const opt of [[], ["--json"]]) {
+      const reply = await run([command, "--help", ...opt], bare);
+      expect(reply.exitCode).toBe(0);
+      const text = opt.length ? JSON.parse(reply.output).help.join(" ") : reply.output;
+      expect(text).toContain("authenticated: false");
+      expect(text).toMatch(/no account was checked/i);
+      expect(text).toMatch(/401.*owning account/i);
+      expect(text).not.toMatch(/signup|--recover|no key found/i);
+    }
   });
 
   it("every registered command has a help page", async () => {

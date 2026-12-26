@@ -1,14 +1,20 @@
 # @openpouch/mcp 🦘
 
+**Keep a previous URL.** Older MCP clients such as 0.4.0 can ignore a supplied name. When a project has a prior preview, 0.7.5 can stop a name-only upload with `previous-link`. Preserve the project history. Check the original account and URL privately. Follow the [exact update procedure](https://github.com/openpouch/openpouch/blob/main/docs/WORKFLOWS.md#continue-from-an-older-client) with approval. Repeating a plain upload creates a new address.
+
+**Client 0.7.5.** Review the [two release downloads](https://github.com/openpouch/openpouch/releases/tag/v0.7.5) and checksums before installation. If either is missing or the version differs, stop. A package name alone can select an older local copy. Confirm the install with the owner. Installing a tool gives no permission to share a project.
+
 The **openpouch MCP server** — the same governed deploy capabilities as the `openpouch` CLI, exposed as standard [Model Context Protocol](https://modelcontextprotocol.io) tools over stdio. Works with **any** MCP-capable harness (Claude Code, Codex, Cursor, Windsurf, …) — harness neutrality is a design rule.
 
 As of 0.5.1, `openpouch_deploy` checks new preview capacity before sending an archive. A stop with `error.preflight.uploaded: false` means no project files went to the service. A full server can still allow an update to an owned app. Keep the server with the app and use `openpouch_update` for an exact URL.
 
 In 0.6.0, request `waitForCapacitySeconds: 120` on `openpouch_deploy` only for an authorized, new anonymous Node preview on OpenPouch. The optional wait (1 to 900 seconds) checks public availability before upload. It reserves no slot. A full or busy response with `error.preflight.wait` offers this choice. Keep the same reviewed folder and settings. Never replay a write automatically.
 
+Coming back with a different agent? Check the original account in the same profile first. A missing login or an empty list cannot establish loss of ownership. Never ask for a credential in chat. Match the exact link and revision before making a change. Check the returned idle setting. Stop if a required setting is missing or different. Keep private backups outside app folders. Test restores separately before relying on them.
+
 Before replacing a multiplayer server, stop if any match is active or unknown. The game must block new joins and confirm zero live matches on the current server. Capacity and HTTP health do not establish this. Skip the optional capacity wait and recheck after any pause. A stable URL cannot transfer a live match.
 
-If a public check ends in HTTP 502, keep the same link. With permission, pause and verify the same routes once. If already rechecked or still failing, stop and investigate privately. Do not repeat the upload.
+A successful HTTP check covers only the tested response. Verify the intended behavior separately. If a public check ends in HTTP 502, keep the same link. With permission, pause and recheck the same known read-only GET once. Never replay an app action. If already rechecked or still failing, stop and investigate privately. Do not repeat the upload.
 
 In 0.7.0, `openpouch_update` also accepts `waitForCapacitySeconds` for a reviewed Node update. Get the exact link and revision from the owning account. Keep the same `slug`, `app`, reviewed `ifRevision`, folder and settings. The client checks ownership again before one upload. Replacing the process can interrupt live sessions. Never replay a write after an uncertain result or replace an update with a new link.
 
@@ -37,18 +43,18 @@ The private save link for an anonymous deployment stays in protected storage out
 
 ## Run it
 
-No install needed:
+For a reviewed download, configure your client with the following command. The first run may fetch the archive.
 
 ```
-npx -y @openpouch/mcp
+npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.7.5/openpouch-mcp-0.7.5.tgz openpouch-mcp
 ```
 
-It speaks stdio MCP — point your client's MCP config at that command.
+It speaks MCP over stdio. Check that the selected server reports version 0.7.5 and lists all 19 tools including `openpouch_update` and `openpouch_availability`. If a configuration already exists, inspect it with its owner before changing it.
 
 ### Claude Code
 
 ```
-claude mcp add openpouch -- npx -y @openpouch/mcp
+claude mcp add openpouch -- npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.7.5/openpouch-mcp-0.7.5.tgz openpouch-mcp
 ```
 
 ### Codex / Cursor / Windsurf (and most clients) — config block
@@ -58,13 +64,13 @@ claude mcp add openpouch -- npx -y @openpouch/mcp
   "mcpServers": {
     "openpouch": {
       "command": "npx",
-      "args": ["-y", "@openpouch/mcp"]
+      "args": ["--yes", "--package=https://github.com/openpouch/openpouch/releases/download/v0.7.5/openpouch-mcp-0.7.5.tgz", "openpouch-mcp"]
     }
   }
 }
 ```
 
-(Codex uses `~/.codex/config.toml`; the equivalent is `command = "npx"`, `args = ["-y", "@openpouch/mcp"]` under an `[mcp_servers.openpouch]` table.)
+(Codex uses `~/.codex/config.toml`; the equivalent is `command = "npx"`, `args = ["--yes", "--package=https://github.com/openpouch/openpouch/releases/download/v0.7.5/openpouch-mcp-0.7.5.tgz", "openpouch-mcp"]` under an `[mcp_servers.openpouch]` table.)
 
 ## Links
 

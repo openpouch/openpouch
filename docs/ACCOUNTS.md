@@ -1,5 +1,7 @@
 # ACCOUNTS — account / API-key / quota subsystem (B3)
 
+**Client 0.7.5.** When a claimed preview lacks a name or local revision, [check the original account and address](WORKFLOWS.md#continue-from-an-older-client) before any replacement. A matching account alone cannot identify the intended source.
+
 **0.5.0, 2026-12-14.** The hosted service supports checked updates to owned addresses. New paid checkouts are paused. Existing subscription notifications are handled separately. GitHub OAuth depends on operator configuration. The source of truth for the implementation is `packages/run/src/`, `packages/adapter-run/` and `packages/cli/` with their tests.
 
 Business rationale + decision live in openpouch's internal decision log: the auth model, launch gating, and the product requirements for agent-first access, abuse control, and no anti-agent barriers.
@@ -224,7 +226,7 @@ The agent's credential is resolved from `OPENPOUCH_API_KEY`, then the key file (
 | `openpouch signup --github` | Prints the GitHub authorize URL to open in a browser. |
 | `openpouch activate --account <id> --token <token>` | Preflights secure storage before consuming signup/recovery proof; saves to 0600 target or protected staging, never emits the raw key. Custom paths require configuring the reader. See [CLI.md](CLI.md) for exact success/failure fields. |
 | `openpouch whoami` | Shows the account behind the key (tier + usage), or that the caller is anonymous. Read-only. |
-| `openpouch list` | Lists the live instant-lane apps owned by the configured account key (name/kind/status/URL/expiry). Read-only; anonymous → empty + signup pointer. Secret-free (no capability token, D7). |
+| `openpouch list` | Lists the live instant-lane apps owned by the configured account key (name/kind/status/URL/expiry). Read-only; anonymous → empty with [owner verification guidance](CLI.md#resume-with-the-owning-account). Secret-free (no capability token, D7). |
 | `openpouch delete <name>` | Deletes one of your OWN instant-lane apps by name → frees a quota slot (Befund #8). Owner-only (account key, server-verified); an ephemeral preview is not a governed-production action → no approval, agent-usable (D13). |
 | `openpouch deploy` | The instant lane — now sends the key if one is configured (deploy runs under the account), else anonymous. |
 
@@ -233,7 +235,7 @@ All outputs carry the universal jargon-free `summary` (PRD R3, [CLI.md](CLI.md) 
 ## 8. MCP surface (`packages/mcp`)
 
 - **`openpouch_whoami`** — read-only account status (tier + usage), wrapping the same `whoamiCommand`. Carries the relay `summary` block.
-- **`openpouch_list`** — read-only: your own live instant-lane apps (name/kind/status/URL/expiry), wrapping `listCommand`; needs an account key (anonymous → empty + signup pointer), never a capability token (D7).
+- **`openpouch_list`** — read-only: your own live instant-lane apps (name/kind/status/URL/expiry), wrapping `listCommand`; needs an account key (anonymous → empty with [owner verification guidance](CLI.md#resume-with-the-owning-account)), never a capability token (D7).
 - **`openpouch_delete`** (`slug`) — delete one of your OWN apps → frees a quota slot, wrapping `deleteCommand`; owner-only (account key, server-verified). Deleting an ephemeral preview is not a governed-production action → no approval (D13). These three (`whoami`/`list`/`delete`) take no `cwd` (account-scoped or slug-only).
 - Signup/activation are **CLI + web only** — they involve a human email or browser step, so they are deliberately not MCP tools. There is still **no approve tool** (D13).
 

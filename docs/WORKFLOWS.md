@@ -1,6 +1,24 @@
 # WORKFLOWS — the agent-legible recipes (PRD R9)
 
-**As of:** 2026-12-26 (0.7.4 client source) · derived from the actual CLI/MCP code in this repo. On any conflict, the code + tests win and this doc must be fixed.
+## Change agents without changing accounts
+
+**BUILT in this source.** A browser confirmation can save an address to an account even when the new assistant cannot see it. With permission, use the [two read-only checks](CLI.md#resume-with-the-owning-account) in the environment that will perform the update. A missing profile, rejected profile, empty result or different link means stop. The owner can verify private configuration in the trusted original environment. Avoid creating a second account, sending a recovery message or re-uploading to locate the app.
+
+Once the original owner confirms access, match the exact URL, app name, deployment ID, update support and revision. If the correct source or entitlement is unclear, stop. [Keep the original address](#keep-the-link-after-a-client-review) and respect [live matches](#update-a-multiplayer-game-at-the-same-url). A read grants no permission to update, purchase or replace anything.
+
+## Continue from an older client
+
+An older MCP tool may have accepted an argument its schema did not support. In an isolated test with MCP 0.4.0, a first request containing `app` resulted in an unnamed preview. The local record had no revision. The intended name alone could create a second app and leave players at the first URL.
+
+With client 0.7.5 a [previous-link stop](CLI.md#a-name-after-a-previous-preview) preserves the local history. Check the original account privately using `openpouch list --json` or `openpouch_list`. Match the entire HTTPS address and exact slug. Confirm the service supports exact updates. Use the existing name or, only for an unnamed link, a reviewed unused name. If the local revision is missing, review the live source with the owner before supplying `--if-revision` or `ifRevision`. Stop on conflicting evidence. Preserve the full build, settings and file backups. Wait until it is safe to interrupt active sessions. With approval use the [exact workflow](#keep-the-link-after-a-client-review). Recheck the returned URL and revision before reporting success.
+
+## Review an idle guarantee with a second agent
+
+**Client 0.7.5.** Confirm the original account, URL, name, revision, current idle policy and the user's requirements. Drain matches before any authorized update. If sleep is unacceptable, explicitly require protection in the [exact update](CLI.md#idle-setting-after-an-upload). When a plan ends, agree with the owner before allowing the new revision to sleep. A previous client, a current process or a successful HTTP response alone cannot establish that the server will keep it running.
+
+Read the effective setting from the deployment reply or the same revision in the authenticated list. If the result is unclear, stop and investigate privately. Keep the link and evidence. Avoid automatic retries, creating a new name, releasing a reservation or using a different account. Confirm health independently.
+
+**As of:** 2026-12-26 (0.7.5 client source) · derived from the actual CLI/MCP code in this repo. On any conflict, the code + tests win and this doc must be fixed.
 
 openpouch's surfaces (CLI, MCP, `AGENTS.md`, `llms.txt`) list *verbs*. This doc lists the **workflows** — the ordered sequences those verbs combine into — so an agent runs a recipe, not a guess. R9 ("agent-legibility") treats this as a standing requirement: every multi-step thing an agent should do has a named recipe here, written so any harness can follow it.
 
@@ -50,7 +68,7 @@ Check permission and the intended provider. If the user needs a specific existin
 
 1. `openpouch deploy --redact-secrets --json` — packages the folder and ships it to openpouch's own infra.
    - Read: exit `0`, top-level `url`, `pending`, and **`healthStatus`**. The deploy probes `GET /` for you, so a `0` exit alone isn't "ready to share":
-     - `healthStatus: "healthy"` → the configured checks passed. Test a real user action before sharing.
+     - `healthStatus: "healthy"` → the configured checks passed. Test the required action in an isolated copy with disposable data. Report action failures separately.
      - `healthStatus: "pending"` (`pending: true`) → a dynamic container is still starting → workflow 2 before sharing.
      - `healthStatus: "degraded"` → the container is live but `/` didn't return 200 (`deployment.httpStatus` has the code) → **don't share the URL** → workflow 2.
      - `healthStatus: "unverified"` → readiness was skipped. Verify before sharing.
@@ -80,11 +98,11 @@ Check permission and the intended provider. If the user needs a specific existin
 2. Determine which claim the evidence supports. Check the URL, provider and required variable names with `openpouch inspect` only if all mapped reads are authorized. If the cause is unknown, stop and report it.
 3. Correct only a diagnosed defect within scope. Reproduce the issue and verify the change locally first.
 4. Confirm the original target and the user's intent. For the same link, use the exact account workflow below. If the user requested a new URL, repeat workflow 1. A mapped provider uses `openpouch preview` under policy. Do not retry uploads on an unknown result.
-5. `openpouch verify --env <name>` — runs the healthcheck/smoke against the live URL and [conditionally appends](DATA-MODEL.md#verification-history) the result to evidence. **Full-stack app?** Add `--health-path /api/health` (or deploy with it, which records it in the manifest): `verify` then proves BOTH `/` and the API path — a live shell can hide a dead backend.
-   - Read: exit `0` ("healthy") vs exit `8` ("has a problem", with the failing check's detail).
+5. With permission, `openpouch verify --env <name>` checks the status of the chosen read-only routes and [conditionally appends](DATA-MODEL.md#verification-history) the result to evidence. A public full-stack app can add a safe `--health-path /api/health` alongside `/`. [Read the results separately from user actions](CLI.md#what-a-successful-check-means).
+   - Exit `0` means the statuses matched. Exit `8` indicates a failed check. A successful response does not resolve a reported failure to save, send or pay. Never replay an action to check what happened. Use existing authorized records or report the result as unknown.
 6. Stop on repeated failure. Report the failing route and what remains uncertain. Do not retry uploads automatically.
 
-- **Done when** verification exits `0` for the intended environment and all required checks passed.
+- **Done when** verification exits `0` for the intended environment and all required checks passed. If an action failed, keep it open until independently verified on an isolated copy.
 - **If it fails repeatedly:** report the `summary` and the failing check detail to your human — don't hand over a broken or still-`pending` URL.
 
 > Check the user's authorization and project policy before a write. An earlier successful repair does not authorize another deployment.
@@ -189,7 +207,7 @@ Check permission and the intended provider. If the user needs a specific existin
 5. `openpouch deploy . --json --health-path /api/health --redact-secrets` (redaction keeps the private claim link out of your report JSON — field agents paste raw results into docs and chats; use a protected `--env-file` outside the project for secrets; use `--var NAME=value` only for nonsecret configuration — names are recorded in evidence, values never).
 6. Continue as workflow 1 (verify the app and summarize the result); `openpouch verify --json --env preview` re-checks `/` AND the recorded health path.
 
-- **Done when:** exit `0`, top-level `url`, `healthStatus: "healthy"`, `healthPathCheck.passed: true`.
+- **Link checks complete when** the result has exit `0`, top-level `url`, `healthStatus: "healthy"` and `healthPathCheck.passed: true`. State which actions were tested separately and where.
 - **Note (Express 5):** the catch-all SPA fallback `app.get("*", …)` is invalid under Express 5's path-to-regexp — use `app.get(/.*/, …)` (or `app.use`). This is the most common app-start failure in this recipe; `openpouch logs --env preview` shows it under `[app]`.
 
 ---
@@ -216,11 +234,11 @@ Check permission and the intended provider. If the user needs a specific existin
 
 **Steps:**
 
-1. **Check the honest fit first** (tell your human about any mismatch BEFORE moving): runtime must be static or **Node.js** (other runtimes aren't hosted yet — hand off honestly); openpouch has **no managed database** (an external DB keeps working — pass its URL via `--var`; an on-disk DB needs `--volume`, a paid feature); **no custom domains yet** (the app gets a `<name>.openpouch.sh` URL — if the old URL must survive, keep a redirect on the old host or wait for custom domains).
-2. **Deploy the app itself as a NAMED app:** `npx openpouch deploy . --app <name> --json` (account key; build-on-deploy) — with its real env vars: a protected `--env-file` outside the project (`--var KEY=value` is for nonsecret configuration) (values are injected at runtime, never echoed). Add `--volume` when the app stores data on disk (paid tiers); app data then lives under `/data`. The first deploy mints the app's ONE stable URL — every future `deploy --app <name>` updates the app behind that same URL (health-gated; cold rollback on failure, with quarantine if safe recovery cannot be proved), so the link you hand over in step 4 keeps working across all later updates.
-3. **Bring the stored data (if any):** export it from the old host with your own means — its shell, a dashboard download, or a temporary export route you add to the app (you own the code) — then `openpouch data push <name> <dir>`: it REPLACES the app's `/data` deterministically (container stopped for the write, restarted health-gated — a SQLite file is never swapped under a running process). Verify with `openpouch data ls <name>`; `openpouch data pull <name>` is your tar backup at any time.
-4. **Verify on openpouch before touching the old host:** `openpouch verify --json --env preview` (add `--health-path /api/…` for a full-stack app), `openpouch logs --json --env preview` on anything unhealthy — the self-repair loop (recipe 2). If the app holds data, prove a data-bearing route returns the migrated records.
-5. **Cut over:** point whatever references the old URL (links, DNS redirect on the old host, webhook receivers, uptime checks) at the new `https://<name>.openpouch.sh` URL — it stays stable across future updates. Relay `tellYourUser` to your human: the new URL, the keep/expiry story, and that the OLD host keeps running untouched as the rollback anchor.
+1. **Check the honest fit first** (tell your human about any mismatch BEFORE moving): runtime must be static or **Node.js** (other runtimes aren't hosted yet — hand off honestly); openpouch has **no managed database** (an external DB keeps working — provide its URL through a protected `--env-file` outside the project; an on-disk DB needs `--volume`, a paid feature); **no custom domains yet** (the app gets a `<name>.openpouch.sh` URL — if the old URL must survive, keep a redirect on the old host or wait for custom domains).
+2. **Create the new destination only after approval.** Start with the [verified executable](HARNESSES.md). Confirm the account, plan and available name. For a genuinely new address, use `openpouch deploy . --app NAME --json` from the reviewed build folder. Pass runtime secrets via a protected `--env-file` outside the project. `--var KEY=value` is for nonsecret configuration. If data must persist, first confirm an active storage entitlement and recoverability. With `--volume` the data path is `/data`. Record the exact returned URL. To update that destination later use the original account, exact address and reviewed revision. A name alone can create a different URL.
+3. **Rehearse the data move in private.** Get an offline export through the host's supported private tools. Keep it outside all app and build folders. Verify a separate backup and test the complete restore with matching limits on an isolated instance. Check database integrity and compare the records. Stop on any unverified result. Only with permission for the exact replacement and a quiet window, use `openpouch data push <name> <dir>` with the full offline directory. Every push replaces the whole volume. Updated servers stop shared writers even for a cold download or inventory. [Check both upload limits and recovery](CLI.md#save-a-backup-and-test-recovery) before a move.
+4. **Verify before changing traffic.** With permission, run `openpouch verify --json --env preview` on a known read-only path. Check one representative user task with synthetic data. Validate migrated records privately. Inspect preview logs on failure. HTTP success alone cannot establish that the task works.
+5. **With owner approval and a working fallback, cut over to the exact verified URL.** Coordinate any data freeze, final sync, clients and callbacks first. Keep the old host available and confirm the expected behavior at the new address. Never infer the public URL from the chosen name.
 6. **Only after the human confirms the cutover works: retire the old host.** Never delete the old service in the same run that created the new deploy — the old host IS the rollback anchor until the new URL is proven in real use. Retiring it is the human's decision, not yours.
 
 - **Done when:** the app answers healthy on its stable openpouch URL, its data moved (`data ls` shows it; a data-bearing route serves it) or its data story is explicit (external DB / stateless), the human knows the keep/expiry story, and the old host is retired only after confirmed cutover.

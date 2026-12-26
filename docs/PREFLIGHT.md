@@ -2,6 +2,10 @@
 
 **Available in this source.** The [portable skill](../skills/openpouch-deploy/SKILL.md) includes a [local checker](../skills/openpouch-deploy/scripts/check.mjs). No npm install, OpenPouch account, application script or service call is required for the local check. The standalone CLI and MCP archives omit this helper. The [built-in capacity check in 0.7.4](CLI.md#capacity-before-the-archive) runs during a real deployment and can contact the service. Use a reviewed copy of the skill or the repository. Install only if the user requests it.
 
+## Check a user action separately
+
+A passing status check can coexist with a broken form. Confirm the served response belongs to the intended app with an authorized, read-only check. Test a save, upload or purchase on an isolated copy using synthetic data and fake services. Report the actual result separately. A failed action with an uncertain effect requires reconciliation before a retry. [Scope and example](CLI.md#what-a-successful-check-means).
+
 ## What should I recommend?
 
 A request like “publish my app” or “App veröffentlichen” can mean advice, a first public preview or an update. Ask who may open the link, how long it should last and whether a previous address must keep working. If an address already exists, [check the original project and account](#resume-after-changing-assistants) before considering an upload. For advice alone, explain the tradeoffs without running a deployment.

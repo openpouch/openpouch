@@ -3,7 +3,7 @@ import {
   ANONYMOUS_KEY,
   EXIT,
   errorResult,
-  isProviderApiError,
+  accountReadFailure,
   validRevision,
   makeAdapter,
   resolveProviderApiKey,
@@ -20,22 +20,19 @@ import { friendlyUtc, listDeploymentsSummary } from "../summary.js";
  * ~/.openpouch/openpouch-run.key and never echoed.
  *
  * Anonymous callers have no account-owned set — the server can only attribute a
- * deployment to an account — so they get an empty list plus a pointer to signup,
+ * deployment to an account — so they get an empty list plus private access guidance,
  * NOT an error. The returned records carry no capability token (the adapter view
  * omits them), so nothing secret is ever printed (D7).
  */
 export async function listCommand(ctx: CliContext): Promise<CommandResult> {
   const key = (await resolveProviderApiKey(ctx.env, "openpouch-run")) ?? ANONYMOUS_KEY;
   if (key === ANONYMOUS_KEY) {
+    const notice = listDeploymentsSummary({ authenticated: false });
     return summarized(
       EXIT.OK,
       { ok: true, authenticated: false, count: 0, deployments: [] },
-      listDeploymentsSummary({ authenticated: false }),
-      [
-        "openpouch list — not signed in (anonymous instant lane)",
-        "  Anonymous previews aren't grouped under an account.",
-        "  Create one: openpouch signup --email <you@example.com>  (or --github)",
-      ],
+      notice,
+      ["openpouch list — not signed in (anonymous instant lane)", "  " + notice],
     );
   }
 
@@ -48,7 +45,7 @@ export async function listCommand(ctx: CliContext): Promise<CommandResult> {
       validRevision(revision) ? { ...row, revision } : { ...row, supportsExactUpdate: false, revision: undefined });
     const human =
       deployments.length === 0
-        ? ["openpouch list — no live apps on your account", "  Missing an existing URL? Check the owning account or contact support before creating anything."]
+        ? ["openpouch list — no live apps on this account", "  Missing an existing link? Stop and check the owning account privately. Do not publish a replacement."]
         : [
             `openpouch list — ${deployments.length} live app${deployments.length === 1 ? "" : "s"}`,
             ...deployments.map(
@@ -77,9 +74,6 @@ export async function listCommand(ctx: CliContext): Promise<CommandResult> {
       human,
     );
   } catch (e) {
-    if (isProviderApiError(e)) {
-      return errorResult(e.category === "auth" ? EXIT.AUTH : EXIT.PROVIDER, e.category, e.message, e.fix);
-    }
-    throw e;
+    return accountReadFailure(e);
   }
 }

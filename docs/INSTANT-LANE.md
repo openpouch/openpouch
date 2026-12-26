@@ -290,6 +290,8 @@ For a successful protocol upgrade, inbound bytes from the client refresh idle an
 
 ## Preview file selection
 
+Built in this source for CLI and MCP. Stop before upload if file selection encounters any name ending in `-data.tgz` or beginning with `.openpouch-backup-` regardless of case, even in a nested included directory. A selected root through those names or through `.openpouch/backups` also stops. Keep every backup outside source and build folders. A renamed or manually copied file may look like an ordinary asset. Neither this check nor a private mode on a file is a substitute for reviewing every upload. The direct API does not perform this local check.
+
 The instant CLI walks the chosen directory once, checks regular files, then sends their literal `./` paths as a NUL-delimited list to `tar -czf - --no-recursion --null -T -` from that directory. The supplied env file is excluded by file identity. The selection applies to CLI and MCP previews, independently of `.gitignore`. Direct API archives and generated output also encounter the separate server checks below. Keep the tree stable while packaging. Never put secrets into the build output.
 
 - At the selected root, omit `build`, `dist`, `.next` and `coverage`. To deploy a prepared output directory, pass it as the argument. Its contents then become the root.

@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { activateCommand } from "../src/commands/activate.js";
 import { signupCommand } from "../src/commands/signup.js";
 import { whoamiCommand } from "../src/commands/whoami.js";
+import { listCommand } from "../src/commands/list.js";
 import { resolveProviderApiKey, type CliContext } from "../src/shared.js";
 
 const ISSUED_KEY = "op_live_deadbeefdeadbeef_theSecretPart";
@@ -41,6 +42,58 @@ function fakeRun(extra: Record<string, unknown> = {}) {
 async function emptyHome(): Promise<string> {
   return mkdtemp(join(tmpdir(), "openpouch-home-"));
 }
+
+describe("account handoff", () => {
+  for (const [command, read] of [["list", listCommand], ["whoami", whoamiCommand]] as const) {
+    it.each(["missing", "empty"])("%s access makes no ownership claim in " + command, async state => {
+      const home = await emptyHome();
+      const f = join(home, "profile");
+      if (state === "empty") await writeFile(f, "\n", { mode: 0o600 });
+      const reply = await read({
+        cwd: home, env: { OPENPOUCH_HOME: home, OPENPOUCH_KEY_FILE: f },
+        createAdapter: () => { throw new Error("No provider read expected"); },
+      });
+      expect(reply.exitCode).toBe(0);
+      expect(reply.json.authenticated).toBe(false);
+      if (command === "list") expect(reply.json).toMatchObject({ count: 0, deployments: [] });
+      for (const output of [String(reply.json.summary), reply.human.join(" ")]) {
+        expect(output).toMatch(/no account was checked/i);
+        expect(output).toMatch(/stop.*owning account/i);
+        expect(output).toMatch(/existing link/i);
+        expect(output).toMatch(/only for a new account.*openpouch signup/i);
+        expect(output.toLowerCase().indexOf("owning account")).toBeLessThan(output.indexOf("openpouch signup"));
+        expect(output).not.toMatch(/--recover|you don't have|no apps|send.+key/i);
+      }
+    });
+
+    it("does not relay signup or access-change instructions on " + command + " denial", async () => {
+      const denied = async () => { throw new RunApiError(401, "unverified profile", "create one via /api/accounts"); };
+      const reply = await read({
+        cwd: ".", env: { OPENPOUCH_API_KEY: "fixture" },
+        createAdapter: () => fakeRun({ whoami: denied, listDeployments: denied }),
+      });
+      expect(reply.exitCode).toBe(4);
+      expect(reply.json.error).toMatchObject({ category: "auth" });
+      expect(reply.json.error).not.toHaveProperty("suggestedCommand");
+      for (const output of [JSON.stringify(reply.json), reply.human.join(" ")]) {
+        expect(output).toMatch(/stop.*owning account/i);
+        expect(output).toMatch(/locally|privately/i);
+        expect(output).not.toMatch(/unverified profile|\/api\/accounts|signup|bearer|--recover/i);
+      }
+    });
+
+    it("retains a service failure for " + command, async () => {
+      const down = async () => { throw new RunApiError(503, "not available", "Check service status."); };
+      const reply = await read({
+        cwd: ".", env: { OPENPOUCH_API_KEY: "fixture" },
+        createAdapter: () => fakeRun({ whoami: down, listDeployments: down }),
+      });
+      expect(reply.exitCode).toBe(5);
+      expect(reply.json.error).toMatchObject({ category: "provider", fix: "Check service status." });
+      expect(reply.json).not.toHaveProperty("authenticated");
+    });
+  }
+});
 
 describe("openpouch whoami", () => {
   it("reports anonymous when no key is configured", async () => {

@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
-import { chmod, link, lstat, mkdir, mkdtemp, open, readdir, rm, statfs, utimes } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { chmod, link, lstat, mkdir, mkdtemp, open, readdir, realpath, rm, statfs, utimes } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { existingPrivateDirectory, privateDirectory } from "./private-files.js";
 
 export const DATA_UPLOAD_BYTES = 25 * 1024 * 1024;
 export const DATA_TREE_BYTES = 5 * 1024 * 1024 * 1024;
@@ -78,6 +79,39 @@ export async function buildDataTarball(source: string, limits = { compressed: DA
       });
     });
   } finally { await rm(staging, { recursive: true, force: true }); }
+}
+
+function within(parent: string, child: string): boolean {
+  const part = relative(parent, child);
+  return part === "" || (part !== ".." && !part.startsWith(".." + sep) && !isAbsolute(part));
+}
+
+/** Keep all local placement checks ahead of any request that can pause writers.
+ * Resolve both views of the parent. A symlink can point into or out of a project.
+ * A caller may also deploy other folders, so never infer that an arbitrary path
+ * is outside every possible upload. */
+export async function backupDestination(cwd: string, env: Record<string, string | undefined>, app: string, input?: string): Promise<string> {
+  const project = await realpath(cwd);
+  const unsafe = () => new Error("choose a new private backup file outside the working folder");
+  if (input) {
+    if (/[\\/]$/.test(input) || /[\u0000-\u001f]/u.test(input)) throw unsafe();
+    const file = resolve(cwd, input);
+    const parent = dirname(file);
+    if (within(cwd, parent) || basename(input) === ".." || basename(input) === ".") throw unsafe();
+    const canonical = await realpath(parent);
+    if (within(project, canonical) || !(await lstat(parent)).isDirectory()) throw unsafe();
+    return join(canonical, basename(file));
+  }
+  const home = env["OPENPOUCH_HOME"] ?? homedir();
+  if (!isAbsolute(home) || within(cwd, join(home, ".openpouch"))) throw unsafe();
+  const base = join(await realpath(home), ".openpouch");
+  const backups = join(base, "backups");
+  if (within(project, base) || within(base, project)) throw unsafe();
+  if (!(await existingPrivateDirectory(base))) await privateDirectory(base);
+  if (!(await existingPrivateDirectory(backups))) await privateDirectory(backups);
+  const st = await lstat(backups);
+  if (!st.isDirectory() || (st.mode & 0o077) || await realpath(backups) !== backups) throw unsafe();
+  return join(backups, app + "-data.tgz");
 }
 
 /** Preflight before asking the server to stop writers. Stream into private

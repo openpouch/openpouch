@@ -179,6 +179,10 @@ export interface VerifyResult {
 }
 
 export interface InstantDeployResult {
+  /** Effective idle exemption on this owned Node revision, when reported. */
+  alwaysOn?: boolean;
+  /** An exact replacement applied an already effective cancellation. */
+  alwaysOnEnded?: true;
   id: string;
   slug: string;
   url: string;
@@ -228,6 +232,8 @@ export interface OwnedDeployment {
   revision?: string;
   /** The account-scoped app name can differ from the URL slug. */
   app?: string;
+  /** Optional owner-only idle exemption, independent of lifecycle state. */
+  alwaysOn?: boolean;
   /** Dynamic only: container lifecycle state. */
   runtimeStatus?: string;
 }

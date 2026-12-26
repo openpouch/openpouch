@@ -269,7 +269,7 @@ describe("deploySummary", () => {
     const s = deploySummary({ environment: "production", live: true, url: "https://x.test", smokePassed: true });
     expect(s).toContain("live");
     expect(s).toContain("https://x.test");
-    expect(s).toContain("responding correctly");
+    expect(s).toContain("expected status");
     assertPlain(s);
   });
   it("live but unhealthy flags the problem", () => {
@@ -322,11 +322,83 @@ describe("inspectSummary", () => {
   });
 });
 
+describe("status scope", () => {
+  const url = "https://preview.example.test";
+  const preview = { name: "shop", url, expiresAt: "2026-06-16T14:30:00Z" };
+  const env = { environment: "preview", url };
+  const limit = (s: string) => {
+    expect(s).toContain(url);
+    expect(s).toContain("Actions in the app were not tested.");
+    expect(s).not.toMatch(/is healthy|responding correctly|anyone you share|nothing else is needed|keeps working|working version/i);
+    assertPlain(s);
+  };
+
+  it("reports the status of the main page without endorsing an action", () => {
+    const s = verifySummary({ ...env, passed: true, checks: [{ passed: true, detail: "received 200" }] });
+    expect(s).toMatch(/main page.*expected status.*200/i);
+    limit(s);
+  });
+  it("reports the two statuses even when they differ and does not repeat the extra path", () => {
+    const s = verifySummary({ ...env, passed: true, checks: [
+      { passed: true, name: "GET / expects 200", detail: "received 200" },
+      { passed: true, name: "GET /private?test=sample expects 502", detail: "received 502" },
+    ] });
+    expect(s).toMatch(/main page.*200.*extra check.*502/i);
+    expect(s).not.toMatch(/private|sample|retry|recheck|good news/i);
+    limit(s);
+  });
+  it("does not claim that a page works when the expected response was an error", () => {
+    const s = verifySummary({ ...env, passed: true, checks: [{ passed: true, detail: "received 502" }] });
+    expect(s).toMatch(/expected status.*502/i);
+    expect(s).not.toMatch(/good news|retry|recheck/i);
+    limit(s);
+  });
+  it("accepts only whole numeric status details and never invents or repeats untrusted text", () => {
+    for (const detail of ["received 502 extra", "received 600", "received 099", "received 404\n", undefined]) {
+      const s = verifySummary({ ...env, passed: true, checks: [{ passed: true, detail }] });
+      expect(s).not.toMatch(/\d{3}|extra|undefined/);
+      expect(s).toContain("expected status");
+      limit(s);
+    }
+  });
+  it("keeps a failed check separate from an unknown action", () => {
+    const s = verifySummary({ ...env, passed: false, checks: [
+      { passed: true, detail: "received 200" }, { passed: false, detail: "received 502" },
+    ] });
+    expect(s).toMatch(/extra check.*502.*1 of 2.*same address/i);
+    expect(s).toMatch(/once.*read-only.*never repeat an app action/i);
+    expect(instantDeploySummary({ ...preview, health: "degraded", statusCode: 502 })).toMatch(/never repeat an app action/i);
+  });
+  it("describes a checked address in both handoffs for anonymous and saved previews", () => {
+    for (const ownership of ["anonymous", "account"] as const) {
+      limit(instantDeploySummary({ ...preview, ownership, health: "healthy" }));
+      limit(tellYourUser({ ...preview, ownership }));
+    }
+  });
+  it("retains the original link and backup warning for named previews and updates", () => {
+    for (const updated of [false, true]) {
+      const app = { name: "shop", updated };
+      for (const s of [instantDeploySummary({ ...preview, app }), tellYourUser({ ...preview, app })]) {
+        limit(s);
+        expect(s).toMatch(/same|usual/);
+        expect(s).toMatch(/server files/);
+      }
+    }
+  });
+  it("keeps the scope of provider and rollback checks explicit", () => {
+    for (const report of [deploySummary, rollbackSummary]) {
+      limit(report({ ...env, live: true, smokePassed: true }));
+      expect(report({ ...env, live: true, smokePassed: false })).not.toContain("expected status");
+      expect(report({ ...env, live: true })).not.toContain("expected status");
+    }
+  });
+});
+
 describe("verifySummary", () => {
-  it("passing is good news", () => {
+  it("reports a passed check when the status number is missing", () => {
     const s = verifySummary({ environment: "production", url: "https://x.test", passed: true, checks: [{ passed: true }] });
-    expect(s.toLowerCase()).toContain("good news");
-    expect(s).toContain("healthy");
+    expect(s).toContain("expected status");
+    expect(s).not.toContain("healthy");
     assertPlain(s);
   });
   it("failing names the reason and the ratio", () => {

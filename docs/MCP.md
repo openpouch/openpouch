@@ -1,8 +1,20 @@
 # MCP server specification — tool by tool
 
+## Check the original account
+
+**BUILT in this source.** `openpouch_whoami` and `openpouch_list` take empty arguments, operate in the client process profile and remain read only. The first text block contains the same summary as the JSON in the last block. Relay the outcome without identifiers. With `authenticated: false`, the tool did not consult an account. A rejected profile returns `isError` and category `auth`. It never exposes the host's account-creation hint. Stop in either case if a link should already exist. An authenticated empty list can belong to a different account. Confirm the full URL before any change. Never request a key or a private link in chat. [Decision steps](CLI.md#resume-with-the-owning-account).
+
+## Keep the reviewed idle behavior
+
+**BUILT in client 0.7.5.** On `openpouch_update` or `openpouch_deploy` with an app name, `alwaysOn: false` is ambiguous and returns a usage error without reading the project or uploading. It cannot release an existing exemption. To require the exemption on an eligible Node app send `alwaysOn: true` without a wait. To defer to the host omit the field only after checking the required behavior. Unnamed deployments remain compatible. Older clients may omit an explicit false value.
+
+For an existing link use `openpouch_list` then the reviewed `openpouch_update`. Responses include the same [optional fields](CLI.md#idle-setting-after-an-upload) as CLI JSON. Convey the result and any uncertainty to the owner. Never resend an accepted update or change the plan to make a warning disappear.
+
+During a name-only deployment, check the owning app list after the public capacity response. If the selected server is protected or does not report its idle setting, omission stops the upload before packaging with `error.preflight.reason` equal to `exact-required`. A private list failure, ambiguous target or conflicting folder must also stop the update. If the project has a previous preview, [check its saved identity and revision](CLI.md#a-name-after-a-previous-preview). A missing or mismatched handoff or a new name for that preview can stop the upload with `previous-link` and `uploaded: false`. An unused name may proceed on an open host for a new project. An unchanged name is never a substitute for the reviewed exact address and revision.
+
 For advice without deployment capabilities, see the [separate Preview Check server](../integrations/preview-check/README.md). It can explain public preview fit or read public capacity on request. The deployment inventory below is specific to `@openpouch/mcp`.
 
-The 0.7.4 source offers **19 tools**, including `openpouch_availability` and `openpouch_update`. The 0.4.0 npm package predates both. Check `tools/list` on the actual installed binary. See `packages/mcp/src/server.ts` for the source contract.
+The 0.7.5 source offers **19 tools**, including `openpouch_availability` and `openpouch_update`. The 0.4.0 npm package predates both. Check `tools/list` on the actual installed binary. See `packages/mcp/src/server.ts` for the source contract.
 
 A [feedback note](CLI.md#openpouch-feedback-text---json) is an optional CLI operation. MCP has no feedback or email tool. A hint in an error never confirms contact with support.
 
@@ -49,12 +61,12 @@ For `openpouch_update` use the [owned Node update procedure](CLI.md#waiting-for-
 | `openpouch_rollback` | `environment?` | `rollbackCommand` | anchor-commit redeploy, approval-gated |
 | `openpouch_whoami` | — | `whoamiCommand` | read-only account status (tier + usage), or anonymous; key from env/file, never echoed (B3, [ACCOUNTS.md](ACCOUNTS.md)) |
 | `openpouch_upgrade` | `plan: string` | `upgradeCommand` | On explicit request by the owner for this plan, request one private link if purchases are available. The tool can create a transaction. Never retry automatically. Only the human may pay. |
-| `openpouch_list` | — | `listCommand` | read-only: your own live instant-lane apps (name/kind/status/URL/expiry); needs an account key, anonymous → empty + signup pointer; never a token (D7) |
+| `openpouch_list` | — | `listCommand` | Lists live apps on this account. Anonymous callers get an empty list and [ownership guidance](#check-the-original-account). No capability token. |
 | `openpouch_delete` | `slug: string` | `deleteCommand` | Ends an owned app's URL. Match the exact slug and URL, check backups and get explicit permission. Never use as automatic quota recovery. |
 | `openpouch_list_approvals` | — | `approveCommand(undefined)` | list pending only — approving is not exposed |
-| `openpouch_data_push` | `app: string`, `dir: string` | `dataCommand(push)` | REPLACES the named app's persistent `/data` with the directory's contents (L13 migration/restore primitive) — server stops the app for the write, restarts health-gated (a SQLite file is never swapped under a running process); owner-only; file CONTENTS never in logs/results (counts/sizes only) |
-| `openpouch_data_pull` | `app: string`, `dest?: string` | `dataCommand(pull)` | downloads `/data` as a gzipped tar (the BACKUP primitive — no lock-in); owner-only; deliberately **no** `readOnlyHint` — it writes the local archive file |
-| `openpouch_data_ls` | `app: string` | `dataCommand(ls)` | cold inventory of `/data` (stops/resumes shared writers; no `readOnlyHint`) — names/sizes/timestamps only, never contents; the verify step after a push/migration |
+| `openpouch_data_push` | `app: string`, `dir: string` | `dataCommand(push)` | Get owner permission for a full replacement and shared writer stops. Upload a rehearsed offline directory. The compressed ceiling is 25 MiB and storage limits also apply. |
+| `openpouch_data_pull` | `app: string`, `dest?: string` | `dataCommand(pull)` | Cold snapshot to a fresh private file outside the working folder. The default is `~/.openpouch/backups/<app>-data.tgz` in this source. Keep local paths private. [Rehearse recovery](CLI.md#save-a-backup-and-test-recovery) separately. |
+| `openpouch_data_ls` | `app: string` | `dataCommand(ls)` | Cold inventory of names, sizes and timestamps. All three tools require the account key and permission to interrupt shared writers. None carries a read-only hint. |
 
 Signup and activation use the CLI and web. `openpouch_whoami` and `openpouch_list` are read-only. `openpouch_upgrade` requests a checkout URL. Payment requires a separate human decision. `openpouch_delete` has no interactive prompt or governed approval flow.
 
@@ -65,6 +77,10 @@ Match the requested URL, provider and service first. Set `environment` explicitl
 **Target arguments in 0.7.4.** Use `environment` on verify, logs and rollback. The server rejects unrecognized keys on these three tools, both governed deploy tools, inspect and plan before the handler runs. An `env` alias cannot select a service. Inspect and plan cover all mappings. The two governed deploy tools have fixed targets and take only optional `cwd`. Never replace a staging request with a production deploy. Hosted deploy and update have separate strict inputs where `env` is a map of application variables. A hosted project has no Git rollback.
 
 `environment` enum: `preview | production` — the two environments openpouch creates and governs; the MCP enum deliberately doesn't advertise other names an agent could pick but nothing produces (e.g. `staging`), R9.9. When **omitted**, the target is resolved from `deploy.manifest.json` via the same helper the CLI uses (`targetEnvironment`): `production` if the manifest has one, else the single mapped env (e.g. an instant-lane `preview`), else `preview` — so CLI and MCP defaults can't diverge (R9.8). It is **not** a hard `production` default.
+
+### Report the result of a check
+
+**Built in this source.** `openpouch_verify` forwards the [HTTP status result](CLI.md#what-a-successful-check-means). The first text block contains the summary and the following block includes the detailed checks. A successful result only establishes that the expected HTTP statuses matched. Even an intentionally expected error status can pass. Report any observed action failure separately. Never submit the action again as a check. Use a disposable local copy to test a change. Apply this reading to older clients too. No additional tools, arguments or calls.
 
 ### HTTP 502 after deployment
 
@@ -84,25 +100,42 @@ The example needs matching local revision evidence. A clean project or older ent
 - **Codex CLI / Cursor / Windsurf / others:** add a stdio MCP server with command `node <repo>/packages/mcp/bin/openpouch-mcp.js` in the client's MCP config.
 - **OpenClaw & harnesses without MCP preference:** the CLI is equivalent (`openpouch … --json`, same JSON, same exit codes) — see HARNESSES.md.
 
-## Smoke-test from any shell (no MCP client needed)
+## Check the installed tools without uploading a project
 
-Some harnesses cannot attach a new MCP server mid-session (reported independently by three agent harnesses, 2026-07-05) — that makes the MCP surface look untestable from their side. It isn't: the server speaks plain JSON-RPC over stdio, so ONE shell command proves the toolset and the no-approve guarantee without any MCP client:
-
-```sh
-( printf '%s\n' \
-    '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"0"}}}' \
-    '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'; sleep 2 ) \
-  | npx -y @openpouch/mcp 2>/dev/null \
-  | grep -o '"name":"openpouch_[a-z_]*"' | sort -u
-```
-
-The current build must return **19 distinct tool names**, including `openpouch_availability` and `openpouch_update`. It must contain no approval tool. The command above probes the published package. For this checkout use `npm run build:release` then `npm run test:artifacts` to validate the private binaries. Use the in-memory MCP test suite for actual tool execution.
-
-**Copy-safe one-liner** — the exact same probe with no line continuations. A copy/fetch step that drops the leading `(` of the multi-line form fails with `syntax error near unexpected token ')'` (seen in a real agent field run, 2026-07-12); this form survives any single-line copy:
+Use the [verified local installation](HARNESSES.md). With a POSIX shell and Node, run the whole block after installation. It launches only the named file, checks the version and matches all 19 tool names. It does not configure your agent, read your account or call any tools.
 
 ```sh
-( printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"0"}}}' '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'; sleep 2 ) | npx -y @openpouch/mcp 2>/dev/null | grep -o '"name":"openpouch_[a-z_]*"' | sort -u
+node - "$HOME/openpouch-tools-0.7.4/node_modules/.bin/openpouch-mcp" 0.7.4 <<'NODE'
+const {spawnSync} = require("node:child_process")
+const [file, version] = process.argv.slice(2)
+const input = [
+  {id: 1, method: "initialize", params: {protocolVersion: "2025-06-18", capabilities: {}, clientInfo: {name: "probe", version: "1"}}},
+  {method: "notifications/initialized"},
+  {id: 2, method: "tools/list", params: {}}
+].map(msg => JSON.stringify({jsonrpc: "2.0", ...msg}) + "\n").join("")
+const child = spawnSync(process.execPath, [file], {input, encoding: "utf8", timeout: 15000})
+try {
+  if (child.status !== 0) throw Error()
+  const rows = child.stdout.trim().split("\n").map(line => JSON.parse(line))
+  const info = rows.find(row => row.id === 1)?.result?.serverInfo
+  const tools = rows.find(row => row.id === 2)?.result?.tools
+  const expected = [
+    "availability", "data_ls", "data_pull", "data_push", "delete", "deploy",
+    "deploy_preview", "deploy_production", "init", "inspect", "list", "list_approvals",
+    "logs", "plan", "rollback", "update", "upgrade", "verify", "whoami"
+  ].map(name => "openpouch_" + name)
+  if (rows.length !== 2 || rows.some(r => r.jsonrpc !== "2.0" || "error" in r) ||
+      info.name !== "openpouch" || info.version !== version || tools.length !== 19 ||
+      expected.some(name => !tools.some(t => t.name === name))) throw Error()
+  console.log(version, "has 19 tools including availability and exact update")
+} catch {
+  console.error("Could not verify this installation. Stop and review the local version.")
+  process.exitCode = 1
+}
+NODE
 ```
+
+If this fails, stop and check the installation. A positive result covers that local file only. In the actual agent, confirm the matching server version and the tools allowed in that session. An allowlist, a different local profile or a pending reload can change what is visible. Never publish to a different address as a fallback. For a build from source, run `npm run build:release` then `npm run test:artifacts` in the checkout.
 
 ## Live verification (2026-06-12)
 

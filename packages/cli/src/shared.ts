@@ -143,6 +143,20 @@ export function errorResult(
   };
 }
 
+/** For ownership reads the operator must confirm their original profile before any other step. */
+export function accountReadFailure(e: unknown): CommandResult {
+  if (!isProviderApiError(e)) throw e;
+  if (e.category !== "auth") return errorResult(EXIT.PROVIDER, e.category, e.message, e.fix);
+  return errorResult(
+    EXIT.AUTH,
+    "auth",
+    "The service did not accept this account access.",
+    "Stop. Have the owner check the owning account and the selected profile privately. " +
+      "Use openpouch whoami, then match the original link with openpouch list. " +
+      "Keep keys out of chat. Do not create a replacement account or app.",
+  );
+}
+
 export type ManifestLoad =
   | { status: "missing" }
   | { status: "invalid"; errors: string[] }

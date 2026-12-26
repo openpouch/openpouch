@@ -24,6 +24,7 @@ function mockRunAdapter() {
   };
   return {
     ...base,
+    listDeployments: async () => [],
     availability: async () => ({ ok: true, version: 1, scope: "new", anonymous: true,
       static: "open", build: "open", dynamic: "open", supportsExactUpdate: true }),
     instantDeploy: async (_tarball: Uint8Array, opts?: { projectHint?: string }) => ({
@@ -1148,6 +1149,108 @@ describe("exact updates via CLI", () => {
     return { ctx, calls };
   }
 
+  describe("idle handoff", () => {
+    const node = async (change: object, pinned?: boolean) => {
+      const current = { ...item, app: "studio", kind: "dynamic", expiresAt: "2099-01-02T03:04:05.000Z", alwaysOn: pinned };
+      const f = await setup([current], { kind: "dynamic", ...change });
+      await writeFile(join(f.ctx.cwd, "server.js"), "// isolated Node fixture");
+      return f;
+    };
+    it.each([
+      { previous: false, value: true, required: true, phrase: "will stay awake when idle" },
+      { previous: true, value: true, required: false, phrase: "will stay awake when idle" },
+      { previous: false, value: false, required: false, phrase: "can sleep when idle" },
+    ])("reports confirmed behavior after one upload %#", async ({ previous, value, required, phrase }) => {
+      const { ctx, calls } = await node({ alwaysOn: value }, previous);
+      const result = await run(required ? [...args, "--always-on"] : args, ctx);
+      expect(result.exitCode).toBe(0);
+      const out = JSON.parse(result.output);
+      expect(out).toMatchObject({ ok: true, updated: true, url, alwaysOn: value });
+      expect(out).not.toHaveProperty("alwaysOnEnded");
+      expect(out.summary).toContain(phrase);
+      expect(out.tellYourUser).toContain(phrase);
+      expect(calls).toHaveLength(1);
+    });
+    it.each([undefined, false])("explains an effective end when the current flag is %s", async alwaysOn => {
+      const { ctx, calls } = await node({ alwaysOn, alwaysOnEnded: true }, true);
+      const out = JSON.parse((await run(args, ctx)).output);
+      expect(out.alwaysOnEnded).toBe(true);
+      if (alwaysOn === undefined) expect(out).not.toHaveProperty("alwaysOn");
+      else expect(out.alwaysOn).toBe(false);
+      for (const message of [out.summary, out.tellYourUser]) {
+        expect(message).toContain("Always-on ended");
+        expect(message).toContain("can sleep when idle");
+        expect(message).not.toMatch(/paid|refund|purchased|billed/i);
+      }
+      expect(calls).toHaveLength(1);
+      expect(JSON.parse(await readFile(join(ctx.cwd, "deploy.evidence.json"), "utf8")).deployments[0].revision).toBe("b".repeat(32));
+    });
+    it.each([
+      { reply: { alwaysOn: true, alwaysOnEnded: true } },
+      { reply: { alwaysOn: "UNTRUSTED" } },
+      { reply: { alwaysOnEnded: "UNTRUSTED" } },
+      { reply: { alwaysOn: false, alwaysOnEnded: false } },
+      { reply: { alwaysOn: false } },
+      { reply: { alwaysOn: null } },
+      { reply: {} },
+      { reply: { alwaysOn: false, alwaysOnEnded: true }, required: true },
+      { reply: {}, required: true },
+      { reply: { alwaysOn: false }, required: true },
+      { reply: { alwaysOnEnded: true }, previous: false },
+    ])("does not interpret missing or conflicting acknowledgements as a confirmed setting %#", async ({ reply, required, previous }) => {
+      const { ctx, calls } = await node(reply, previous ?? true);
+      const result = await run(required ? [...args, "--always-on"] : args, ctx);
+      const out = JSON.parse(result.output);
+      expect(result.exitCode).toBe(0);
+      expect(out).toMatchObject({ ok: true, url, idleSettingUnverified: true });
+      expect(out).not.toHaveProperty("alwaysOn");
+      expect(out).not.toHaveProperty("alwaysOnEnded");
+      expect(result.output).not.toContain("UNTRUSTED");
+      expect(out.summary).toContain("idle setting is unconfirmed");
+      expect(out.tellYourUser).toContain("Do not redeploy");
+      expect(calls).toHaveLength(1);
+    });
+    it("keeps an unrelated legacy reply compatible", async () => {
+      const { ctx } = await node({});
+      const out = JSON.parse((await run(args, ctx)).output);
+      expect(out.ok).toBe(true);
+      for (const key of ["alwaysOn", "alwaysOnEnded", "idleSettingUnverified"]) expect(out).not.toHaveProperty(key);
+    });
+    it("includes the effective setting in the terminal output", async () => {
+      const { ctx } = await node({ alwaysOn: true }, true);
+      const result = await run(args.filter(arg => arg !== "--json"), ctx);
+      expect(result.output).toContain("will stay awake when idle");
+    });
+    it("avoids a second write after a degraded probe", async () => {
+      const { ctx, calls } = await node({ alwaysOn: true }, true);
+      ctx.env["OPENPOUCH_INSTANT_SMOKE_TIMEOUT_MS"] = "1";
+      ctx.probeUrl = async () => ({ healthy: false, status: 502, detail: "retry health only" });
+      const out = JSON.parse((await run(args, ctx)).output);
+      expect(out).toMatchObject({ alwaysOn: true, healthStatus: "degraded" });
+      expect(out).not.toHaveProperty("tellYourUser");
+      expect(calls).toHaveLength(1);
+    });
+    it("reports the name-based owner response without inferring an exact target", async () => {
+      const { ctx, calls } = await node({ alwaysOn: true }, false);
+      const out = JSON.parse((await run(["deploy", ".", "--app", "studio", "--json"], ctx)).output);
+      expect(out).toMatchObject({ url, alwaysOn: true });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).not.toHaveProperty("alwaysOn");
+    });
+    it.each([
+      { app: "another" }, { id: "another" }, { url: "https://another.example" },
+      { status: "queued" }, { kind: "static" }, { ownership: "anonymous" },
+      { revision: undefined }, { kind: undefined }, { alwaysOnEnded: true },
+    ])("ignores unsupported owner metadata on an ordinary reply %#", async change => {
+      const { ctx, calls } = await node({ alwaysOn: true, ...change }, false);
+      const out = JSON.parse((await run(["deploy", ".", "--app", "studio", "--json"], ctx)).output);
+      expect(out).not.toHaveProperty("alwaysOn");
+      expect(out).not.toHaveProperty("alwaysOnEnded");
+      expect(calls).toHaveLength(1);
+      expect(out.summary).not.toContain("will stay awake when idle");
+    });
+  });
+
   it.each(["wrong-owner-link", "different-origin", "no-id", "no-url", "other-provider", "extra-environment", "empty"])(
     "stops an exact update before upload when the local manifest shows %s", async (reason) => {
       const { ctx, calls } = await setup();
@@ -1354,6 +1457,64 @@ describe("openpouch availability", () => {
 });
 
 describe("local files and public previews", () => {
+  it.each(["default", "nested", "staging", "legacy", "unrelated"])(
+    "backup receipt and public file selection for %s files", async kind => {
+      const { dataCommand } = await import("../src/commands/data.js");
+      const { rm } = await import("node:fs/promises");
+      const root = await mkdtemp(join(tmpdir(), "op-backup-proof-"));
+      const cwd = join(root, "public");
+      const home = join(root, "home");
+      const captures: Uint8Array[] = [];
+      const mock = mockRunAdapter();
+      const adapter = {
+        ...mock,
+        dataPush: async () => { throw new Error("unexpected push"); },
+        dataList: async () => { throw new Error("unexpected inventory"); },
+        dataPull: async () => Buffer.from("sample private copy"),
+        instantDeploy: async (bytes: Uint8Array) => {
+          captures.push(bytes);
+          const { id, slug, url, status, expiresAt } = await mock.instantDeploy(bytes);
+          return { id, slug, url, status, expiresAt, ownership: "account" };
+        },
+      };
+      const ctx = { cwd, env: { OPENPOUCH_HOME: home, OPENPOUCH_API_KEY: "fixture" }, createAdapter: () => adapter, probeUrl: healthyProbe };
+      try {
+        await mkdir(home);
+        await mkdir(cwd);
+        await writeFile(join(cwd, "index.html"), "public");
+        const pulled = await dataCommand(ctx, "pull", "shop");
+        expect(pulled.exitCode).toBe(0);
+        const folder = kind === "staging" ? ".openpouch-backup-inprogress" : "downloads";
+        const legacy = kind === "nested" || kind === "staging";
+        if (kind !== "default") {
+          await mkdir(join(cwd, folder));
+          const name = kind === "nested" ? "Shop-DATA.TGZ" : kind === "staging" ? "download" : kind === "legacy" ? "shop-data.tgz" : "font.tgz";
+          await writeFile(kind === "legacy" ? join(cwd, name) : join(cwd, folder, name), "sample");
+        }
+        const res = await instantCommand(ctx, ".");
+        const entries = captures.flatMap(data => execFileSync("tar", ["-tzf", "-"], { input: data, encoding: "utf8" }).trim().split("\n").map(p => p.replace(/^\.\//, "")));
+        expect(entries).not.toContain("shop-data.tgz");
+        expect(await readFile(String(pulled.json.file), "utf8")).toBe("sample private copy");
+        if (kind === "default" || kind === "staging") {
+          const selected = kind === "default" ? dirname(String(pulled.json.file)) : join(cwd, folder);
+          const before = captures.length;
+          await writeFile(join(selected, "private.txt"), "also private");
+          expect((await instantCommand(ctx, selected)).exitCode).toBe(2);
+          expect(captures).toHaveLength(before);
+        }
+        expect(String(pulled.json.file)).toBe(join(await realpath(home), ".openpouch", "backups", "shop-data.tgz"));
+        if (legacy || kind === "legacy") {
+          expect(res.exitCode).toBe(2);
+          expect(captures).toHaveLength(0);
+          expect(String((res.json.error as { fix: string }).fix)).toContain("backup");
+        } else {
+          expect(res.exitCode).toBe(0);
+          expect(entries.sort()).toEqual(kind === "default" ? ["index.html"] : ["downloads/font.tgz", "index.html"]);
+        }
+      } finally { await rm(root, { force: true, recursive: true }); }
+    },
+  );
+
   it("omits installed agents and entire skill bundles, retaining unrelated public folders", async () => {
     const cwd = await tmpProject("preview");
     const local = [".heRmes/skills/demo/SKILL.md", ".openclaw/config.json", ".gemini/settings.json",
@@ -1721,8 +1882,142 @@ describe("before the archive", () => {
     expect(events).toEqual(["owner"]);
     await unchanged(cwd,home);
   });
-  it("preserves ordinary name-based redeploys when that account has a live server and new places are full",async()=>{
-    const {ctx,events}=await fixture(capacity,[existing]);
+  describe("same project link", () => {
+    async function restore(cwd: string, variant="complete") {
+      const row = { provider:"openpouch-run", serviceId:existing.id, url:existing.url };
+      const last = { id:existing.id, environment:"preview", provider:row.provider, status:"live",
+        deployedAt:"2026-07-01T12:00:00Z", url:row.url, kind:"dynamic", revision:existing.revision };
+      if (variant!=="evidence-only") await writeFile(join(cwd,"deploy.manifest.json"),
+        JSON.stringify({version:0,project:{name:"studio"},env:[],environments:{preview:row,...variant==="mixed"?{production:{provider:"vercel"}}:{}}}));
+      if (variant!=="manifest-only") await writeFile(join(cwd,"deploy.evidence.json"),
+        JSON.stringify({version:0,deployments:[{...last,...variant==="older"?{revision:undefined}:variant==="split"?{url:"https://another.invalid"}:{}}]}));
+    }
+    const plain={...existing,alwaysOn:false};
+    const unknown={...existing,app:undefined};
+    it.each([
+      ["older",[unknown]], ["complete",[unknown]], ["complete",[]], ["manifest-only",[]], ["evidence-only",[]],
+      ["mixed",[plain]], ["complete",[{...plain,supportsExactUpdate:false}]],
+      ["split",[plain]], ["complete",[{...plain,app:"elsewhere"}]],
+      ["complete",[{...plain,slug:"other",id:"other",url:"https://other.example"}]],
+      ["complete",[{...plain,revision:"c".repeat(32)}]], ["complete",[{...plain,revision:undefined}]],
+      ["complete",[{...plain,url:"https://studio-123.example"}]], ["older",[plain]],
+    ] as const)("never forks or replaces a different recorded preview %#",async(variant,list)=>{
+      const t=await fixture({...capacity,dynamic:"open"},list);
+      await restore(t.cwd,variant);
+      const old=await readFile(join(t.cwd,variant==="evidence-only"?"deploy.evidence.json":"deploy.manifest.json"),"utf8");
+      const out=await instantCommand(t.ctx,".",{app:"studio"});
+      expect(out.exitCode).toBe(5);
+      expect(out.json.error).toMatchObject({preflight:{uploaded:false,reason:"previous-link"}});
+      expect(out.json.summary).toContain("--update-only");
+      expect(out.json.summary).toContain("openpouch_update");
+      expect(out.json.summary).toContain("openpouch list --json");
+      expect(out.json.summary).not.toContain("studio-123");
+      expect(out.json).not.toHaveProperty("suggestedCommand");
+      expect(t.events).not.toContain("ordinary");
+      expect(t.events).not.toContain("exact");
+      expect(await readFile(join(t.cwd,variant==="evidence-only"?"deploy.evidence.json":"deploy.manifest.json"),"utf8")).toBe(old);
+    });
+    it.each(["full","open"])("keeps the original source and shows the review path at %s capacity",async dynamic=>{
+      const t=await fixture({...capacity,dynamic},[existing]);
+      await restore(t.cwd);
+      const out=await instantCommand(t.ctx,".",{app:"studio"});
+      expect(out.json.error).toMatchObject({preflight:{uploaded:false,reason:"exact-required"}});
+      for(const field of ["openpouch_list","openpouch_update","--app","--update-only","--if-revision","ifRevision","sessions"])
+        expect(out.json.summary).toContain(field);
+      expect(t.events).toEqual(["public","owner"]);
+    });
+    it.each(["claim","history"])("rejects a separate source folder with %s",async variant=>{
+      const t=await fixture({...capacity,dynamic:"open"},[]);
+      const folder=join(t.cwd,"artifact");
+      await mkdir(folder);
+      await writeFile(join(folder,"index.html"),"<p>demo</p>");
+      if(variant==="history") await restore(folder);
+      else {
+        await mkdir(join(folder,".openpouch"),{mode:0o700});
+        await writeFile(join(folder,".openpouch","claim.json"),"{}",{mode:0o600});
+      }
+      const out=await instantCommand(t.ctx,"artifact",{app:"studio"});
+      expect(out.exitCode).not.toBe(0);
+      expect(out.json.summary).toContain("separate project");
+      expect(out.json.summary).not.toContain("Keep --update-only");
+      expect(t.events).toEqual([]);
+    });
+    it("still lets a confirmed matching app replace its own version",async()=>{
+      const t=await fixture({...capacity,dynamic:"open"},[plain]);
+      await restore(t.cwd);
+      expect((await instantCommand(t.ctx,".",{app:"studio"})).exitCode).toBe(0);
+      expect(t.events).toEqual(["public","owner","ordinary"]);
+    });
+    it("checks a stable project again after the owner lookup",async()=>{
+      const list=[plain], t=await fixture({...capacity,dynamic:"open"},list);
+      await restore(t.cwd);
+      const create=t.ctx.createAdapter!;
+      t.ctx.createAdapter=(...args)=>({...create(...args), listDeployments:async()=>{
+        await writeFile(join(t.cwd,"deploy.evidence.json"),"{}");
+        return list;
+      }});
+      const out=await instantCommand(t.ctx,".",{app:"studio"});
+      expect(out.json.error).toMatchObject({preflight:{uploaded:false,reason:"files-changed"}});
+      expect(t.events).toEqual(["public"]);
+    });
+    it("a reviewed exact update can name an older unnamed deployment",async()=>{
+      const t=await fixture({...capacity,dynamic:"open"},[unknown]);
+      await restore(t.cwd,"older");
+      expect((await instantCommand(t.ctx,".",{app:"studio",updateOnly:existing.slug,ifRevision:existing.revision})).exitCode).toBe(0);
+      expect(t.events).toEqual(["owner","exact"]);
+    });
+  });
+  describe("idle handoff with earlier servers", () => {
+    it.each(["open", "full"])("stops a name-only update with unknown protection at %s capacity", async dynamic => {
+      const t = await fixture({ ...capacity, dynamic }, [existing]);
+      const out = await instantCommand(t.ctx, ".", { app: "studio" });
+      expect(out.exitCode).toBe(5);
+      expect(out.json.error).toMatchObject({ preflight: { uploaded: false, reason: "exact-required" } });
+      expect(out.json.summary).toContain("--update-only");
+      expect(t.events).toEqual(["public","owner"]);
+      await unchanged(t.cwd,t.home);
+    });
+    it.each([true, null, "true", 1])("requires an exact target before risking an implicit release %#", async alwaysOn => {
+      const t = await fixture({ ...capacity, dynamic: "open" }, [{ ...existing, alwaysOn }]);
+      const out = await instantCommand(t.ctx, ".", { app: "studio" });
+      expect(out.json.error).toMatchObject({ preflight: { uploaded: false, reason: "exact-required" } });
+      expect(t.events).toEqual(["public","owner"]);
+      await unchanged(t.cwd,t.home);
+    });
+    it.each(["throw", null, [existing,existing], [{...existing,kind:undefined}], [{...existing,url:"https://another.invalid"}]].map(rows => ({rows})))(
+      "stops when owner or identity cannot be checked on an open host %#", async ({rows}) => {
+        const t = await fixture({ ...capacity, dynamic:"open" }, rows);
+        const out = await instantCommand(t.ctx, ".", { app: "studio" });
+        expect(out.json.error).toMatchObject({ preflight:{ uploaded:false } });
+        expect(t.events).toEqual(["public","owner"]);
+        await unchanged(t.cwd,t.home);
+      });
+    it("does not overwrite an existing server with a static build by name", async () => {
+      const t = await fixture({ ...capacity, dynamic:"open" }, [{ ...existing, alwaysOn:true }]);
+      await mkdir(join(t.cwd,"dist"));
+      await writeFile(join(t.cwd,"dist","index.html"),"static");
+      const out = await instantCommand(t.ctx, "dist", { app: "studio" });
+      expect(out.json.error).toMatchObject({ preflight:{ uploaded:false, reason:"different-kind" } });
+      expect(t.events).toEqual(["public","owner"]);
+      await unchanged(t.cwd,t.home);
+    });
+    it.each([{ rows: [] }, { rows: [{ ...existing, alwaysOn:false }] }])("leaves a new name or confirmed ordinary app available %#", async ({ rows }) => {
+      const t = await fixture({ ...capacity, dynamic:"open" }, rows);
+      const out = await instantCommand(t.ctx, ".", { app: "studio" });
+      expect(out.exitCode).toBe(0);
+      expect(t.events).toEqual(["public","owner","ordinary"]);
+    });
+    it("allows an explicit protection request at the original name", async () => {
+      const t = await fixture({ ...capacity, dynamic:"open" }, [existing]);
+      const out = await instantCommand(t.ctx, ".", { app:"studio", alwaysOn:true });
+      expect(out.exitCode).toBe(0);
+      expect(out.json).toMatchObject({ idleSettingUnverified:true });
+      expect(t.events).toEqual(["public","owner","ordinary"]);
+    });
+  });
+
+  it("preserves ordinary name-based redeploys when the live server is confirmed unprotected and new places are full",async()=>{
+    const {ctx,events}=await fixture(capacity,[{...existing,alwaysOn:false}]);
     expect((await instantCommand(ctx,".",{app:"studio"})).exitCode).toBe(0);
     expect(events).toEqual(["public","owner","ordinary"]);
   });

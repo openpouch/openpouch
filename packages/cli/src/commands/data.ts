@@ -13,12 +13,12 @@ import {
   type CommandResult,
 } from "../shared.js";
 import { dataSummary } from "../summary.js";
-import { buildDataTarball, saveDataBackup } from "../data-files.js";
+import { backupDestination, buildDataTarball, saveDataBackup } from "../data-files.js";
 
 /**
  * `openpouch data <push|pull|ls> <app> [dir|dest]` — the L13 data channel for a
- * named app's persistent /data volume. This is what makes migrations (and
- * backups) fully agent-autonomous: `push` replaces the volume's contents with a
+ * named app's persistent /data volume. A download proves only that bytes were
+ * saved. A separate `push` replaces the volume's contents with a
  * local directory (the server stops the container for the write and restarts it
  * health-gated), `pull` downloads the volume as a .tgz (the backup primitive),
  * `ls` lists names/sizes only. Owner-key-gated; file CONTENTS are customer data
@@ -30,7 +30,7 @@ export async function dataCommand(ctx: CliContext, verb?: string, app?: string, 
       EXIT.USAGE,
       "usage",
       `usage: openpouch data <push|pull|ls> <app> [dir|dest]`,
-      "Examples: `openpouch data push my-shop ./data-export` · `openpouch data pull my-shop backup.tgz` · `openpouch data ls my-shop`.",
+      "Examples: `openpouch data push my-shop ./data-export` · `openpouch data pull my-shop` · `openpouch data ls my-shop`.",
     );
   }
   if (app === undefined || app === "") {
@@ -69,7 +69,7 @@ export async function dataCommand(ctx: CliContext, verb?: string, app?: string, 
     }
 
     if (verb === "pull") {
-      const dest = resolve(ctx.cwd, pathArg !== undefined && pathArg !== "" ? pathArg : `${app}-data.tgz`);
+      const dest = await backupDestination(ctx.cwd, ctx.env, app, pathArg);
       const bytes = await saveDataBackup(dest, async () => {
         if (adapter.dataPullStream) return adapter.dataPullStream(app);
         const buffered = await adapter.dataPull!(app);
@@ -111,6 +111,6 @@ export async function dataCommand(ctx: CliContext, verb?: string, app?: string, 
       return errorResult(e.category === "auth" ? EXIT.AUTH : EXIT.PROVIDER, e.category, e.message, e.fix);
     }
     return errorResult(EXIT.MANIFEST, "env", `Data transfer did not complete: ${(e as Error).message}`,
-      "Use an offline export of regular files and a new writable backup path. Existing remote data is unchanged when local packing fails; recheck the app after a server error.");
+      "Use an offline export of regular files and a new private backup file outside the working folder. Existing remote data is unchanged when local packing fails; recheck the app after a server error.");
   }
 }

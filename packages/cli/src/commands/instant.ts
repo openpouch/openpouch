@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
-import { lstat, readdir, stat } from "node:fs/promises";
-import { basename, join, posix, resolve } from "node:path";
-import { checkedAvailability, startupIssue, type Availability, type PreviewCapacity, type RunAdapter } from "@openpouch/adapter-run";
+import { lstat, readdir, realpath, stat } from "node:fs/promises";
+import { basename, join, posix, resolve, sep } from "node:path";
+import { checkedAvailability, startupIssue, type Availability, type InstantDeployResult, type PreviewCapacity, type RunAdapter } from "@openpouch/adapter-run";
 import {
   appendDeployment,
   resumeCli,
@@ -116,7 +116,16 @@ function localContext(entries: string[], path: string): "workspace" | "skill" | 
   if (names.has("skill.md") && !/^\.well-known\/skills\/[a-z0-9][a-z0-9-]*$/.test(path)) return "skill";
 }
 
+function privateBackup(name: string): boolean {
+  return name.endsWith("-data.tgz") || name.startsWith(".openpouch-backup-");
+}
+
 async function selectUpload(root: string, envFile?: string) {
+  // A user can select the storage directory itself, bypassing normal exclusions.
+  const parts = (await realpath(root)).toLowerCase().split(sep);
+  if (parts.some(privateBackup) || parts.some((p, i) => p === ".openpouch" && parts[i + 1] === "backups")) {
+    throw new Error("private backup directory");
+  }
   const members: string[] = [];
   const metadata = new Map<string, string>();
   const dotenv: string[] = [];
@@ -137,6 +146,7 @@ async function selectUpload(root: string, envFile?: string) {
     for (const entry of entries) {
       const file = relative ? `${relative}/${entry.name}` : entry.name;
       const name = entry.name.toLowerCase();
+      if (privateBackup(name)) throw new Error("private data backup");
       if (isDotenvName(name)) { dotenv.push(`./${file}`); continue; }
       if (LOCAL_ONLY.has(name) || (!relative && ROOT_OUTPUT.has(name)) || /^\.write-[a-f0-9]{32}$/.test(name)) continue;
       if (/[\u0000-\u001f\\\ufffd]/u.test(entry.name)) throw new Error("ambiguous path");
@@ -213,7 +223,7 @@ async function gitCommitForDeploy(cwd: string): Promise<string | undefined> {
 }
 
 type PreviewLane = "static" | "build" | "dynamic";
-type StopReason = Exclude<PreviewCapacity, "open"> | "account-required" | "different-kind" | "unknown" | "check-owner" | "files-changed" | "cancelled" | "timeout";
+type StopReason = Exclude<PreviewCapacity, "open"> | "account-required" | "different-kind" | "previous-link" | "exact-required" | "unknown" | "check-owner" | "files-changed" | "cancelled" | "timeout";
 
 /** Match the Linux host's classification order using only members selected
  * for the tarball. Never run npm or probe paths from package.json. */
@@ -234,6 +244,10 @@ async function predictLane(dir: string, members: readonly string[]): Promise<Pre
   return present(pkg.scripts?.["build"]) ? "build" : "static";
 }
 
+// undefined means there is no prior OpenPouch preview. An incomplete
+// handoff (null) cannot be treated as permission to create a different URL.
+type PriorPreview = { id: string; url: string; revision: string } | null | undefined;
+
 function beforeUpload(lane: PreviewLane, reason: StopReason, canWait = false): CommandResult {
   const label = { static: "static sites", build: "static builds", dynamic: "Node.js apps" }[lane];
   const message = {
@@ -247,12 +261,20 @@ function beforeUpload(lane: PreviewLane, reason: StopReason, canWait = false): C
     cancelled: "The capacity check was cancelled.",
     timeout: "No opening was confirmed within the requested wait budget.",
     "different-kind": "The selected folder would change the type of the existing app.",
+    "previous-link": "This project has an earlier OpenPouch preview. A name alone could create another URL or replace the wrong version.",
+    "exact-required": "Updating by name could remove an existing idle exemption.",
     "check-owner": "I could not confirm an existing app with this name on the account."
   }[reason];
   // This is a local capability, never advice copied from a response body.
   const optional = canWait && lane === "dynamic" && (reason === "busy" || reason === "full");
+  const review = "On the original account, use openpouch list --json or openpouch_list. Match the entire URL, project and live revision. Require supportsExactUpdate. " +
+    "For an authorized update keep the original settings and use --app NAME --update-only SLUG or openpouch_update with app and slug. " +
+    "Only if local revision evidence is missing, review the live source with its owner first and supply --if-revision or ifRevision. " +
+    "Keep history. Stop on conflict or active or unknown game sessions. Back up files first.";
   const keep = optional ? "With permission for this new preview, keep the same folder and options. A single deploy can check capacity first with --wait-for-capacity 120 or MCP waitForCapacitySeconds=120 (1 to 900 seconds). No place is reserved. Never repeat an uncertain upload." :
     reason === "files-changed" ? "Wait for local changes to finish and review the folder again." :
+    reason === "previous-link" ? review + " For a separate new URL, get approval and use a separate reviewed project folder." :
+    reason === "exact-required" ? review + " Explicitly require always-on if the app must stay awake." :
     reason === "different-kind" ? "Check the original project and folder. Keep --app and --update-only." :
     reason === "check-owner" || reason === "account-required" ? "Check the owning account and the intended address before trying again." :
     "Check openpouch availability later. For an existing link, verify ownership and use --update-only.";
@@ -267,7 +289,7 @@ function beforeUpload(lane: PreviewLane, reason: StopReason, canWait = false): C
 /** Only an ordinary creation or name-based deployment uses this snapshot.
  * An update at a specific URL has its own independent account/revision guard. */
 async function checkNewPreview(ctx: CliContext, adapter: Partial<RunAdapter>, lane: PreviewLane,
-  authenticated: boolean, app: string | undefined, admission?: Admission): Promise<CommandResult | undefined> {
+  authenticated: boolean, app: string | undefined, admission?: Admission, requiresIdle = false, previous?: PriorPreview): Promise<CommandResult | undefined> {
   let state: Availability;
   try {
     const reader = makeAdapter(ctx, "openpouch-run", ANONYMOUS_KEY) as RunAdapter;
@@ -280,29 +302,40 @@ async function checkNewPreview(ctx: CliContext, adapter: Partial<RunAdapter>, la
   }
   if (!authenticated && !state.anonymous) return beforeUpload(lane, "account-required");
   const capacity = state[lane];
-  if (capacity === "open") return;
-  if (capacity === "full" && app && authenticated) {
-    // At a full new-app ceiling an ordinary replacement may still fit.
-    // Preserve the name-based API. Never infer a name from a folder or URL.
+  if (capacity === "open" && (!app || !authenticated)) return;
+  if ((capacity === "full" || capacity === "open") && app && authenticated) {
+    // Older servers omit idle metadata and can drop a reservation when
+    // replacing by name. Check the owner even when new capacity is open.
     try {
       if (!adapter.listDeployments) return beforeUpload(lane, "check-owner");
       const owned = await adapter.listDeployments();
       const matches = owned.filter(item => item.app === app);
       const item = matches[0];
+      if (previous !== undefined && (!previous || !item || item.id !== previous.id || item.slug !== previous.id ||
+          item.url !== previous.url || item.revision !== previous.revision || item.supportsExactUpdate !== true)) {
+        return beforeUpload(lane, "previous-link");
+      }
+      if (!item && capacity === "open") return;
       if (matches.length > 1) return beforeUpload(lane, "check-owner");
-      if (item && item.status === "live" && Date.parse(item.expiresAt) > Date.now()) {
-        if (typeof item.slug !== "string" || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(item.slug) ||
+      if (item) {
+        if (item.status !== "live" || !(Date.parse(item.expiresAt) > Date.now()) ||
+            typeof item.slug !== "string" || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(item.slug) ||
             item.id !== item.slug || typeof item.url !== "string" || !item.url.startsWith("https://" + item.slug + ".") ||
             new URL(item.url).origin !== item.url || owned.some(other => other !== item &&
               (other.id === item.id || other.slug === item.slug || other.url === item.url))) {
           return beforeUpload(lane, "check-owner");
         }
-        if (item.kind === (lane === "dynamic" ? "dynamic" : "static")) return;
+        if (item.kind !== (lane === "dynamic" ? "dynamic" : "static")) return beforeUpload(lane, "different-kind");
+        if (item.kind === "dynamic" && !requiresIdle && item.alwaysOn !== false) {
+          return beforeUpload(lane, "exact-required");
+        }
+        return;
       }
     } catch {
       return beforeUpload(lane, "check-owner");
     }
   }
+  if (capacity === "open") return beforeUpload(lane, "check-owner");
   return beforeUpload(lane, capacity, !!admission && admission.waitForCapacitySeconds === undefined &&
     (capacity === "busy" || capacity === "full") && !!admission.offerWait && await admission.offerWait() &&
     !admission.signal?.aborted);
@@ -487,7 +520,8 @@ async function updateFiles(cwd: string, dir: string): Promise<string> {
 }
 
 function updateStopped(reason: "cancelled" | "timeout" | "disabled" | "unavailable" | "unknown" | "files-changed" | "check-owner"): CommandResult {
-  const hint = "Keep the original address, --app, --update-only and reviewed revision. Check the owning account and the local handoff. Never switch to a new deployment or change only the revision.";
+  const hint = (reason === "files-changed" ? "Review the folder and move private backups outside every upload. " : "") +
+    "Keep the original address, --app, --update-only and reviewed revision. Check the owning account and the local handoff. Never switch to a new deployment or change only the revision.";
   const message = {
     timeout: "The update could not be admitted within the requested wait.",
     cancelled: "The update check was cancelled.",
@@ -524,6 +558,44 @@ function planRefusal(
     if (/^openpouch-run 429: you already have \d+ live deployment\(s\); the (?:free|starter|pro) tier allows \d+$/.test(message))
       return "This account has reached its live app limit.";
   }
+}
+
+// Keep the receipt distinct from billing, health and identity. Newer hosts
+// can confirm the idle behavior, older ones may supply only an end marker.
+function idleReceipt(
+  result: InstantDeployResult, requested: boolean, previous: boolean | undefined, exact: boolean,
+  authenticated: boolean, app: string | undefined, node: boolean,
+): { fields: { alwaysOn?: boolean; alwaysOnEnded?: true; idleSettingUnverified?: true }; note: string } {
+  const absent = { fields: {}, note: "" };
+  const unknown = {
+    fields: { idleSettingUnverified: true as const },
+    note: " The idle setting is unconfirmed. Check the original account and link privately. Do not redeploy to check.",
+  };
+  if (!authenticated || result.ownership !== "account") return absent;
+  const relevant = requested || previous === true;
+  if (!node || result.kind !== "dynamic" || result.status !== "live" || result.app !== app ||
+      !validRevision(result.revision) || typeof result.slug !== "string" ||
+      !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(result.slug) || result.id !== result.slug ||
+      result.claimUrl !== undefined || result.claimToken !== undefined || typeof result.url !== "string" ||
+      !result.url.startsWith(`https://${result.slug}.`)) return relevant ? unknown : absent;
+  try {
+    if (new URL(result.url).origin !== result.url) return relevant ? unknown : absent;
+  } catch { return relevant ? unknown : absent; }
+
+  const { alwaysOn, alwaysOnEnded } = result;
+  if (alwaysOn !== undefined && typeof alwaysOn !== "boolean") return unknown;
+  if (alwaysOnEnded !== undefined) {
+    if (alwaysOnEnded !== true || !exact || !result.updated || requested ||
+        previous === false || alwaysOn === true) return unknown;
+    return {
+      fields: { alwaysOnEnded: true, ...(alwaysOn === false ? { alwaysOn: false } : {}) },
+      note: " Always-on ended. This revision can sleep when idle and wake on a visit.",
+    };
+  }
+  if (alwaysOn === true) return { fields: { alwaysOn }, note: " This revision will stay awake when idle." };
+  if (relevant) return unknown;
+  if (alwaysOn === false) return { fields: { alwaysOn }, note: " This revision can sleep when idle and wake on a visit." };
+  return absent;
 }
 
 export async function instantCommand(
@@ -615,6 +687,7 @@ export async function instantCommand(
   let expectedKind: "static" | "dynamic" | undefined;
   let baseRevision: string | undefined;
   let previousName: string | undefined;
+  let previousIdle: boolean | undefined;
   let olderHosted = false;
   const conflictHint = "Keep --update-only and all history. Review the latest source with the owner and reconcile changes. Never retry by changing only the revision.";
   if (target !== undefined) {
@@ -639,6 +712,7 @@ export async function instantCommand(
       if (exactWait && (!(Date.parse(item.expiresAt) > Date.now()) ||
           owned.some(d => d !== item && (d.id === target || d.slug === target || d.url === item.url)))) return updateStopped("check-owner");
       previousName = item.app;
+      if (item.kind === "dynamic" && typeof item.alwaysOn === "boolean") previousIdle = item.alwaysOn;
       olderHosted = exactWait && /^https:\/\/openpouch\.sh\/?$/.test(ownerBase) &&
         item.url === "https://" + target + ".openpouch.sh" && item.kind === "dynamic" &&
         (item.runtimeStatus === "stopped" || item.runtimeStatus === "running");
@@ -655,12 +729,21 @@ export async function instantCommand(
   // a different agent. A malformed history is not a blank project.
   const localFailure = () => errorResult(EXIT.MANIFEST, "manifest", "cannot safely record this deployment",
     "Check the local manifest, policy, evidence and DEPLOYMENT.md. Preserve and repair the original files first.");
+  const byName = appName !== undefined && target === undefined;
+  let recorded: PriorPreview;
+  if (byName) {
+    try {
+      linkStamp = await updateFiles(ctx.cwd, resolve(ctx.cwd, dir ?? "."));
+    } catch { return localFailure(); }
+  }
   const loaded = await loadManifest(ctx.cwd);
   const policy = await loadPolicy(ctx.cwd);
   if (loaded.status === "invalid" || policy.status === "invalid") return localFailure();
   // An owner can operate several deployments. An exact slug is not evidence
   // that this checkout belongs to it. Never overwrite another handoff.
-  const projectConflict = () => errorResult(EXIT.USAGE, "usage", "The local project does not match this exact update",
+  const projectConflict = () => byName ? errorResult(EXIT.USAGE, "usage", "The selected folder belongs to a separate project or cannot be verified.",
+    "Check for a separate project. Review that folder's policy, account, preview and revision from its root. Preserve history. No upload was sent.") :
+    errorResult(EXIT.USAGE, "usage", "The local project does not match this exact update",
     "Use the intended project and match its preview and latest evidence to the owning account. Keep --update-only. Do not remove history to force a retry.");
   if (target !== undefined && loaded.status === "ok") {
     const { environments } = loaded.manifest;
@@ -680,6 +763,18 @@ export async function instantCommand(
       if (file && name !== POLICY_FILENAME && !(file.mode & 0o222)) return localFailure();
     }
     const history = await readEvidence(ctx.cwd);
+    if (byName) {
+      const current = loaded.status === "ok" ? loaded.manifest.environments.preview : undefined;
+      const last = history.deployments.find(d => d.environment === "preview");
+      if (current?.provider === "openpouch-run" || last?.provider === "openpouch-run" || await hasProjectClaim(ctx.cwd)) {
+        recorded = loaded.status === "ok" && Object.keys(loaded.manifest.environments).length === 1 &&
+          current?.provider === "openpouch-run" && last?.provider === current.provider &&
+          current.serviceId === last.id && current.url && current.url === last.url &&
+          last.status === "live" && last.revision && validRevision(last.revision)
+          ? { id: last.id, url: current.url, revision: last.revision }
+          : null;
+      }
+    }
     if (target !== undefined) {
       const previous = history.deployments.find((d) => d.environment === "preview");
       if (previous && (previous.provider !== "openpouch-run" || previous.id !== target || previous.url !== expectedUrl)) {
@@ -713,13 +808,14 @@ export async function instantCommand(
     }
   }
 
-  if (target !== undefined && targetDir !== resolve(ctx.cwd)) {
+  if ((target !== undefined || byName) && targetDir !== resolve(ctx.cwd)) {
     // A build directory is fine. A separate project with its own truth must
     // be checked from that project's directory, including its own policy.
     try {
       for (const name of [MANIFEST_FILENAME, POLICY_FILENAME, EVIDENCE_FILENAME, DEPLOYMENT_MD_FILENAME]) {
         if (await inspectProjectFile(join(targetDir, name))) return projectConflict();
       }
+      if (await hasProjectClaim(targetDir)) return projectConflict();
     } catch { return projectConflict(); }
   }
 
@@ -732,7 +828,8 @@ export async function instantCommand(
   const appEnv = collected.env;
   let envNames = Object.keys(appEnv);
 
-  // Ordinary deploys retain the existing create-or-update and migration behavior.
+  // A separate project can still initiate a migration. A recorded preview
+  // must agree with the owner list before a named upload leaves this client.
   // Exact updates have already refused conflicting project state above.
   let migratingFrom: string[] = [];
   if (loaded.status === "ok") {
@@ -764,7 +861,7 @@ export async function instantCommand(
     selection = await selectUpload(targetDir, exclude);
   } catch {
     return errorResult(EXIT.USAGE, "usage", "cannot safely select files for this upload",
-      "Check access and keep agent workspaces, private skills, secrets and links outside the upload. Use a separate public directory with regular files and unambiguous paths.");
+      "Check access and keep agent workspaces, private skills, secrets, backups and links outside the upload. Use a separate public directory with regular files and unambiguous paths.");
   }
 
   // A concurrent edit during the first owner read must not silently become
@@ -795,13 +892,15 @@ export async function instantCommand(
     return beforeUpload(lane, "different-kind");
   }
 
+  if (byName && recorded === null) return beforeUpload(lane, "previous-link");
+
   // Detect-and-surface: deploying the current folder (no explicit path) should not
   // silently ship an unbuilt frontend source tree — that yields exit 0 but a dead
   // page (index.html references /src/…, assets 404/410). Point at the build output.
   if (!explicitDir) {
     const { buildDirs, isUnbuilt } = await unbuiltFrontendHint(targetDir, lane);
     if (isUnbuilt) {
-      if (target !== undefined) return errorResult(EXIT.USAGE, "usage", "verify the intended build folder for this link",
+      if (target !== undefined || recorded !== undefined) return errorResult(EXIT.USAGE, "usage", "verify the intended build folder for this link",
         "Choose the original full project for a server, or the built output for a static site. Specify that folder and keep --app and --update-only.");
       const hasBuild = buildDirs.length > 0;
       const fix = hasBuild
@@ -838,7 +937,8 @@ export async function instantCommand(
     },
   } : undefined;
   if (target === undefined) {
-    const stop = await checkNewPreview(ctx, adapter, lane, authenticated, appName, admission);
+    // Never use an unused name to silently abandon a previous preview.
+    const stop = await checkNewPreview(ctx, adapter, lane, authenticated, appName, admission, envOpts?.alwaysOn === true, recorded);
     if (stop) return stop;
     if (envOpts?.signal?.aborted) return beforeUpload(lane, "cancelled");
     // A consistency check on a trusted, quiet folder, not a filesystem lock.
@@ -916,6 +1016,7 @@ export async function instantCommand(
       } catch { return updateStopped(envOpts?.signal?.aborted ? "cancelled" : "check-owner"); }
       if (!await unchangedRevision()) return updateStopped(envOpts?.signal?.aborted ? "cancelled" : "files-changed");
     }
+    if (byName && !await unchangedRevision()) return beforeUpload(lane, "files-changed");
     if (protectedGuest && !await unchanged(true)) return beforeUpload(lane, "files-changed");
     if (envOpts?.signal?.aborted) return beforeUpload(lane, "cancelled");
     posting = true;
@@ -1119,6 +1220,8 @@ export async function instantCommand(
     const persistentData = result.storage?.volumeMounted === true && result.storage.persistentPath === "/data";
     const isolated = !authenticated && result.kind === "dynamic" && result.runtimeProfile === "isolated-node" &&
       result.updates === "claim-then-compatible-revision";
+    const idle = idleReceipt(result, envOpts?.alwaysOn === true, previousIdle, target !== undefined,
+      authenticated, appName, lane === "dynamic");
     const baseSummary = instantDeploySummary({
       name: hint,
       url: result.url,
@@ -1129,7 +1232,7 @@ export async function instantCommand(
       claimRedacted: true,
       ...(owned ? { ownership: "account" as const } : {}),
       ...(isNamedApp ? { app: { name: result.app!, updated: wasUpdated } } : {}),
-    }) + (isolated ? " Isolated Node preview. The app is read-only, with temporary /tmp and no outbound network. Claim before a compatible same-link update." : "");
+    }) + idle.note + (isolated ? " Isolated Node preview. The app is read-only, with temporary /tmp and no outbound network. Claim before a compatible same-link update." : "");
 
     return summarized(
       EXIT.OK,
@@ -1146,6 +1249,7 @@ export async function instantCommand(
         ...(result.ownership !== undefined ? { ownership: result.ownership } : {}),
         ...(result.expiryPolicy !== undefined ? { expiryPolicy: result.expiryPolicy } : {}),
         ...(result.storage !== undefined ? { storage: result.storage } : {}),
+        ...idle.fields,
         ...(isolated ? { runtimeProfile: "isolated-node", updates: "claim-then-compatible-revision" } : {}),
         // L12: explicit machine truth about the URL's lifetime across redeploys —
         // "stable" only for a named app (same slug on every update); everything
@@ -1171,7 +1275,7 @@ export async function instantCommand(
                 expiresAt: result.expiresAt,
                 ...(owned ? { ownership: "account" as const } : {}),
                 ...(isNamedApp ? { app: { name: result.app!, updated: wasUpdated } } : {}),
-              }),
+              }) + idle.note,
             }
           : {}),
         // The claim link carries a save TOKEN — it's a secret (like a password).
@@ -1231,6 +1335,7 @@ export async function instantCommand(
               : "instant preview"
         }${kind === "dynamic" ? " (dynamic app — running in a container)" : ""}`,
         statusLine,
+        ...(idle.note ? [`  idle:   ${idle.note}`] : []),
         ...(result.revision !== undefined ? [`  code revision: ${result.revision}`] : []),
         ...(isNamedApp && httpStatus !== 502 ? [`  revise:  use the original folder with --app ${result.app} --update-only ${result.slug}. Back up files first. Sessions may disconnect. For games, stop if matches are active or unknown.`] : []),
         ...noteLines,
