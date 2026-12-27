@@ -304,7 +304,7 @@ async function handoff(keep, slug, resume, pinned) {
   }
   return { keep, slug, local:latest, prior };
 }
-async function keepLink(url, slug, local, list, app, lane, reviewed) {
+async function keepLink(url, slug, local, list, app, lane, reviewed, atRoot) {
   if (list.authenticated===false && list.count===0 && Array.isArray(list.deployments) && !list.deployments.length) {
     output.hint="no-account-checked";
   }
@@ -332,6 +332,21 @@ async function keepLink(url, slug, local, list, app, lane, reviewed) {
   if (local?.revision!==undefined || reviewed!==undefined) output.baseSource=local?.revision===undefined?"reviewed":"recorded";
   check(desired!==undefined,"choose-unused-name");
   output.next=output.intent==="resume"?"confirm-original-address-and-review-update-only":"review-backup-and-confirm-update-only";
+  // A stopped process may need a fresh slot. Its owner list is not a
+  // capacity reading or a game-session signal. Only suggest a review.
+  const now=Date.now();
+  if (atRoot && lane==="dynamic" && output.addressSource==="manifest-and-evidence" &&
+      output.previousHealth==="healthy" && output.baseSource==="recorded" &&
+      output.startup?.source==="supplied" && item.runtimeStatus==="stopped" &&
+      local?.kind==="dynamic" && Date.parse(local.deployedAt)<=now &&
+      item.claimed===true && utc(item.createdAt) && Date.parse(item.createdAt)<=now &&
+      Date.parse(item.expiresAt)>now+120_000 && list.error===undefined && item.error===undefined &&
+      list.recoveryRequired===undefined && item.recoveryRequired===undefined &&
+      list.rolledBack===undefined && item.rolledBack===undefined && item.alwaysOn===undefined &&
+      list.deployments.every(d=>d.id===d.slug && d.slug===hostedSlug(d.url))) {
+    output.updateWait={scope:"exact-owned-node",requiresReview:true,unchangedSettingsOnly:true,
+      skipForGames:true,capacityReserved:false,minSeconds:1,suggestedSeconds:120,maxSeconds:900};
+  }
 }
 // Compare an already captured exact-update result locally. Never start, retry
 // or authorize a deployment here. The owner read and live test are separate.
@@ -421,7 +436,7 @@ async function main() {
     if (local?.kind!==undefined) check(local.kind===(lane==="dynamic"?"dynamic":"static"), "different-app-kind");
     if (v.receipt) matchReceipt(await stdinJSON(),keep,slug,v.app,reviewed,local,prior);
     else if (!v.owner) output.next=v.resume?"confirm-original-address-and-check-owner":"check-owning-account";
-    else await keepLink(keep,slug,local,await stdinJSON(true),v.app,lane,reviewed);
+    else await keepLink(keep,slug,local,await stdinJSON(true),v.app,lane,reviewed,target===root);
   } else if (v.capacity) {
     const state=await stdinJSON();
     check(state.version===1 && state.scope==="new" && typeof state.anonymous==="boolean" &&

@@ -136,6 +136,33 @@ The helper sees the list, not the client version. The 0.4.0 clients can return a
 
 Keep all backups outside the upload. A local `*.tgz` filename such as the default `<app>-data.tgz` now stops the preflight with `review-private-material` regardless of letter case. The checker reviews the selected output only. This safeguard relies on that review and does not change file handling by the CLI or MCP server. Inspect custom archive names and generated output manually.
 
+## A stopped Node demo
+
+**Built in the portable skill.** An owned address can be live while the process sleeps. A new Node preview and a replacement have different admission rules. A stopped process may need a slot. The owning account's list cannot establish how many slots are free. Do this review **before** transferring any files.
+
+1. For a non-game project, confirm the owner, original target, backup, reviewed source, matching revision and that no sessions would be interrupted. Get a direct HTTP 200 on the isolated local root and on any additional health route. Keep the application running only on the approved test resources. The checker accepts status codes supplied by the caller. It cannot verify the tests.
+2. With permission, run the following in the project root using the trusted checker and original hosted account. Add `--app "$APP"` for an agreed unused name on a still unnamed URL. Append `--health-status "$HEALTH_STATUS"` for a separate health route. Use the actual, current status variables from the [local Node check](#check-a-node-app-before-upload).
+
+```sh
+openpouch list --json | node "$CHECK" --resume --owner --root-status "$ROOT_STATUS"
+```
+
+Alternatively use the [reviewed base](#before-an-update) invocation with the same status options. A valid reviewed base for an old project with no local revision still needs manual review. Keep private evidence and the full owner list out of model input.
+
+3. The optional fixed `updateWait` result suggests reviewing the existing private capacity check. The helper does not query capacity or change the exit status, next step or authorization. An absent hint establishes nothing about the live state.
+
+```json
+{
+  "scope": "exact-owned-node", "requiresReview": true, "unchangedSettingsOnly": true,
+  "skipForGames": true, "capacityReserved": false,
+  "minSeconds": 1, "suggestedSeconds": 120, "maxSeconds": 900
+}
+```
+
+The object is added only after the normal owner checks succeed for a dynamic project at the selected root, using `--resume --owner` or `--keep URL --owner --if-revision BASE`. Both project files must agree, the last preview has a recorded matching revision, a dynamic kind, a deployment time no later than now and healthy status. The checker must have accepted the supplied startup codes. All listed identifiers, slugs and hosted URLs must agree within their rows. The target must have `claimed: true`, `runtimeStatus: "stopped"`, valid creation time no later than now, over 120 seconds of remaining life and no `alwaysOn` field. Suppress the hint if either the list or target carries `error`, `recoveryRequired` or `rolledBack`. Reported times are checked against the local clock. The time limit is a screening condition. It cannot guarantee that an upload will finish in time.
+
+4. **Skip the wait for games.** Stop if sessions are live or unclear. Do not rely on the checker to detect games, a pending write, settings, sessions or a client version. If an earlier transfer has an uncertain result, stop and review the original state with the owner. Never replay a request. If another option is required, keep it and skip this wait. With permission for a single exact revision and enough time, use the [private update check](CLI.md#waiting-for-an-owned-node-update) supported by the 0.7.7 client. Keep the reviewed name, URL, revision and any required health path. The delivery can still be rejected. Check the original URL, result, behavior and new revision before reporting success.
+
 ## Check an update at the original address
 
 For multiplayer, [protect live matches first](WORKFLOWS.md#update-a-multiplayer-game-at-the-same-url). A successful local comparison checks the target. It cannot confirm whether a game is empty. Defer the update when in doubt.
@@ -187,6 +214,7 @@ The checker prints one JSON object. Successful review exits 0. A blocked or inva
 | `intent`, `lane` | When known, `new`, `keep` or `resume` and `static`, `build` or `dynamic` |
 | `hint` | Optional fixed [owner guidance](#find-the-owning-account) on a failed owner check. This field is separate from `startup.hint`. |
 | `wait` | Optional [fresh Node wait parameters](#when-the-node-lane-is-full) on a failed check. Advisory only. |
+| `updateWait` | Optional [private check for a stopped project](#a-stopped-node-demo) after a successful local owner review. No transfer or authorization. |
 | `startup` | For dynamic pre-upload review. `method: "GET"`, `path: "/"`, `expectStatus: 200`, `followRedirects: false`, `verified: false`. `source` is `requirements` or `supplied`. `additionalPath` is true if a distinct check was recorded or supplied. A failed comparison also includes a `hint`. No status value, project-specific path, body or redirect location is returned. |
 | `files`, `uncompressedBytes` | When available, regular files and their total size in bytes after local selection. No archive or compressed-size prediction. |
 | `addressSource`, `confirmOriginalAddress` | For a resolved `resume` or reviewed-base candidate, `manifest-and-evidence` and `true`. The checker never prints the URL, revision or name. |

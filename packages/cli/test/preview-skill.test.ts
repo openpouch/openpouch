@@ -501,6 +501,91 @@ describe("portable skill, no installation or uploads",()=>{
     expect(check(keep,list(named)).reason).toBe("verify-previous-result");
   });
 
+  describe("a sleeping owned Node preview", () => {
+    const stopped = { ...item, kind:"dynamic", runtimeStatus:"stopped", app:"sensitive" };
+    const seen = { ...log, kind:"dynamic", healthStatus:"healthy" };
+    const resume = ["--resume","--owner","--root-status","200"];
+    const pinned = [...keep,"--if-revision",rev,"--root-status","200"];
+    const expected = { scope:"exact-owned-node", requiresReview:true, unchangedSettingsOnly:true,
+      skipForGames:true, capacityReserved:false, minSeconds:1, suggestedSeconds:120, maxSeconds:900 };
+    beforeEach(() => {
+      write("package.json",{scripts:{start:"node server.mjs"}});
+      write("server.mjs","sensitive");
+      write("deploy.manifest.json",{version:0,project:{name:"sensitive"},environments:{
+        preview:{provider:"openpouch-run",serviceId:slug,url}}});
+      history(seen);
+    });
+
+    it("suggests a private check before transfer, never a new address or an automatic retry",()=>{
+      for (const args of [resume,pinned]) {
+        const owner=list({...stopped,fix:"sensitive",command:"sensitive",updateWait:"sensitive"});
+        const result=check(args,owner);
+        expect(result).toMatchObject({ok:true,lane:"dynamic",baseSource:"recorded",
+          confirmOriginalAddress:true,previousHealth:"healthy",nameSource:"account"});
+        expect(result.updateWait).toEqual(expected);
+        expect(result).not.toHaveProperty("wait");
+        expect(result).not.toHaveProperty("command");
+        expect(result.next).toBe(args===resume?"confirm-original-address-and-review-update-only":"review-backup-and-confirm-update-only");
+        const unnamed=list({...stopped,app:undefined});
+        expect(check(args,unnamed)).toMatchObject({ok:false,reason:"choose-unused-name"});
+        expect(check([...args,"--app","sensitive"],unnamed).updateWait).toEqual(expected);
+      }
+    });
+
+    it("requires a checked local root, additional health path and verified history before suggesting a wait",()=>{
+      const owner=list(stopped);
+      for(const args of [[...keep,"--root-status","200"],["--resume","--owner"],["--resume","--root-status","200"],
+          [...resume,"--health-status","503"],[...resume,"--capacity"],[...resume,"--receipt"]]) {
+        expect(check(args,owner)).not.toHaveProperty("updateWait");
+      }
+      for(const healthStatus of ["pending","unverified","degraded",undefined]) {
+        history({...seen,healthStatus});
+        expect(check(resume,owner)).not.toHaveProperty("updateWait");
+      }
+      history({...seen,deployedAt:"2099-01-01T00:00:00Z"});
+      expect(check(resume,owner)).not.toHaveProperty("updateWait");
+      history({...seen,revision:undefined});
+      expect(check(pinned,owner)).toMatchObject({ok:true,baseSource:"reviewed"});
+      expect(check(pinned,owner)).not.toHaveProperty("updateWait");
+      write("deploy.manifest.json",{version:0,project:{name:"sensitive"},healthcheck:{path:"/sensitive"},
+        environments:{preview:{provider:"openpouch-run",serviceId:slug,url}}});
+      history({...seen,healthPath:"/sensitive"});
+      expect(check(resume,owner).reason).toBe("missing-health-status");
+      expect(check([...resume,"--health-status","200"],owner).updateWait).toEqual(expected);
+    });
+
+    it("omits a review hint for live apps, ambiguous addresses and inconsistent or incomplete owner data", {timeout:30000},()=>{
+      for(const patch of [
+        {runtimeStatus:"running"},{runtimeStatus:"stopping"},{runtimeStatus:"stopped "},{runtimeStatus:undefined},
+        {claimed:undefined},{claimed:false},{claimed:"true"},{kind:"static"},{revision:"e".repeat(32)},
+        {expiresAt:new Date(Date.now()+30000).toISOString()},{supportsExactUpdate:false},
+        {createdAt:"2099-01-01T00:00:00Z"},{status:"failed"},{app:"not allowed"},{recoveryRequired:true},
+        {rolledBack:false},{error:null},{alwaysOn:true},{alwaysOn:false},{createdAt:undefined},
+      ]) expect(check(resume,list({...stopped,...patch}))).not.toHaveProperty("updateWait");
+      for(const body of [list(),list(stopped,stopped),{...list(stopped),authenticated:false},
+          {...list(stopped),count:2},{...list(stopped),ok:false},list({...stopped,slug:"other"}),
+          {...list(stopped),error:{fix:"sensitive"}},list({...stopped,url:"https://other.invalid"}),
+          list(stopped,{...stopped,app:"inactive",id:"other",slug:"other",url:"https://invalid.test"}),
+          {...list(stopped),recoveryRequired:false},{...list(stopped),rolledBack:false}]) {
+        expect(check(resume,body)).not.toHaveProperty("updateWait");
+      }
+      expect(check(resume,'{"o\\u006b":false,'+JSON.stringify(list(stopped)).slice(1))).not.toHaveProperty("updateWait");
+    });
+
+    it("does not turn static previews, a subfolder or a denied upload into a wait recommendation",()=>{
+      write("web/server.mjs","sensitive");
+      expect(check([...resume,"--dir","web"],list(stopped))).not.toHaveProperty("updateWait");
+      write("deploy.policy.json",{version:0,environments:{preview:{allow:["read"]}}});
+      expect(check(resume,list(stopped))).not.toHaveProperty("updateWait");
+      rmSync(join(dir,"deploy.policy.json"));
+      rmSync(join(dir,"web"),{recursive:true});
+      rmSync(join(dir,"server.mjs"));
+      rmSync(join(dir,"package.json"));
+      history(log);
+      expect(check(["--resume","--owner"],list({...stopped,kind:"static"}))).not.toHaveProperty("updateWait");
+    });
+  });
+
   it("assesses a complete Node update independently from a full new server lane",()=>{
     write("package.json",{main:"./app/start.js"});
     write("app/start.js");
@@ -643,6 +728,13 @@ describe("portable skill description", () => {
       "Exclude private hosting and local-only builds."]) expect(description).toContain(phrase);
     expect(description).not.toMatch(/<|>|!`|:\s| #/);
   });
+  it("keeps the existing-link wait separate from games and new previews", () => {
+    const existing = source.split("## Existing link")[1]!;
+    for (const phrase of ["updateWait","--wait-for-capacity 120","waitForCapacitySeconds",
+      "Skip this wait for games","never replay","unchanged settings","--update-only","openpouch_update"]) {
+      expect(existing).toContain(phrase);
+    }
+  });
   it("keeps all five integration copies aligned with the portable workflow", () => {
     for (const [dir, name] of [
       ["plugins/openpouch/skills/openpouch-deploy", "openpouch-deploy"],
@@ -651,6 +743,7 @@ describe("portable skill description", () => {
       ["integrations/kimi-plugin/skills/deploy", "deploy"],
       ["integrations/openclaw/openpouch-deploy", "openpouch-deploy"],
     ] as const) {
+      expect(readFileSync(new URL("../../../"+dir+"/scripts/check.mjs", import.meta.url),"utf8")).toBe(readFileSync(script,"utf8"));
       expect(skill(dir)).toBe(source.replace("name: openpouch-deploy", "name: " + name));
     }
   });

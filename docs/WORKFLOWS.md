@@ -1,5 +1,9 @@
 # WORKFLOWS — the agent-legible recipes (PRD R9)
 
+## Update a sleeping demo
+
+Before the first upload, a [local review](PREFLIGHT.md#a-stopped-node-demo) can suggest an authenticated capacity check for one exact address. Only for an authorized, non-game Node revision with known quiet sessions and unchanged settings, consider `--wait-for-capacity 120` with `--app`, `--update-only` and the reviewed revision, or `waitForCapacitySeconds` of 120 in `openpouch_update`. Keep the health path. Check command support privately first. Never remove an option to qualify. Follow the [multiplayer procedure](#update-a-multiplayer-game-at-the-same-url) for games. No slot is reserved. A timeout before upload and an uncertain response after upload require different reviews. Neither permits automatic replay or changing the address.
+
 ## When a check has no HTTP status
 
 A slow wake, connection loss or client timeout can produce the same result. Keep the public URL and target environment. Do not treat a failed check as a reason to upload, edit code, roll back or share a link. Inspect each check separately. A later successful API read alone leaves the home page unverified.
