@@ -146,6 +146,8 @@ const COMMAND_HELP: Record<string, string[]> = {
     "  --volume         request persistent /data for a new Node app on an eligible plan. Exact updates cannot add storage.",
     "                   Neither option can be combined with --wait-for-capacity. Changing a live app can interrupt sessions.",
     "  --wait-for-capacity <seconds>  1–900 seconds for a fresh anonymous hosted Node preview or an owned Node --update-only target. One upload. No queue or replay.",
+    "                   A supported hosted Node --update-only with unchanged settings checks the exact target once by default.",
+    "                   Never retry automatically. Wait only with permission, a stable project and safe session conditions.",
     "  --env-file <f>   load env vars from a dotenv file (KEY=value per line)",
     "  --health-path <p> extra health check: after `/` answers, GET <p> must return 200 too (e.g. /api/health); recorded in the manifest so `verify` re-checks it",
     "  --redact-secrets compatibility flag: claim links are always omitted; .openpouch/claim.json is a secret-free pointer",

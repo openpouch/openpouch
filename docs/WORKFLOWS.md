@@ -1,5 +1,9 @@
 # WORKFLOWS — the agent-legible recipes (PRD R9)
 
+## When a hosted update stops before upload
+
+**Client 0.7.8.** Check [the exact-link result](CLI.md#check-a-hosted-update-before-packaging). Keep the original account and local history across CLI and MCP. If `uploaded` is false with `busy` or `full`, tell the owner that this attempt sent no archive. Confirm that replacing the process later would be safe. In a game, stop while players may be active even if an HTTP check is open. If a safe demo can wait, keep the same target and use a single [bounded wait](#wait-for-an-existing-node-update) with permission. For a reported success, confirm the same origin and a changed revision, then verify the expected behavior privately. After any uncertain write, reconcile instead of resubmitting.
+
 ## Update a sleeping demo
 
 Before the first upload, a [local review](PREFLIGHT.md#a-stopped-node-demo) can suggest an authenticated capacity check for one exact address. Only for an authorized, non-game Node revision with known quiet sessions and unchanged settings, consider `--wait-for-capacity 120` with `--app`, `--update-only` and the reviewed revision, or `waitForCapacitySeconds` of 120 in `openpouch_update`. Keep the health path. Check command support privately first. Never remove an option to qualify. Follow the [multiplayer procedure](#update-a-multiplayer-game-at-the-same-url) for games. No slot is reserved. A timeout before upload and an uncertain response after upload require different reviews. Neither permits automatic replay or changing the address.

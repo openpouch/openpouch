@@ -40,7 +40,7 @@ import {
 import { nodeAdmission, revisionAdmission, selfContained, validWait, type Admission, type AdmissionOptions } from "../capacity.js";
 import { detectProject } from "../detect.js";
 import { dataDurabilityNote, HTTP_502_NEXT_STEP, NO_STATUS_NEXT_STEP, humanList, instantDeploySummary, sanitizeLogMessage, tellYourUser } from "../summary.js";
-import { hasProjectClaim, prepareClaimStorage } from "../claims.js";
+import { hasProjectClaim, prepareClaimStorage, projectClaimStamp } from "../claims.js";
 
 const DEFAULT_INSTANT_SMOKE_BUDGET_MS = 15_000;
 const INSTANT_SMOKE_POLL_MS = 1_500;
@@ -503,7 +503,8 @@ async function collectEnv(
 
 // Bind the reviewed local handoff and deployment settings across an optional
 // wait. No file contents or account credentials are serialized here.
-async function updateFiles(cwd: string, dir: string): Promise<string> {
+interface UpdateStamp { files: string; claim: string }
+async function updateFiles(cwd: string, dir: string): Promise<UpdateStamp> {
   const values: string[] = [];
   for (const root of new Set([resolve(cwd), resolve(dir)])) {
     const dirStat = await lstat(root);
@@ -513,17 +514,21 @@ async function updateFiles(cwd: string, dir: string): Promise<string> {
       const st = await inspectProjectFile(join(root, file));
       values.push(st ? [st.dev, st.ino, st.size, st.mode, st.mtimeMs, st.ctimeMs].join(":") : "-");
     }
-    const claim = await hasProjectClaim(root) && await inspectProjectFile(join(root, ".openpouch", "claim.json"));
-    values.push(claim ? [claim.dev, claim.ino, claim.size, claim.mode, claim.mtimeMs, claim.ctimeMs].join(":") : "-");
+    if (root !== resolve(cwd)) values.push(await projectClaimStamp(root));
   }
-  return JSON.stringify(values);
+  return { files: JSON.stringify(values), claim: await projectClaimStamp(cwd) };
 }
 
-function updateStopped(reason: "cancelled" | "timeout" | "disabled" | "unavailable" | "unknown" | "files-changed" | "check-owner"): CommandResult {
-  const hint = (reason === "files-changed" ? "Review the folder and move private backups outside every upload. " : "") +
+function updateStopped(reason: "busy" | "full" | "cancelled" | "timeout" | "disabled" | "unavailable" | "unknown" | "files-changed" | "check-owner"): CommandResult {
+  const canWait = reason === "full" || reason === "busy";
+  const hint = (canWait ?
+    "Never retry automatically. Stop if sessions are active or unknown. Only with permission to wait, use the same exact update with --wait-for-capacity 900 or MCP waitForCapacitySeconds=900 (1 to 900 seconds). No place is reserved. " :
+    reason === "files-changed" ? "Review the folder and move private backups outside every upload. " : "") +
     "Keep the original address, --app, --update-only and reviewed revision. Check the owning account and the local handoff. Never switch to a new deployment or change only the revision.";
   const message = {
-    timeout: "The update could not be admitted within the requested wait.",
+    busy: "The host or this app is busy. The current version stays in place.",
+    full: "There is no room for this update right now. The current version stays in place.",
+    timeout: "The update check ran out of time.",
     cancelled: "The update check was cancelled.",
     disabled: "This host has disabled dynamic updates.",
     unavailable: "The host cannot currently confirm a safe update.",
@@ -534,7 +539,8 @@ function updateStopped(reason: "cancelled" | "timeout" | "disabled" | "unavailab
   const local = reason === "files-changed";
   return summarized(local ? EXIT.USAGE : EXIT.PROVIDER,
     { ok: false, error: { category: local ? "usage" : "provider", message, fix: hint,
-      preflight: { lane: "dynamic", reason, uploaded: false } } },
+      preflight: { lane: "dynamic", reason, uploaded: false,
+        ...(canWait ? { wait: { minSeconds: 1, maxSeconds: 900 } } : {}) } } },
     message + " No files were uploaded. " + hint, ["openpouch deploy"]);
 }
 
@@ -661,9 +667,18 @@ export async function instantCommand(
   }
   // Bind the account origin and project state before the owning-account read.
   const ownerBase = runApiBase(ctx.env);
-  let linkStamp: string | undefined;
+  const unsafeClaim = () => errorResult(EXIT.MANIFEST, "env", "private claim storage is unavailable or unsafe", "Use a writable OPENPOUCH_HOME outside this project; preserve and recover existing private state before deploying.");
+  let linkStamp: UpdateStamp | undefined;
   let reviewedFiles: Awaited<ReturnType<typeof selectUpload>> | undefined;
-  if (exactWait) {
+  // Hosted exact updates should not need a flag to avoid a known rejection.
+  // Never infer permission to wait or to modify runtime settings.
+  const hosted = /^https:\/\/openpouch\.sh\/?$/.test(ownerBase);
+  const automatic = target !== undefined && seconds === undefined && hosted &&
+    envOpts?.envFile === undefined && envOpts?.vars === undefined && !envOpts?.volume && !envOpts?.alwaysOn;
+  if (exactWait || automatic) {
+    if (envOpts?.signal?.aborted) return updateStopped("cancelled");
+    // Preserve the local state diagnostic for malformed handoffs.
+    try { await projectClaimStamp(ctx.cwd); } catch { return unsafeClaim(); }
     // A configured custom path is not a trusted exact-update endpoint.
     try {
       const endpoint = new URL(ownerBase);
@@ -693,7 +708,7 @@ export async function instantCommand(
   if (target !== undefined) {
     if (!adapter.listDeployments) return errorResult(EXIT.PROVIDER, "provider", "cannot check the requested link", checkLink);
     try {
-      const owned = exactWait ? await adapter.listDeployments(envOpts?.signal) : await adapter.listDeployments();
+      const owned = exactWait || automatic ? await adapter.listDeployments(envOpts?.signal) : await adapter.listDeployments();
       const matches = owned.filter((d) => d.id === target && d.slug === target && d.status === "live");
       const item = matches[0];
       if (!item || matches.length !== 1 || typeof item.url !== "string" ||
@@ -709,13 +724,13 @@ export async function instantCommand(
         return errorResult(EXIT.PROVIDER, "provider", "server did not confirm a code revision",
           "No files were uploaded. Keep --update-only. Use a compatible server and check the owning account.");
       }
-      if (exactWait && (!(Date.parse(item.expiresAt) > Date.now()) ||
+      olderHosted = hosted && item.url === "https://" + target + ".openpouch.sh" && item.kind === "dynamic" &&
+        (item.runtimeStatus === "stopped" || item.runtimeStatus === "running");
+      if ((exactWait || (automatic && olderHosted)) && (!(Date.parse(item.expiresAt) > Date.now()) ||
+          (item.alwaysOn !== undefined && typeof item.alwaysOn !== "boolean") ||
           owned.some(d => d !== item && (d.id === target || d.slug === target || d.url === item.url)))) return updateStopped("check-owner");
       previousName = item.app;
       if (item.kind === "dynamic" && typeof item.alwaysOn === "boolean") previousIdle = item.alwaysOn;
-      olderHosted = exactWait && /^https:\/\/openpouch\.sh\/?$/.test(ownerBase) &&
-        item.url === "https://" + target + ".openpouch.sh" && item.kind === "dynamic" &&
-        (item.runtimeStatus === "stopped" || item.runtimeStatus === "running");
       expectedUrl = item.url;
       expectedKind = item.kind;
       baseRevision = item.revision;
@@ -947,14 +962,16 @@ export async function instantCommand(
 
   const unchangedRevision = async () => {
     try {
-      return !envOpts?.signal?.aborted && runApiBase(ctx.env) === ownerBase &&
-        await resolveProviderApiKey(ctx.env, "openpouch-run") === runKey &&
-        await updateFiles(ctx.cwd, targetDir) === linkStamp && await unchanged();
+      if (!linkStamp || envOpts?.signal?.aborted || runApiBase(ctx.env) !== ownerBase ||
+          await resolveProviderApiKey(ctx.env, "openpouch-run") !== runKey) return false;
+      const current = await updateFiles(ctx.cwd, targetDir);
+      return current.files === linkStamp.files && current.claim === linkStamp.claim && await unchanged();
     } catch { return false; }
   };
-  if (exactWait) {
+  const checkExact = exactWait || (automatic && olderHosted);
+  if (checkExact) {
     if (lane !== "dynamic" || expectedKind !== "dynamic" || !expectedUrl || !baseRevision || !target ||
-        !appName || seconds === undefined) return waitUsage();
+        !appName) return waitUsage();
     if (!adapter.updateAvailability) return updateStopped("unknown");
     if (!await unchangedRevision()) return updateStopped(envOpts?.signal?.aborted ? "cancelled" : "files-changed");
     const link = { app: appName, revision: baseRevision, slug: target, url: expectedUrl };
@@ -972,8 +989,9 @@ export async function instantCommand(
       const reader = makeAdapter(ctx, "openpouch-run", ANONYMOUS_KEY) as RunAdapter;
       return reader.availability(signal);
     } : undefined);
-    if (decision !== "open") return updateStopped(decision);
+    if (decision !== "open" && decision !== "busy" && decision !== "full") return updateStopped(decision);
     if (!await unchangedRevision()) return updateStopped(envOpts?.signal?.aborted ? "cancelled" : "files-changed");
+    if (decision !== "open") return updateStopped(decision);
   }
   let tarball: Buffer;
   try {
@@ -995,12 +1013,15 @@ export async function instantCommand(
   const detected = await detectProject(ctx.cwd);
   let saveClaim: Awaited<ReturnType<typeof prepareClaimStorage>> | undefined;
   try {
-    if (!authenticated || await hasProjectClaim(ctx.cwd)) saveClaim = await prepareClaimStorage(ctx.cwd, ctx.env);
+    if (!authenticated || await hasProjectClaim(ctx.cwd)) {
+      if (checkExact && !await unchangedRevision()) return updateStopped(envOpts?.signal?.aborted ? "cancelled" : "files-changed");
+      saveClaim = await prepareClaimStorage(ctx.cwd, ctx.env, checkExact ? linkStamp : undefined);
+    }
   }
-  catch { return errorResult(EXIT.MANIFEST, "env", "private claim storage is unavailable or unsafe", "Use a writable OPENPOUCH_HOME outside this project; preserve and recover existing private state before deploying."); }
+  catch { return unsafeClaim(); }
   let posting = false;
   try {
-    if (exactWait) {
+    if (checkExact) {
       // Re-read the owner after packaging. Do not copy a newer revision into
       // the update. The service repeats the same checks under its write lease.
       if (envOpts?.signal?.aborted) return updateStopped("cancelled");
@@ -1012,6 +1033,10 @@ export async function instantCommand(
         if (!item || related.length !== 1 || item.id !== target || item.slug !== target ||
             item.url !== expectedUrl || item.app !== previousName || item.kind !== "dynamic" ||
             item.supportsExactUpdate !== true || item.status !== "live" || item.revision !== baseRevision ||
+            // A wake or sleep is normal. A missing or failed hosted runtime or a
+            // different idle guarantee requires a new decision before any POST.
+            (olderHosted && item.runtimeStatus !== "running" && item.runtimeStatus !== "stopped") ||
+            item.alwaysOn !== previousIdle ||
             !(Date.parse(item.expiresAt) > Date.now())) return updateStopped("check-owner");
       } catch { return updateStopped(envOpts?.signal?.aborted ? "cancelled" : "check-owner"); }
       if (!await unchangedRevision()) return updateStopped(envOpts?.signal?.aborted ? "cancelled" : "files-changed");

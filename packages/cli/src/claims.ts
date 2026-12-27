@@ -14,17 +14,21 @@ function validClaim(value: unknown): value is PrivateClaim {
   const c = value as Record<string, unknown>;
   return ["slug", "url", "claimUrl", "claimToken", "expiresAt"].every(k => typeof c[k] === "string" && (c[k] as string).length > 0);
 }
-/** A previous anonymous CLI may have left its private file in the project
- * before the owner verified the account. Never create state for a clean
- * authenticated checkout. Never read through an untrusted parent link. */
-export async function hasProjectClaim(cwd: string): Promise<boolean> {
+/** Opaque file metadata only. A pointer and an old private record both
+ * require a regular, unlinked file in a real directory. */
+export async function projectClaimStamp(cwd: string): Promise<string> {
   const local = join(await realpath(cwd), ".openpouch");
-  return await existingPrivateDirectory(local) && (await inspectProjectFile(join(local, "claim.json"))) !== undefined;
+  const file = await existingPrivateDirectory(local) && await inspectProjectFile(join(local, "claim.json"));
+  return file ? [file.dev, file.ino, file.size, file.mode, file.mtimeMs, file.ctimeMs].join(":") : "-";
+}
+
+export async function hasProjectClaim(cwd: string): Promise<boolean> {
+  return await projectClaimStamp(cwd) !== "-";
 }
 
 /** Preflight before an anonymous upload or an upgrade. Values live outside the project,
  * the gitignored compatibility path contains only a secret-free pointer. */
-export async function prepareClaimStorage(cwd: string, env: Record<string, string | undefined>): Promise<(claim: PrivateClaim) => Promise<string>> {
+export async function prepareClaimStorage(cwd: string, env: Record<string, string | undefined>, review?: { claim: string }): Promise<(claim: PrivateClaim) => Promise<string>> {
   const project = await realpath(cwd);
   const home = await realpath(env["OPENPOUCH_HOME"] ?? homedir());
   const root = join(home, ".openpouch");
@@ -34,12 +38,20 @@ export async function prepareClaimStorage(cwd: string, env: Record<string, strin
   const dir = join(claims, hash(project)); await privateDirectory(dir);
   await privateDirectory(join(project, ".openpouch")); await ensureGitignored(project);
   const pointer = join(project, ".openpouch/claim.json");
-  const store = async (claim: PrivateClaim): Promise<string> => {
+  const store = async (claim: PrivateClaim, migrating = false): Promise<string> => {
     if (!validClaim(claim)) throw new Error("invalid private claim response");
     const key = hash(`${new URL(claim.url).origin}\n${claim.slug}`);
     const privateFile = join(dir, `${key}.json`);
     await atomicPrivateWrite(privateFile, `${JSON.stringify({ version: 1, ...claim }, null, 2)}\n`);
-    await atomicPrivateWrite(pointer, `${JSON.stringify({ version: 1, slug: claim.slug, url: claim.url, expiresAt: claim.expiresAt, privateFile }, null, 2)}\n`);
+    const next = `${JSON.stringify({ version: 1, slug: claim.slug, url: claim.url, expiresAt: claim.expiresAt, privateFile }, null, 2)}\n`;
+    await atomicPrivateWrite(pointer, next);
+    if (migrating && review) {
+      // Only our own verified migration can update this one reviewed stamp.
+      // Source, destination, policy and any other handoff remain bound.
+      const mark = await projectClaimStamp(project);
+      if (mark === "-" || await readRegular(pointer) !== next) throw new Error("claim migration changed");
+      review.claim = mark;
+    }
     return privateFile;
   };
   // Migrate the previous plaintext-in-project runtime record without printing it.
@@ -47,7 +59,11 @@ export async function prepareClaimStorage(cwd: string, env: Record<string, strin
     const raw = await readRegular(pointer);
     if (raw === undefined) return;
     let old: unknown; try { old = JSON.parse(raw); } catch { throw new Error("invalid claim state; preserve and recover it before deploying"); }
-    if (validClaim(old)) { await store(old); return; }
+    if (validClaim(old)) {
+      if (review && await projectClaimStamp(project) !== review.claim) throw new Error("project claim changed");
+      await store(old, true);
+      return;
+    }
     if (!old || typeof old !== "object") throw new Error("invalid claim pointer");
     const p = old as Record<string, unknown>;
     if (p.version !== 1 || typeof p.privateFile !== "string" || !isAbsolute(p.privateFile) || !["slug", "url", "expiresAt"].every(k => typeof p[k] === "string") || Object.keys(p).some(k => !["version", "slug", "url", "expiresAt", "privateFile"].includes(k))) throw new Error("invalid claim pointer");

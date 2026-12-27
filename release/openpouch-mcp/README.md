@@ -1,10 +1,12 @@
 # @openpouch/mcp 🦘
 
-**Keep a previous URL.** Older MCP clients such as 0.4.0 can ignore a supplied name. When a project has a prior preview, 0.7.7 can stop a name-only upload with `previous-link`. Preserve the project history. Check the original account and URL privately. Follow the [exact update procedure](https://github.com/openpouch/openpouch/blob/main/docs/WORKFLOWS.md#continue-from-an-older-client) with approval. Repeating a plain upload creates a new address.
+**Check an update before upload.** For an exact hosted Node update with unchanged settings, this client checks the original target once by default. If `error.preflight.uploaded` is false, no archive went to the server. Keep the link and revision. Only wait with permission and safe session conditions. Never resend an uncertain upload.
+
+**Keep a previous URL.** Older MCP clients such as 0.4.0 can ignore a supplied name. When a project has a prior preview, 0.7.8 can stop a name-only upload with `previous-link`. Preserve the project history. Check the original account and URL privately. Follow the [exact update procedure](https://github.com/openpouch/openpouch/blob/main/docs/WORKFLOWS.md#continue-from-an-older-client) with approval. Repeating a plain upload creates a new address.
 
 When checking a known live Node preview in its original folder, allow up to 25 seconds for the default home page check. An explicit home page health check keeps its existing timing. If there is no HTTP status, keep the same address. After checking the target and permission, retry the same read-only verification at most once. Never repeat an app action or republish on that evidence.
 
-**Client 0.7.7.** Review the [two release downloads](https://github.com/openpouch/openpouch/releases/tag/v0.7.7) and checksums before installation. If either is missing or the version differs, stop. A package name alone can select an older local copy. Confirm the install with the owner. Installing a tool gives no permission to share a project.
+**Client 0.7.8.** Review the [two release downloads](https://github.com/openpouch/openpouch/releases/tag/v0.7.8) and checksums before installation. If either is missing or the version differs, stop. A package name alone can select an older local copy. Confirm the install with the owner. Installing a tool gives no permission to share a project.
 
 **If the replacement needs a different runtime**, keep the URL and review the isolated Node requirements with the owner. Never change just the revision, switch to a new link or discard required features. [Review the build locally](https://github.com/openpouch/openpouch/blob/main/docs/WORKFLOWS.md#when-an-update-needs-a-different-runtime).
 
@@ -50,15 +52,15 @@ The private save link for an anonymous deployment stays in protected storage out
 For a reviewed download, configure your client with the following command. The first run may fetch the archive.
 
 ```
-npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.7.7/openpouch-mcp-0.7.7.tgz openpouch-mcp
+npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.7.8/openpouch-mcp-0.7.8.tgz openpouch-mcp
 ```
 
-It speaks MCP over stdio. Check that the selected server reports version 0.7.7 and lists all 19 tools including `openpouch_update` and `openpouch_availability`. If a configuration already exists, inspect it with its owner before changing it.
+It speaks MCP over stdio. Check that the selected server reports version 0.7.8 and lists all 19 tools including `openpouch_update` and `openpouch_availability`. If a configuration already exists, inspect it with its owner before changing it.
 
 ### Claude Code
 
 ```
-claude mcp add openpouch -- npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.7.7/openpouch-mcp-0.7.7.tgz openpouch-mcp
+claude mcp add openpouch -- npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.7.8/openpouch-mcp-0.7.8.tgz openpouch-mcp
 ```
 
 ### Codex / Cursor / Windsurf (and most clients) — config block
@@ -68,13 +70,13 @@ claude mcp add openpouch -- npx --yes --package=https://github.com/openpouch/ope
   "mcpServers": {
     "openpouch": {
       "command": "npx",
-      "args": ["--yes", "--package=https://github.com/openpouch/openpouch/releases/download/v0.7.7/openpouch-mcp-0.7.7.tgz", "openpouch-mcp"]
+      "args": ["--yes", "--package=https://github.com/openpouch/openpouch/releases/download/v0.7.8/openpouch-mcp-0.7.8.tgz", "openpouch-mcp"]
     }
   }
 }
 ```
 
-(Codex uses `~/.codex/config.toml`; the equivalent is `command = "npx"`, `args = ["--yes", "--package=https://github.com/openpouch/openpouch/releases/download/v0.7.7/openpouch-mcp-0.7.7.tgz", "openpouch-mcp"]` under an `[mcp_servers.openpouch]` table.)
+(Codex uses `~/.codex/config.toml`; the equivalent is `command = "npx"`, `args = ["--yes", "--package=https://github.com/openpouch/openpouch/releases/download/v0.7.8/openpouch-mcp-0.7.8.tgz", "openpouch-mcp"]` under an `[mcp_servers.openpouch]` table.)
 
 ## Links
 

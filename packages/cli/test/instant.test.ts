@@ -2351,6 +2351,162 @@ describe("owned exact capacity check", () => {
       createAdapter: () => adapter, probeUrl: healthyProbe };
     return { fixture, ctx, events, cwd, adapter };
   }
+  const fresh = args.slice(0, -3).concat("--json");
+  async function hosted(runtimeStatus: string = "stopped") {
+    const t = await setup();
+    t.fixture.current[0]!["runtimeStatus"] = runtimeStatus;
+    return t;
+  }
+  it.each(["full", "busy", "unavailable", "disabled", "unexpected", "throw"])(
+    "hosted admission checks before the default update and sends no archive on %s", async state => {
+      const t = await hosted();
+      t.fixture.read = async () => {
+        if (state === "throw") throw new Error("never-echo");
+        return state;
+      };
+      const out = await run(fresh, t.ctx);
+      const error = JSON.parse(out.output).error;
+      expect(t.events).toEqual(["owner", "read"]);
+      expect(out.exitCode).toBe(5);
+      const reason = state === "throw" || state === "unexpected" ? "unknown" : state;
+      expect(error.preflight).toMatchObject({ lane: "dynamic", reason, uploaded: false });
+      if (state === "busy" || state === "full") {
+        expect(error.preflight.wait).toEqual({ minSeconds: 1, maxSeconds: 900 });
+        expect(error.fix).toContain("--wait-for-capacity");
+        expect(error.fix).toContain("waitForCapacitySeconds");
+        expect(error.fix).toMatch(/sessions/i);
+        expect(error.fix).toContain("--update-only");
+        expect(error.fix).toMatch(/no automatic|never .*automatically/i);
+      } else {
+        expect(error.preflight.wait).toBeUndefined();
+        expect(error.fix).not.toContain("--wait-for-capacity");
+      }
+      expect(out.output).not.toContain("never-echo");
+      await expect(lstat(join(t.cwd,"deploy.evidence.json"))).rejects.toMatchObject({code:"ENOENT"});
+    });
+  it.each(["default", "explicit", "occupied", "altered", "replaced", "linked", "other-claim"])(
+    "hosted admission protects a legacy project when %s", async mode => {
+      const t = await hosted();
+      const home = await mkdtemp(join(tmpdir(), "op-upgrade-"));
+      t.ctx.env["OPENPOUCH_HOME"] = home;
+      const state = join(t.cwd, ".openpouch", "claim.json");
+      const { claimUrl, claimToken, expiresAt } = await mockRunAdapter().instantDeploy(new Uint8Array());
+      const legacy = JSON.stringify({ slug, url, claimUrl, claimToken, expiresAt });
+      await mkdir(dirname(state));
+      if (mode === "linked") {
+        await writeFile(join(home, "other"), legacy, { mode: 0o600 });
+        await symlink(join(home, "other"), state);
+      } else {
+        await writeFile(state, legacy, { mode: 0o600 });
+      }
+      t.fixture.read = async () => {
+        if (mode === "altered") await writeFile(state, legacy + "\n");
+        if (mode === "other-claim") await writeFile(state, "{}");
+        return mode === "occupied" ? "full" : "open";
+      };
+      t.fixture.change = async () => {
+        if (mode === "replaced") await writeFile(state, "{}");
+      };
+      const out = await run(mode === "explicit" ? args : fresh, t.ctx);
+      const accept = mode === "default" || mode === "explicit";
+      expect(out.exitCode).toBe(accept ? 0 : mode === "linked" ? 3 : mode === "occupied" ? 5 : 2);
+      expect(t.events.filter(e => e === "update")).toHaveLength(accept ? 1 : 0);
+      expect(!out.output.includes(claimToken!)).toBe(true);
+      const current = await readFile(state, "utf8");
+      if (accept) {
+        expect(!current.includes(claimToken!)).toBe(true);
+        const { privateFile } = JSON.parse(current);
+        expect(privateFile.startsWith(await realpath(home) + "/")).toBe(true);
+        expect(JSON.parse(await readFile(privateFile, "utf8")).claimToken === claimToken).toBe(true);
+        expect(t.events).toEqual(["owner", "read", "owner", "update"]);
+      } else if (mode === "occupied" || mode === "linked") {
+        expect(current === legacy).toBe(true);
+        await expect(lstat(join(home, ".openpouch"))).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    });
+  it.each(["running", "stopped"])("hosted admission lets the same %s URL replace its own version",async status=>{
+    const t=await hosted(status);
+    const out=await run(fresh,t.ctx);
+    expect(t.events).toEqual(["owner","read","owner","update"]);
+    expect(JSON.parse(out.output)).toMatchObject({ok:true,url,updated:true});
+  });
+  it.each(["source","account","origin","busy-edit","revision","different-name","expiry","record","cancel","ambiguous",
+    "failed-runtime","unknown-runtime","changed-idle","lost-idle","invalid-idle","new-reservation"])(
+    "hosted admission never resends, retargets or suggests waiting after %s",async cause=>{
+      const t=await hosted();
+      if(cause==="changed-idle"||cause==="lost-idle") t.fixture.current[0]!["alwaysOn"]=true;
+      const ctrl=new AbortController();
+      t.fixture.read=async()=>{
+        if (cause==="source"||cause==="busy-edit") await writeFile(join(t.cwd,"server.js"),"new");
+        if (cause==="account") t.ctx.env["OPENPOUCH_API_KEY"]="changed";
+        if (cause==="origin") t.ctx.env["OPENPOUCH_RUN_API"]="https://example.invalid";
+        if (cause==="cancel") ctrl.abort();
+        if (cause==="ambiguous") t.fixture.failed=true;
+        return cause==="busy-edit" ? "busy" : "open";
+      };
+      t.fixture.change=async()=>{
+        const current=t.fixture.current[0]!;
+        if (cause==="revision") current["revision"]="c".repeat(32);
+        if (cause==="different-name") current["app"]="changed";
+        if (cause==="expiry") current["expiresAt"]="2001-01-01T12:00:00Z";
+        if (cause==="failed-runtime") current["runtimeStatus"]="failed";
+        if (cause==="unknown-runtime") delete current["runtimeStatus"];
+        if (cause==="changed-idle") current["alwaysOn"]=false;
+        if (cause==="lost-idle") delete current["alwaysOn"];
+        if (cause==="invalid-idle") current["alwaysOn"]="true";
+        if (cause==="new-reservation") current["alwaysOn"]=true;
+        if (cause==="record") await writeFile(join(t.cwd,"DEPLOYMENT.md"),"new");
+      };
+      const throughCli = async () => {
+        const reply=await run(fresh,t.ctx);
+        return {exitCode:reply.exitCode,json:JSON.parse(reply.output)};
+      };
+      const out=cause==="ambiguous" ? await throughCli() :
+        await instantCommand(t.ctx,".",{app,updateOnly:slug,ifRevision:revision,signal:ctrl.signal});
+      expect(out.exitCode).not.toBe(0);
+      expect(t.events.slice(0,2)).toEqual(["owner","read"]);
+      expect(t.events.filter(e=>e==="update")).toHaveLength(cause==="ambiguous" ? 1 : 0);
+      expect(JSON.stringify(out.json.error)).not.toMatch(/--wait-for-capacity|waitForCapacitySeconds/);
+      if (cause==="ambiguous") expect(out.json.error).not.toHaveProperty("preflight");
+      else expect(out.json.error).toMatchObject({preflight:{uploaded:false}});
+    });
+  it.each(["running", "stopped"])("hosted admission permits a normal wake or sleep to %s",async status=>{
+    const t=await hosted(status==="running" ? "stopped":"running");
+    t.fixture.current[0]!["alwaysOn"]=false;
+    t.fixture.change=async()=>{t.fixture.current[0]!["runtimeStatus"]=status;};
+    const out=await run(fresh,t.ctx);
+    expect(t.events).toEqual(["owner","read","owner","update"]);
+    expect(out.exitCode).toBe(0);
+  });
+  it("hosted admission detects source changes during the first list before a default check",async()=>{
+    const t=await hosted();
+    const list=t.adapter.listDeployments;
+    t.adapter.listDeployments=async()=>{const result=await list();await writeFile(join(t.cwd,"server.js"),"changed");return result;};
+    const out=await run(fresh,t.ctx);
+    expect(t.events).toEqual(["owner"]);
+    expect(JSON.parse(out.output).error.preflight).toMatchObject({reason:"files-changed",uploaded:false});
+  });
+  it.each(["open", "full"])("hosted admission treats a missing hosted route as a conservative %s check",async capacity=>{
+    const t=await hosted();
+    t.fixture.read=async()=>"hosted-legacy";
+    Object.assign(t.adapter,{availability:async()=>{
+      t.events.push("ordinary");
+      return {ok:true,version:1,scope:"new",anonymous:true,static:"open",build:"open",dynamic:capacity,
+        isolatedNode:"open",supportsExactUpdate:true};
+    }});
+    const result=await run(fresh,t.ctx);
+    expect(t.events).toEqual(["owner","read","ordinary",...(capacity==="open"?["owner","update"]:[])]);
+    expect(result.exitCode).toBe(capacity==="open"?0:5);
+    if(capacity==="full")expect(JSON.parse(result.output).error.preflight).toMatchObject({reason:"full",uploaded:false});
+  });
+  it.each(["custom","settings","missing-state"])("hosted admission does not silently wait for %s",async cause=>{
+    const t=await hosted();
+    if(cause==="custom")t.ctx.env["OPENPOUCH_RUN_API"]="https://example.invalid";
+    if(cause==="missing-state")delete t.fixture.current[0]!["runtimeStatus"];
+    const result=await run([...fresh,...(cause==="settings"?["--var","X=1"]:[])],t.ctx);
+    expect(t.events).toEqual(["owner","update"]);
+    expect(result.exitCode).toBe(0);
+  });
   it.each(["running", "stopped"])("waits conservatively for a %s link on an earlier hosted release", async runtimeStatus => {
     const t = await setup();
     t.fixture.current[0]!["runtimeStatus"] = runtimeStatus;

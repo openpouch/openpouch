@@ -232,7 +232,7 @@ export function createOpenpouchServer(options: ServerOptions = {}): McpServer {
   server.registerTool(
     "openpouch_update",
     {
-      description: "Update exactly one live URL on the signed-in account. Match the project, latest preview and URL to openpouch_list. Keep conflicting history and stop. Without a local revision, review the live source with the owner first and pass ifRevision. Never substitute a newer ID to retry. For an unnamed link choose an unused app name. Back up files first. Sessions can disconnect. For multiplayer games, check the live rooms. Stop if matches are active or unknown. Proceed only with new joins blocked and after the game confirms zero live matches on the current server. Capacity cannot tell you this. If unavailable or rejected, never fall back to openpouch_deploy.",
+      description: "Update one owned URL. Match project, latest preview and URL to openpouch_list. Stop on conflicts and keep history. Without a local revision, review live source with the owner and pass ifRevision. Never substitute a newer ID. Name unnamed links uniquely. Back up files. Sessions can disconnect. For multiplayer games, check live rooms. Stop if matches are active or unknown. Proceed only with new joins blocked after the game confirms zero live matches. Capacity cannot tell you this. Eligible hosted Node updates check capacity once by default. Wait only with permission. Never replay an uncertain upload or fall back to openpouch_deploy.",
       annotations: { destructiveHint: true, readOnlyHint: false },
       inputSchema: instantInput.extend({
         app: name.describe("Current app name or an unused name for an unnamed link."),

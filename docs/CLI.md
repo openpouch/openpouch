@@ -1,5 +1,13 @@
 # CLI specification — command by command
 
+## Check a hosted update before packaging
+
+**BUILT in client 0.7.8.** Use `openpouch deploy . --app "$APP" --update-only "$SLUG" --if-revision "$REVIEWED_REVISION" --json` with the owner's approval. Keep the existing origin and use the exact reviewed revision or a matching local record. For a live hosted Node link listed as running or stopped on `https://<slug>.openpouch.sh`, the default client checks capacity for that link before packing files. Use the standard API origin, with or without the trailing slash. Omit settings changes (`--env-file`, `--var`, `--volume`, `--always-on`). A health path is allowed. Other hosts, named writes without an exact target, settings changes, static targets and links missing a recognized runtime state do not receive this automatic capacity read.
+
+A default check has no delayed poll. It can take up to 12 seconds for the capacity reads including the [legacy case](API.md#older-hosted-controller). Owner lookup, packaging, verification and the upload are outside that budget. If the check reports `busy` or `full`, exit 5, show the original link recovery instructions and return `error.preflight` with `lane: "dynamic"`, that `reason`, `uploaded: false` and `wait: { minSeconds: 1, maxSeconds: 900 }`. Nothing is queued. A full host can still have room for an update using its own running place. The per-link answer takes precedence.
+
+For an approved demo that can safely be replaced later, use [the bounded wait](#waiting-for-an-owned-node-update). Stop if active sessions are possible. Other preflight stops (`timeout`, `cancelled`, `disabled`, `unavailable`, `unknown`, `check-owner`, `files-changed`) omit retry bounds. A project change exits 2. A malformed private handoff can instead fail the initial local checks with exit 3. Check identity, file selection, local evidence and source before starting again. An error after upload can mean the outcome is uncertain. Check the original account before making any change. Never replay a POST.
+
 ## A refused runtime change
 
 **BUILT in 0.7.6.** After one authorized exact update, a [hosted compatibility refusal](API.md#exact-update-compatibility) returns exit 5. Human output and `error.fix` in JSON ask you to keep `--update-only`, check the Node entry and contact support for unsupported requirements. The upload was attempted. Preserve the existing URL and history. Do not substitute a newer revision or fall back to a create. Follow [the review steps](WORKFLOWS.md#when-an-update-needs-a-different-runtime).
@@ -486,7 +494,7 @@ Skip the wait for a live game. A capacity check cannot establish that matches fi
 openpouch deploy . --app "$APP" --update-only "$SLUG" --if-revision "$REVIEWED_REVISION" --wait-for-capacity 120 --json
 ```
 
-Use the reviewed local handoff or an explicit reviewed revision for a fresh checkout. The owning account must still have the same live dynamic URL, current revision and exact update support. Keep the existing name or choose one unused name for an unnamed link. Preserve environment, volume and always-on settings. Omit `--env-file`, `--var`, `--volume` and `--always-on`. An optional health path still applies. Without a wait, the normal exact update behavior remains unchanged.
+Use the reviewed local handoff or an explicit reviewed revision for a fresh checkout. The owning account must still have the same live dynamic URL, current revision and exact update support. Keep the existing name or choose one unused name for an unnamed link. Preserve environment, volume and always-on settings. Omit `--env-file`, `--var`, `--volume` and `--always-on`. An optional health path still applies. See [the default check from client 0.7.8](#check-a-hosted-update-before-packaging) for eligible hosted exact updates without the wait flag.
 
 The optional wait accepts 1–900 whole seconds. It starts at the private capacity check after the initial owner lookup. Only `busy` and `full` permit another read. Space checks by 10–11 seconds for the first five minutes and 20–21 seconds afterwards, at most 60 in total. Each check has at most six seconds and the remaining budget. Stop early if a full interval no longer fits. Cancellation, unrecognized results, unsupported servers, disabled updates and expiry prevent upload. The command can still take time to package, check ownership again, upload and verify the result.
 

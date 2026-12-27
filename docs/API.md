@@ -1,5 +1,9 @@
 # API reference — `@openpouch/core`
 
+## Client checks before an exact update
+
+**BUILT in client 0.7.8.** A qualifying [hosted update](CLI.md#check-a-hosted-update-before-packaging) now uses the [existing advisory endpoint](#owned-update-capacity) by default. It uses the owner's existing credentials on that origin. The [compatibility read](#older-hosted-controller) is anonymous and is permitted only on the documented missing-route response. An early stop is a local client result. There is no new HTTP status, server lease, queue or service entitlement. A later write can still lose a race.
+
 ## Exact update compatibility
 
 **BUILT in client 0.7.6.** A POST for an authenticated exact update may return HTTP 409 with `error` equal to `this revision needs a different runtime`. The current hosted service could not validate the candidate against the isolated Node profile. This includes an inconclusive compatibility check. It refuses that replacement before publishing it. Do not infer the base changed, infer the precise file responsible, or treat a failed check as guaranteed support on another target.

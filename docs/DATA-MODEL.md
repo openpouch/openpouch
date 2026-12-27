@@ -1,5 +1,9 @@
 # Data model — the three openpouch file formats
 
+## Transient update review
+
+**Client 0.7.8.** The [default check](CLI.md#check-a-hosted-update-before-packaging) uses no new persisted fields. In memory, bind the resolved source and project directory identities (device and inode), selected member metadata, API origin, authorization and local handoff. For each existing manifest, policy, evidence, deployment handoff and project claim, compare device, inode, bytes, mode, modification and change time in milliseconds. Use a distinct absence marker. Keep the working-directory claim stamp separate. During a validated legacy migration under the private lock, confirm the old stamp, store the claim privately and read back the exact secret-free pointer before advancing only its stamp. Other changes still stop. No credentials or file contents enter the receipt. The optional error wait range is in whole seconds.
+
 **Derived from:** `packages/core/src/manifest.ts`, `policy.ts`, `evidence.ts`, `approvals.ts` (zod schemas, v0) · **As of:** 2026-12-13, 0.5.0 hardening source
 
 All three files live in the **user's repo root**. All schemas are **strict**: unknown keys are rejected (this is a security feature — e.g. a `secrets` key in a manifest fails validation). All files share `"version": 0` (literal) and an optional `"$schema"` string.

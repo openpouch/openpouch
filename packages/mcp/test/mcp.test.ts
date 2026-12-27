@@ -256,6 +256,9 @@ describe("openpouch MCP server (harness-neutral, stdio-compatible)", () => {
     expect(update.description).toContain("new joins blocked");
     expect(update.description).toContain("game confirms zero");
     expect(update.description).toContain("Capacity cannot tell");
+    expect(update.description).toContain("check capacity once by default");
+    expect(update.description).toContain("Wait only with permission");
+    expect(update.description).toContain("Never replay an uncertain upload");
     expect(update.description!.length).toBeLessThan(700);
     expect(update.annotations?.destructiveHint).toBe(true);
   });
@@ -689,7 +692,8 @@ it("passes a structured startup result to an agent with no second upload", async
   } finally { await client.close(); await server.close(); }
 });
 
-it.each([false,true])("rechecks the original owner before one exact upload with earlier host %s", async older => {
+it.each([false, true].flatMap(older => [900, undefined].map(seconds => ({ older, seconds }))))(
+  "rechecks the original owner for earlier host $older and wait $seconds", async ({ older, seconds }) => {
   const cwd = await mkdtemp(join(tmpdir(),"op-reviewed-update-"));
   await writeFile(join(cwd,"package.json"),JSON.stringify({name:"demo",main:"server.js"}));
   await writeFile(join(cwd,"server.js"),"console.log(1)");
@@ -728,12 +732,17 @@ it.each([false,true])("rechecks the original owner before one exact upload with 
       arguments:{slug,app,ifRevision:revision,waitForCapacitySeconds}});
     for(const seconds of ["20",0,901,1.5])expect((await request(seconds)).isError).toBe(true);
     expect(calls).toEqual([]);
+    const noWait=await request(undefined);
+    expect(noWait.isError).toBe(true);
+    expect(parseText(noWait)).toMatchObject({ok:false,error:{preflight:{lane:"dynamic",reason:"full",uploaded:false,
+      wait:{minSeconds:1,maxSeconds:900}}}});
+    expect(calls.splice(0)).toEqual(older?["owner","read","ordinary"]:["owner","read"]);
     const timeout=await request(1);
     expect(timeout.isError).toBe(true);
     expect(parseText(timeout)).toMatchObject({ok:false,error:{preflight:{lane:"dynamic",reason:"timeout",uploaded:false}}});
     expect(calls.splice(0)).toEqual(older?["owner","read","ordinary"]:["owner","read"]);
     state="open";
-    expect(parseText(await request(900))).toMatchObject({ok:true,updated:true,url:item.url,app});
+    expect(parseText(await request(seconds))).toMatchObject({ok:true,updated:true,url:item.url,app});
     expect(calls).toEqual(older?["owner","read","ordinary","owner","update"]:["owner","read","owner","update"]);
   }finally{await client.close();await server.close();}
 });

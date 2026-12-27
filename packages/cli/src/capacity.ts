@@ -119,11 +119,13 @@ export async function nodeAdmission(read: (signal?: AbortSignal) => Promise<unkn
  * A specific older hosted response can only add a conservative delay to
  * the ordinary exact write. A general snapshot never authorizes a change. */
 export async function revisionAdmission(read: (signal: AbortSignal) => Promise<unknown>,
-  seconds: number, signal?: AbortSignal, timer = clock,
+  seconds: number | undefined, signal?: AbortSignal, timer = clock,
   older?: (signal: AbortSignal) => Promise<unknown>):
-  Promise<"open" | "cancelled" | "timeout" | "disabled" | "unavailable" | "unknown"> {
-  if (!validWait(seconds)) throw new Error("invalid capacity wait");
-  const started = timer.now(), until = started + seconds * 1000;
+  Promise<"open" | "full" | "busy" | "cancelled" | "timeout" | "disabled" | "unavailable" | "unknown"> {
+  if (seconds !== undefined && !validWait(seconds)) throw new Error("invalid capacity wait");
+  // Without an explicit budget do a single check. Allow for the older
+  // service's two 6 s HTTP reads, never a delayed poll or a repeated write.
+  const started = timer.now(), until = started + (seconds ?? 12) * 1000;
   let compatible = false;
   for (let reads = 0; reads < 60; reads++) {
     if (signal?.aborted) return "cancelled";
@@ -150,6 +152,7 @@ export async function revisionAdmission(read: (signal: AbortSignal) => Promise<u
     }
     if (state === "open" || state === "disabled" || state === "unavailable") return state;
     if (state !== "busy" && state !== "full") return "unknown";
+    if (seconds === undefined) return state;
     const ms = (timer.now() - started >= 300000 ? 20000 : 10000) + timer.jitter();
     if (reads === 59 || until - timer.now() <= ms) return "timeout";
     try { await timer.pause(ms, signal); }

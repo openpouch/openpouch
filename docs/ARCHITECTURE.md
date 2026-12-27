@@ -1,5 +1,9 @@
 # Architecture
 
+## Hosted exact update check
+
+**Client 0.7.8.** Both clients share `instantCommand` and `revisionAdmission`. A quiet local checkout and a unique project match are prerequisites. Capture [the review state](DATA-MODEL.md#transient-update-review) before listing the owner, check source and authorization around the capacity read, package only after an open decision, then verify the owner again. Require the reviewed, unexpired ID, slug, name binding, origin, revision, idle guarantee, live dynamic type and exact update support. Allow a normal wake or sleep of a known hosted runtime. Missing or failed runtime after that first valid state stops. The [client check](API.md#client-checks-before-an-exact-update) neither locks the filesystem nor grants a runtime. The host enforces admission again when receiving the single exact update.
+
 The CLI and MCP share the validated evidence writer in `packages/core/src/evidence-io.ts`. It derives a [target-specific recovery command](CLI.md#confirm-the-environment-after-a-handoff) from the newest deployment. The release builder injects the client version, and the CLI reuses the same command formatter after instant deployment. The provider selection defaults and service API stay unchanged.
 
 Architecture of the 0.5.0 service and 0.7.7 clients. Availability, account, checkout and runtime settings depend on the target service. Check the running service separately.
