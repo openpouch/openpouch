@@ -55,7 +55,7 @@ function verifyDiscovery() {
     throw new Error("Missing or inconsistent server discovery metadata");
   }
   // Update user-facing links only when the two tested downloads are live.
-  const published = "0.7.6"; // Update only after verifying both downloads from an empty installation.
+  const published = "0.7.7"; // Update only after verifying both downloads from an empty installation.
   if (server.version !== "0.7.7") throw new Error("Unexpected release client version");
   const root = "https://github.com/openpouch/openpouch/releases/";
   const archiveBase = root + "download/v" + published + "/";
@@ -108,13 +108,14 @@ function verifyDiscovery() {
   }
   // These are the two standalone GitHub assets, independent of npm registry metadata.
   const expected = new Map([
-    ["openpouch-0.7.6.tgz", "c4421d32eeebfed9663ca2af979fc6ac61305eb9ab28b7aff93d8e16c0f11051"],
-    ["openpouch-mcp-0.7.6.tgz", "19d0516e5ebbfb1228e8b9ce313d6cff485fdd486f3369cfefd291fe246b71cf"],
+    ["openpouch-0.7.7.tgz", "c7215bc2a4497272393aebadc4e04aee34d8d223b4c472591e8f34cee10a62ff"],
+    ["openpouch-mcp-0.7.7.tgz", "8fec1ee36a47c514248423b5f0225c751307c7e02097d033b60b76cefa1e77f8"],
   ]);
   const stamps = [...setup.matchAll(/^([a-f0-9]{64})  (openpouch(?:-mcp)?-[\d.]+\.tgz)$/gm)];
   if (stamps.length !== 2 || stamps.some(([, hash, name]) => expected.get(name) !== hash) || new Set(stamps.map(r => r[1])).size !== 2 ||
       ["openpouch", "openpouch-mcp"].some(name => !stamps.some(r => r[2] === name + "-" + published + ".tgz")) ||
       !setup.includes("## Use the " + published + " release\n") ||
+      !setup.includes("## Use the 0.7.6 release\n") ||
       !setup.includes("## Use the 0.7.5 release\n") ||
       !setup.includes("## Use the 0.7.4 release\n") ||
       !setup.includes("## Use the 0.7.3 release\n") ||
