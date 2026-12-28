@@ -33,9 +33,9 @@ When required protection, previously confirmed protection or a reported setting 
 
 For a link that must remain awake, use the reviewed `--app NAME --update-only SLUG --if-revision REVISION --always-on` on an eligible Node app after permission and capacity checks. Never combine this request with `--wait-for-capacity`. Omission leaves behavior to the server. An older host can lose a reservation on a name-only update. No new flag or request header.
 
-**Derived from:** `packages/cli/src/` (actual implementation) · **As of:** 2026-12-27 (0.7.7 source) · Built: `availability`, `deploy`, `list`, `delete`, `signup`, `activate`, `whoami`, `upgrade`, `data`, `init`, `inspect`, `plan`, `preview`, `prod`, `approve`, `verify`, `logs`, `rollback`, `feedback` (+ `--version`/`-v`/`version`, `help [command]`). The MCP server (BUILT, see MCP.md) wraps these same command functions. Account/API-key/quota subsystem (B3, SSOT D16): full spec in [ACCOUNTS.md](ACCOUNTS.md).
+**Derived from:** `packages/cli/src/` (actual implementation) · **As of:** 2026-12-27 (0.7.8 source) · Built: `availability`, `deploy`, `list`, `delete`, `signup`, `activate`, `whoami`, `upgrade`, `data`, `init`, `inspect`, `plan`, `preview`, `prod`, `approve`, `verify`, `logs`, `rollback`, `feedback` (+ `--version`/`-v`/`version`, `help [command]`). The MCP server (BUILT, see MCP.md) wraps these same command functions. Account/API-key/quota subsystem (B3, SSOT D16): full spec in [ACCOUNTS.md](ACCOUNTS.md).
 
-For the pinned CLI, follow the [0.7.7 installation guide](HARNESSES.md#use-the-077-release) and verify `openpouch --version`. npm 0.4.0 lacks the availability and exact-update commands.
+For the pinned CLI, follow the [0.7.8 installation guide](HARNESSES.md#use-the-078-release) and verify `openpouch --version`. npm 0.4.0 lacks the availability and exact-update commands.
 
 ## Invocation & global behavior
 
@@ -329,7 +329,7 @@ For example, `{"path":"/health","expectStatus":200,"timeoutMs":10000}` is the va
 
 ### Waiting for a known Node preview
 
-For `verify` in 0.7.7, allow 25,000 ms for one implicit `GET /` expecting 200 when the saved preview matches the latest live dynamic OpenPouch deployment. This covers the hosted 20-second ordinary slot wait and five seconds of margin. Startup can still take longer. Check [the exact binding conditions](DATA-MODEL.md#verification-budget). The client follows no redirects and adds no requests. It keeps the original exit codes, including 8 if any check failed.
+For `verify` in 0.7.8, allow 25,000 ms for one implicit `GET /` expecting 200 when the saved preview matches the latest live dynamic OpenPouch deployment. This covers the hosted 20-second ordinary slot wait and five seconds of margin. Startup can still take longer. Check [the exact binding conditions](DATA-MODEL.md#verification-budget). The client follows no redirects and adds no requests. It keeps the original exit codes, including 8 if any check failed.
 
 An explicit manifest root check keeps its timeout, expected status and defaults when selected. A one-off health path still replaces the configured check and defaults to 10 seconds and 200. If a root was configured and then overridden, the default root remains at 10 seconds as before. Other extra paths keep their own budgets. The waits are per request and sequential. A one-off value of `/` alone adds no second request.
 
