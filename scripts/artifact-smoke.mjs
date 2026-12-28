@@ -55,7 +55,7 @@ function verifyDiscovery() {
     throw new Error("Missing or inconsistent server discovery metadata");
   }
   // Update user-facing links only when the two tested downloads are live.
-  const published = "0.7.9"; // Update only after verifying both downloads from an empty installation.
+  const published = "0.7.10"; // Update only after verifying both downloads from an empty installation.
   if (server.version !== "0.7.10") throw new Error("Unexpected release client version");
   const root = "https://github.com/openpouch/openpouch/releases/";
   const archiveBase = root + "download/v" + published + "/";
@@ -108,13 +108,14 @@ function verifyDiscovery() {
   }
   // These are the two standalone GitHub assets, independent of npm registry metadata.
   const expected = new Map([
-    ["openpouch-0.7.9.tgz", "96fba4a51cbb5ebeef547ba82c21a0b8f787f8a5bd64b123bd32b9ab1b2affb2"],
-    ["openpouch-mcp-0.7.9.tgz", "2a739b1e327453749949bf6fb45d4074f6cfbdc4150c1d5e63640c2c29a6e3d3"],
+    ["openpouch-0.7.10.tgz", "7b63599857f09d43d2172eeb002e338ddd4fd1a91c5c6a85cc06eed8cd6a1ad5"],
+    ["openpouch-mcp-0.7.10.tgz", "9852d3ca79abcee213a1d986accbd5eec5350cccc0fef38eef40980819988331"],
   ]);
   const stamps = [...setup.matchAll(/^([a-f0-9]{64})  (openpouch(?:-mcp)?-[\d.]+\.tgz)$/gm)];
   if (stamps.length !== 2 || stamps.some(([, hash, name]) => expected.get(name) !== hash) || new Set(stamps.map(r => r[1])).size !== 2 ||
       ["openpouch", "openpouch-mcp"].some(name => !stamps.some(r => r[2] === name + "-" + published + ".tgz")) ||
       !setup.includes("## Use the " + published + " release\n") ||
+      !setup.includes("## Use the 0.7.9 release\n") ||
       !setup.includes("## Use the 0.7.8 release\n") ||
       !setup.includes("## Use the 0.7.7 release\n") ||
       !setup.includes("## Use the 0.7.6 release\n") ||
@@ -132,6 +133,11 @@ function verifyDiscovery() {
   }
   for (const path of ["README.md", "llms.txt", "docs/HARNESSES.md"]) {
     const guidance = read(path);
+    if (!guidance.includes("continue-with-a-different-agent") ||
+        !guidance.includes("previous-link") ||
+        !guidance.includes("a different URL")) {
+      throw new Error("Missing saved link guidance in " + path);
+    }
     if (!guidance.includes("one-attempt-during-sustained-pressure") ||
         !guidance.includes("only with permission to wait") ||
         !guidance.includes("Existing updates still stop at 900 seconds.")) {
@@ -184,6 +190,10 @@ function verifySkillCopies() {
                            "only with permission to wait", "No place is reserved.",
                            "Existing updates still stop at 900 seconds."]) {
     if (!main.includes(sentence)) throw new Error("Missing first-upload safeguard " + sentence);
+  }
+  for (const sentence of ["previous-link", "Keep the original folder", "match the exact URL",
+                          "a different URL", "Never delete local history"]) {
+    if (!main.includes(sentence)) throw new Error("Missing saved link safeguard " + sentence);
   }
   if (!helper.includes("suggestedSeconds:120") || !helper.includes("capacityReserved:false") || !helper.includes("receiptMatches") || !helper.includes("stop-and-review-current-state")) {
     throw new Error("Missing local result checks");

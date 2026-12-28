@@ -39,9 +39,9 @@ When required protection, previously confirmed protection or a reported setting 
 
 For a link that must remain awake, use the reviewed `--app NAME --update-only SLUG --if-revision REVISION --always-on` on an eligible Node app after permission and capacity checks. Never combine this request with `--wait-for-capacity`. Omission leaves behavior to the server. An older host can lose a reservation on a name-only update. No new flag or request header.
 
-**Derived from:** `packages/cli/src/` (actual implementation) · **As of:** 2026-12-28 (0.7.9 source) · Built: `availability`, `deploy`, `list`, `delete`, `signup`, `activate`, `whoami`, `upgrade`, `data`, `init`, `inspect`, `plan`, `preview`, `prod`, `approve`, `verify`, `logs`, `rollback`, `feedback` (+ `--version`/`-v`/`version`, `help [command]`). The MCP server (BUILT, see MCP.md) wraps these same command functions. Account/API-key/quota subsystem (B3, SSOT D16): full spec in [ACCOUNTS.md](ACCOUNTS.md).
+**Derived from:** `packages/cli/src/` (actual implementation) · **As of:** 2026-12-28 (0.7.10 source) · Built: `availability`, `deploy`, `list`, `delete`, `signup`, `activate`, `whoami`, `upgrade`, `data`, `init`, `inspect`, `plan`, `preview`, `prod`, `approve`, `verify`, `logs`, `rollback`, `feedback` (+ `--version`/`-v`/`version`, `help [command]`). The MCP server (BUILT, see MCP.md) wraps these same command functions. Account/API-key/quota subsystem (B3, SSOT D16): full spec in [ACCOUNTS.md](ACCOUNTS.md).
 
-For the pinned CLI, follow the [0.7.9 installation guide](HARNESSES.md#use-the-079-release) and verify `openpouch --version`. npm 0.4.0 lacks the availability and exact-update commands.
+For the pinned CLI, follow the [0.7.10 installation guide](HARNESSES.md#use-the-0710-release) and verify `openpouch --version`. npm 0.4.0 lacks the availability and exact-update commands.
 
 ## Invocation & global behavior
 
@@ -105,7 +105,7 @@ The prediction in `packages/cli/src/capacity.ts` is deliberately conservative. C
 openpouch deploy . --wait-for-capacity 120 --json
 ```
 
-The optional first-preview wait accepts a whole number of seconds from 1 through 2700 in 0.7.9. Up to 900 seconds the existing behavior applies. This section covers only new anonymous hosted Node projects. An [owned Node update](#waiting-for-an-owned-node-update) keeps its separate authenticated check and 900-second limit. With no flag there is no timed poll. For up to 900 seconds, wait only after a valid full or busy response. Space ordinary reads by 10–11 seconds during the first five minutes and 20–21 seconds thereafter.
+The optional first-preview wait accepts a whole number of seconds from 1 through 2700 in 0.7.10. Up to 900 seconds the existing behavior applies. This section covers only new anonymous hosted Node projects. An [owned Node update](#waiting-for-an-owned-node-update) keeps its separate authenticated check and 900-second limit. With no flag there is no timed poll. For up to 900 seconds, wait only after a valid full or busy response. Space ordinary reads by 10–11 seconds during the first five minutes and 20–21 seconds thereafter.
 
 **For sustained pressure**, choose a longer budget only with the owner's permission and enough time for delivery. With 901–2700 seconds, space reads following pressure by 20–21 seconds for the first five minutes. After five minutes space them by 40–41 seconds for budgets up to 2100 seconds and 55–56 seconds for larger budgets. When ordinary space appears, even on the first read, check again after 20–21 seconds before proceeding. Require a second ordinary opening. A closed gate discards the previous observation. A separate restricted opportunity must qualify independently and receive its own immediate confirmation. Two positive snapshots cannot guarantee a place, continuous availability or a successful upload. Use a single authorized attempt as shown in the [workflow](WORKFLOWS.md#one-attempt-during-sustained-pressure).
 

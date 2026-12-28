@@ -59,7 +59,7 @@ With client 0.7.5 a [previous-link stop](CLI.md#a-name-after-a-previous-preview)
 
 Read the effective setting from the deployment reply or the same revision in the authenticated list. If the result is unclear, stop and investigate privately. Keep the link and evidence. Avoid automatic retries, creating a new name, releasing a reservation or using a different account. Confirm health independently.
 
-**As of:** 2026-12-28 (0.7.9 client source) · derived from the actual CLI/MCP code in this repo. On any conflict, the code + tests win and this doc must be fixed.
+**As of:** 2026-12-28 (0.7.10 client source) · derived from the actual CLI/MCP code in this repo. On any conflict, the code + tests win and this doc must be fixed.
 
 openpouch's surfaces (CLI, MCP, `AGENTS.md`, `llms.txt`) list *verbs*. This doc lists the **workflows** — the ordered sequences those verbs combine into — so an agent runs a recipe, not a guess. R9 ("agent-legibility") treats this as a standing requirement: every multi-step thing an agent should do has a named recipe here, written so any harness can follow it.
 
@@ -356,8 +356,8 @@ The [local Lantern Relay exercise](../examples/lantern-relay/README.md) shows ho
 
 Use the [client 0.7.5 checks](CLI.md#capacity-before-the-archive). A stop with `error.preflight.uploaded: false` leaves the files on the operator's machine. Preserve the last working link and project history. Reconfirm the intended address or a complete backend before another attempt. A separate `availability` call is safe for new-link advice. Never invoke a deployment as a probe.
 
-For a fresh, anonymous Node preview on the hosted service, an agent with permission to deploy can [wait before the first upload](CLI.md#new-anonymous-node-preview-during-temporary-pressure). Set `--wait-for-capacity 120` or MCP `waitForCapacitySeconds: 120` for up to two minutes of capacity checks. The limit for 0.7.8 is 900 seconds. See [the longer option](#one-attempt-during-sustained-pressure) for 0.7.9. A timeout does not reserve a place. Never retry a submission with an unknown outcome.
+For a fresh, anonymous Node preview on the hosted service, an agent with permission to deploy can [wait before the first upload](CLI.md#new-anonymous-node-preview-during-temporary-pressure). Set `--wait-for-capacity 120` or MCP `waitForCapacitySeconds: 120` for up to two minutes of capacity checks. The limit for 0.7.8 is 900 seconds. See [the longer option](#one-attempt-during-sustained-pressure) for 0.7.9 and later. A timeout does not reserve a place. Never retry a submission with an unknown outcome.
 
 ## Wait for an existing Node update
 
-With an authorized replacement and a verified account, follow [the 0.7.9 update procedure](CLI.md#waiting-for-an-owned-node-update). For live games [check active rooms](#update-a-multiplayer-game-at-the-same-url) and skip the optional wait. Preserve the exact URL and reviewed revision. An anonymous capacity read can only delay an update. Check who owns the link again after waiting. On timeout, stop and preserve the original. Never switch to a new name to avoid a refusal.
+With an authorized replacement and a verified account, follow [the 0.7.10 update procedure](CLI.md#waiting-for-an-owned-node-update). For live games [check active rooms](#update-a-multiplayer-game-at-the-same-url) and skip the optional wait. Preserve the exact URL and reviewed revision. An anonymous capacity read can only delay an update. Check who owns the link again after waiting. On timeout, stop and preserve the original. Never switch to a new name to avoid a refusal.
