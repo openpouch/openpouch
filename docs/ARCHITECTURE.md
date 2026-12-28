@@ -2,7 +2,7 @@
 
 ## Checking before the first upload
 
-The 0.7.9 CLI and MCP share `instantCommand` and `nodeAdmission`. A caller sets an optional budget on a fresh anonymous hosted Node deployment. Public reads, timing and cancellation stay on the client. A second ordinary observation for budgets above 900 seconds can catch a revoked opening. A separate restricted opportunity must meet its own rules. A check holds no server lock, project or place. The command checks the project and credentials again before the only possible POST. There is no background dispatch, retry, new endpoint, new service or change to runtime admission.
+The [verified 0.7.9 CLI and MCP tools](HARNESSES.md#use-the-079-release) share `instantCommand` and `nodeAdmission`. A caller sets an optional budget on a fresh anonymous hosted Node deployment. Public reads, timing and cancellation stay on the client. A second ordinary observation for budgets above 900 seconds can catch a revoked opening. A separate restricted opportunity must meet its own rules. A check holds no server lock, project or place. The command checks the project and credentials again before the only possible POST. There is no background dispatch, retry, new endpoint, new service or change to runtime admission.
 
 ## Hosted exact update check
 

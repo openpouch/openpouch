@@ -350,4 +350,4 @@ For a fresh, anonymous Node preview on the hosted service, an agent with permiss
 
 ## Wait for an existing Node update
 
-With an authorized replacement and a verified account, follow [the 0.7.8 update procedure](CLI.md#waiting-for-an-owned-node-update). For live games [check active rooms](#update-a-multiplayer-game-at-the-same-url) and skip the optional wait. Preserve the exact URL and reviewed revision. An anonymous capacity read can only delay an update. Check who owns the link again after waiting. On timeout, stop and preserve the original. Never switch to a new name to avoid a refusal.
+With an authorized replacement and a verified account, follow [the 0.7.9 update procedure](CLI.md#waiting-for-an-owned-node-update). For live games [check active rooms](#update-a-multiplayer-game-at-the-same-url) and skip the optional wait. Preserve the exact URL and reviewed revision. An anonymous capacity read can only delay an update. Check who owns the link again after waiting. On timeout, stop and preserve the original. Never switch to a new name to avoid a refusal.

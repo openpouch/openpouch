@@ -1,6 +1,6 @@
 # Review a preview without uploading
 
-**Available in this source.** The [portable skill](../skills/openpouch-deploy/SKILL.md) includes a [local checker](../skills/openpouch-deploy/scripts/check.mjs). No npm install, OpenPouch account, application script or service call is required for the local check. The standalone CLI and MCP archives omit this helper. The [built-in capacity check in 0.7.8](CLI.md#capacity-before-the-archive) runs during a real deployment and can contact the service. Use a reviewed copy of the skill or the repository. Install only if the user requests it.
+**Available in this source.** The [portable skill](../skills/openpouch-deploy/SKILL.md) includes a [local checker](../skills/openpouch-deploy/scripts/check.mjs). No npm install, OpenPouch account, application script or service call is required for the local check. The standalone CLI and MCP archives omit this helper. The [built-in capacity check in 0.7.9](CLI.md#capacity-before-the-archive) runs during a real deployment and can contact the service. Use a reviewed copy of the skill or the repository. Install only if the user requests it.
 
 ## Check a user action separately
 
@@ -95,7 +95,7 @@ Require a consistent version 1 `new` read, anonymous publishing enabled, the pro
 
 For a **new authorized public preview** on the exact hosted base with a compatible trusted client, verify there is no key, existing link, local handoff, policy, environment option, target, name, volume or always-on. Never remove state or bypass a protection. Verify any restricted runtime will work for the app. It requires a self-contained Node server, no outgoing network and only temporary scratch writes. Allow time for startup beyond the requested wait.
 
-The portable checker keeps its conservative 900-second maximum for compatibility with the pinned client. A [longer budget](WORKFLOWS.md#one-attempt-during-sustained-pressure) requires a verified 0.7.9 or later and separate authorization.
+The portable checker keeps its conservative 900-second maximum for compatibility with earlier clients. Its hint is not permission to extend the wait. A [longer budget](WORKFLOWS.md#one-attempt-during-sustained-pressure) requires a verified 0.7.9 or later and separate authorization.
 
 Choose one [pre-upload wait](CLI.md#new-anonymous-node-preview-during-temporary-pressure) via `openpouch deploy . --wait-for-capacity 120 --redact-secrets --json` or `openpouch_deploy` with `waitForCapacitySeconds: 120`. Keep the separate health path if required. The client must validate the current state and files before the first POST. A freshly open ordinary lane also suffices. Stop on timeout, cancellation, changed input, missing capability or uncertainty. Do not start a second wait or replay a POST. Verify the resulting link and a feature before sharing. Existing projects keep their original address and their separate owner checks.
 
@@ -134,7 +134,7 @@ Stop at the first failed read. A `--keep` or `--resume` owner check can add a fi
 
 Never ask for keys in chat, send records to a model, print environment values, switch profiles silently or initiate recovery. Creating a second account will not restore this link. With the owner's permission, repeat only the private list read in the intended profile. Ask support if the original link is still missing. A signed-in list without the address is insufficient for a new upload.
 
-The helper sees the list, not the client version. The 0.4.0 clients can return a matching record but cannot make an exact update. Review the installed command help or tool schema separately. For a compatible option see [the verified 0.7.8 archives](HARNESSES.md#use-the-078-release). A match and a compatible client still require an explicit choice to publish.
+The helper sees the list, not the client version. The 0.4.0 clients can return a matching record but cannot make an exact update. Review the installed command help or tool schema separately. For a compatible option see [the verified 0.7.9 archives](HARNESSES.md#use-the-079-release). A match and a compatible client still require an explicit choice to publish.
 
 Keep all backups outside the upload. A local `*.tgz` filename such as the default `<app>-data.tgz` now stops the preflight with `review-private-material` regardless of letter case. The checker reviews the selected output only. This safeguard relies on that review and does not change file handling by the CLI or MCP server. Inspect custom archive names and generated output manually.
 
@@ -163,7 +163,7 @@ Alternatively use the [reviewed base](#before-an-update) invocation with the sam
 
 The object is added only after the normal owner checks succeed for a dynamic project at the selected root, using `--resume --owner` or `--keep URL --owner --if-revision BASE`. Both project files must agree, the last preview has a recorded matching revision, a dynamic kind, a deployment time no later than now and healthy status. The checker must have accepted the supplied startup codes. All listed identifiers, slugs and hosted URLs must agree within their rows. The target must have `claimed: true`, `runtimeStatus: "stopped"`, valid creation time no later than now, over 120 seconds of remaining life and no `alwaysOn` field. Suppress the hint if either the list or target carries `error`, `recoveryRequired` or `rolledBack`. Reported times are checked against the local clock. The time limit is a screening condition. It cannot guarantee that an upload will finish in time.
 
-4. **Skip the wait for games.** Stop if sessions are live or unclear. Do not rely on the checker to detect games, a pending write, settings, sessions or a client version. If an earlier transfer has an uncertain result, stop and review the original state with the owner. Never replay a request. If another option is required, keep it and skip this wait. With permission for a single exact revision and enough time, use the [private update check](CLI.md#waiting-for-an-owned-node-update) supported by the 0.7.8 client. Keep the reviewed name, URL, revision and any required health path. The delivery can still be rejected. Check the original URL, result, behavior and new revision before reporting success.
+4. **Skip the wait for games.** Stop if sessions are live or unclear. Do not rely on the checker to detect games, a pending write, settings, sessions or a client version. If an earlier transfer has an uncertain result, stop and review the original state with the owner. Never replay a request. If another option is required, keep it and skip this wait. With permission for a single exact revision and enough time, use the [private update check](CLI.md#waiting-for-an-owned-node-update) supported by the 0.7.9 client. Keep the reviewed name, URL, revision and any required health path. The delivery can still be rejected. Check the original URL, result, behavior and new revision before reporting success.
 
 ## Check an update at the original address
 

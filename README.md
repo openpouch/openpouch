@@ -18,21 +18,21 @@
 
 > Share only material intended for public access. Keep the private save link on the owner's device.
 
-**Version 0.7.8** · [Download the CLI and MCP server](https://github.com/openpouch/openpouch/releases/tag/v0.7.8) · [Verify and install](docs/HARNESSES.md#use-the-078-release)
+**Version 0.7.9** · [Download the CLI and MCP server](https://github.com/openpouch/openpouch/releases/tag/v0.7.9) · [Verify and install](docs/HARNESSES.md#use-the-079-release)
 
 **Is there room right now?** [Read the live JSON](https://openpouch.sh/api/availability) without installing anything. For a new guest link, look for `anonymous: true` and `open` in the right field. Choose `static` for ready files, `build` for a build that produces static files or `dynamic` for an app that runs a Node.js server. When the standard Node.js lane is full, a small, fresh anonymous app may still fit the [isolated runtime](docs/CLI.md#new-anonymous-node-preview-during-temporary-pressure). It has no outbound network and only temporary scratch writes. A compatible client checks eligibility before a single authorized upload. Keep the backend if the app needs it. [OpenAPI](openapi.json) · [Decision rules](docs/API.md#public-preview-capacity)
 
 To check from a terminal, this command downloads the pinned CLI and asks about capacity without uploading files.
 
 ```sh
-npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.7.8/openpouch-0.7.8.tgz openpouch availability --json
+npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.7.9/openpouch-0.7.9.tgz openpouch availability --json
 ```
 
 Before updating a live app, [choose a release you can recover](docs/WORKFLOWS.md#choose-a-release-you-can-recover). If the link is slow after inactivity, [check it without uploading again](docs/WORKFLOWS.md#when-a-check-has-no-http-status).
 
-**If there is no room**, 0.7.8 can stop a new upload before it sends project files. Look for `error.preflight.uploaded` set to `false` and [read the reason](docs/CLI.md#capacity-before-the-archive). Already have a Node link? Even on a full host, you may be able to update it in place. Follow the [exact update check](docs/CLI.md#check-a-hosted-update-before-packaging) and stop if anyone may still be playing. An availability check cannot reserve space.
+**If there is no room**, 0.7.9 can stop a new upload before it sends project files. Look for `error.preflight.uploaded` set to `false` and [read the reason](docs/CLI.md#capacity-before-the-archive). Already have a Node link? Even on a full host, you may be able to update it in place. Follow the [exact update check](docs/CLI.md#check-a-hosted-update-before-packaging) and stop if anyone may still be playing. An availability check cannot reserve space.
 
-For a fresh, anonymous Node preview on the hosted service, an agent with permission to deploy can [wait before the first upload](docs/CLI.md#new-anonymous-node-preview-during-temporary-pressure). Set `--wait-for-capacity 120` or MCP `waitForCapacitySeconds: 120` for up to two minutes of capacity checks. The optional limit is 1–900 seconds. A timeout does not reserve a place. Never retry a submission with an unknown outcome.
+For a fresh, anonymous Node preview on the hosted service, an agent with permission to deploy can [wait before the first upload](docs/CLI.md#new-anonymous-node-preview-during-temporary-pressure). Set `--wait-for-capacity 120` or MCP `waitForCapacitySeconds: 120` for up to two minutes of capacity checks. If the host stays full, choose [one longer check](docs/WORKFLOWS.md#one-attempt-during-sustained-pressure) only with permission to wait and enough time to finish. A fresh anonymous Node preview in 0.7.9 allows 1–2700 seconds. Existing updates still stop at 900 seconds. A timeout does not reserve a place. Never retry a submission with an unknown outcome.
 
 For a reviewed change to an existing Node app without live matches, use [the update wait](docs/CLI.md#waiting-for-an-owned-node-update) with `--app`, `--update-only` and the reviewed `--if-revision`, or use `openpouch_update` with `slug`, `app`, `ifRevision` and `waitForCapacitySeconds`. The client checks the target again before uploading. For a [multiplayer game](docs/WORKFLOWS.md#update-a-multiplayer-game-at-the-same-url), skip the optional wait and confirm the room and connection state before updating.
 
@@ -55,7 +55,7 @@ Check `openpouch availability --json` or `openpouch_availability` before a new u
 For a first public preview, run this inside a folder you have checked for private files.
 
 ```bash
-npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.7.8/openpouch-0.7.8.tgz openpouch deploy --redact-secrets --json
+npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.7.9/openpouch-0.7.9.tgz openpouch deploy --redact-secrets --json
 ```
 
 Check the returned `url` and `healthStatus`. Share the public address only after a healthy check. An anonymous preview normally expires after 72 hours. In this source the private save link is stored in a protected file outside the project. `.openpouch/claim.json` only points to it. Never paste the private link into a conversation. An account-owned deployment is already saved.

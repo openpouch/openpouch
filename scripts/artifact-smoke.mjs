@@ -55,7 +55,7 @@ function verifyDiscovery() {
     throw new Error("Missing or inconsistent server discovery metadata");
   }
   // Update user-facing links only when the two tested downloads are live.
-  const published = "0.7.8"; // Update only after verifying both downloads from an empty installation.
+  const published = "0.7.9"; // Update only after verifying both downloads from an empty installation.
   if (server.version !== "0.7.9") throw new Error("Unexpected release client version");
   const root = "https://github.com/openpouch/openpouch/releases/";
   const archiveBase = root + "download/v" + published + "/";
@@ -108,13 +108,14 @@ function verifyDiscovery() {
   }
   // These are the two standalone GitHub assets, independent of npm registry metadata.
   const expected = new Map([
-    ["openpouch-0.7.8.tgz", "6605f649577fd288a61b7a3f715099f3592aeede01415134e21d54f6c76596b3"],
-    ["openpouch-mcp-0.7.8.tgz", "bdc603f13107ba123461b2013ba6c0746214e161e8251922cdd7f5aefea29d8b"],
+    ["openpouch-0.7.9.tgz", "96fba4a51cbb5ebeef547ba82c21a0b8f787f8a5bd64b123bd32b9ab1b2affb2"],
+    ["openpouch-mcp-0.7.9.tgz", "2a739b1e327453749949bf6fb45d4074f6cfbdc4150c1d5e63640c2c29a6e3d3"],
   ]);
   const stamps = [...setup.matchAll(/^([a-f0-9]{64})  (openpouch(?:-mcp)?-[\d.]+\.tgz)$/gm)];
   if (stamps.length !== 2 || stamps.some(([, hash, name]) => expected.get(name) !== hash) || new Set(stamps.map(r => r[1])).size !== 2 ||
       ["openpouch", "openpouch-mcp"].some(name => !stamps.some(r => r[2] === name + "-" + published + ".tgz")) ||
       !setup.includes("## Use the " + published + " release\n") ||
+      !setup.includes("## Use the 0.7.8 release\n") ||
       !setup.includes("## Use the 0.7.7 release\n") ||
       !setup.includes("## Use the 0.7.6 release\n") ||
       !setup.includes("## Use the 0.7.5 release\n") ||
@@ -128,6 +129,14 @@ function verifyDiscovery() {
       !setup.includes("## Use the 0.5.0 release\n") ||
       !setup.includes("](#" + current + ")")) {
     throw new Error("Check release hashes, version and legacy setup links");
+  }
+  for (const path of ["README.md", "llms.txt", "docs/HARNESSES.md"]) {
+    const guidance = read(path);
+    if (!guidance.includes("one-attempt-during-sustained-pressure") ||
+        !guidance.includes("only with permission to wait") ||
+        !guidance.includes("Existing updates still stop at 900 seconds.")) {
+      throw new Error("Missing first-upload limits in " + path);
+    }
   }
   const sessionRule = "wait for open WebSockets to close normally";
   const game = read("examples/lantern-relay/README.md");
@@ -170,6 +179,11 @@ function verifySkillCopies() {
   const helper = skill("skills/openpouch-deploy/scripts/check.mjs");
   for (const word of ["--keep", "--owner", "--resume", "--if-revision", "--receipt", "receiptMatches", "nameSource", "--root-status", "--health-status", "startup", "isolatedOffer", "--wait-for-capacity", "waitForCapacitySeconds"]) {
     if (!main.includes(word) || !skill("docs/PREFLIGHT.md").includes(word)) throw new Error("Missing skill contract " + word);
+  }
+  for (const sentence of ["--wait-for-capacity 2700", "waitForCapacitySeconds: 2700",
+                           "only with permission to wait", "No place is reserved.",
+                           "Existing updates still stop at 900 seconds."]) {
+    if (!main.includes(sentence)) throw new Error("Missing first-upload safeguard " + sentence);
   }
   if (!helper.includes("suggestedSeconds:120") || !helper.includes("capacityReserved:false") || !helper.includes("receiptMatches") || !helper.includes("stop-and-review-current-state")) {
     throw new Error("Missing local result checks");
