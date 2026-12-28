@@ -50,8 +50,8 @@ export type AdmissionOptions = {
   signal?: AbortSignal;
 };
 
-export function validWait(seconds: number): boolean {
-  return Number.isInteger(seconds) && seconds >= 1 && seconds <= 900;
+export function validWait(seconds: number, guest = false): boolean {
+  return Number.isInteger(seconds) && seconds >= 1 && seconds <= (guest ? 2700 : 900);
 }
 
 export type Admission = AdmissionOptions & { candidate: () => Promise<boolean>; offerWait?: () => Promise<boolean> };
@@ -68,8 +68,10 @@ const clock = {
 export async function nodeAdmission(read: (signal?: AbortSignal) => Promise<unknown>,
   opts: Admission, timer = clock): Promise<CapacityDecision> {
   const { waitForCapacitySeconds: seconds, signal } = opts;
-  if (seconds !== undefined && !validWait(seconds)) throw new Error("invalid capacity wait");
+  if (seconds !== undefined && !validWait(seconds, true)) throw new Error("invalid capacity wait");
+  const extended = seconds !== undefined && seconds > 900;
   const until = seconds === undefined ? Infinity : timer.now() + seconds * 1000;
+  let confirmingRoom = false;
   let eligible: boolean | undefined;
   let checking = false;
   let polls = 0;
@@ -93,8 +95,18 @@ export async function nodeAdmission(read: (signal?: AbortSignal) => Promise<unkn
     }
     if (signal?.aborted) return "cancelled";
     if (timer.now() >= until) return "timeout";
-    if (!state.anonymous || (state.dynamic !== "busy" && state.dynamic !== "full")) return state;
-    if (state.isolatedNode === "open" && (checking || confirmations < 2) && (eligible ??= await opts.candidate())) {
+    if (!state.anonymous) return state;
+    if (state.dynamic === "open") {
+      if (!extended || confirmingRoom) return state;
+      // A brief opening may vanish during installation. A long first-preview
+      // wait requires a second ordinary observation. Never mix the two lanes.
+      confirmingRoom = true;
+      checking = false;
+    } else {
+      confirmingRoom = false;
+      if (state.dynamic !== "busy" && state.dynamic !== "full") return state;
+    }
+    if (!confirmingRoom && state.isolatedNode === "open" && (checking || confirmations < 2) && (eligible ??= await opts.candidate())) {
       if (signal?.aborted) return "cancelled";
       if (timer.now() >= until) return "timeout";
       if (checking) return { ...state, dynamic: "open" };
@@ -106,9 +118,11 @@ export async function nodeAdmission(read: (signal?: AbortSignal) => Promise<unkn
     }
     checking = false;
     if (seconds === undefined) return state;
-    // At most one delayed read per ten seconds. A smaller requested budget
-    // is a ceiling, never permission to poll more frequently.
-    const ms = (timer.now() - started >= 300000 ? 20000 : 10000) + timer.jitter();
+    // Space checks further apart for the extended budget. The two
+    // observations cost two reads and confer no reservation.
+    const cadence = timer.now() - started >= 300000 ? 20000 : 10000;
+    const sustained = seconds > 2100 && cadence === 20000 ? 55000 : cadence * 2;
+    const ms = (confirmingRoom ? 20000 : extended ? sustained : cadence) + timer.jitter();
     if (until - timer.now() <= ms) return "timeout";
     try { await timer.pause(ms, signal); }
     catch (e) { if (signal?.aborted) return "cancelled"; throw e; }

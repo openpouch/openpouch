@@ -2174,7 +2174,7 @@ describe("one authorized ordinary upload when Node slots are scarce", () => {
     t.queue[0]=state==="busy" ? {...full,build:state,static:state,dynamic:state} : full;
     const result=await run(["deploy",".","--json"],t.ctx);
     const out=JSON.parse(result.output);
-    expect(out.error.preflight).toEqual({lane:"dynamic",reason:state,uploaded:false,wait:{minSeconds:1,maxSeconds:900}});
+    expect(out.error.preflight).toEqual({lane:"dynamic",reason:state,uploaded:false,wait:{minSeconds:1,maxSeconds:2700}});
     expect(out.error.fix).toContain("--wait-for-capacity");
     expect(out.error.fix).toContain("waitForCapacitySeconds");
     expect(t.events).toEqual(["read"]);
@@ -2275,7 +2275,30 @@ describe("one authorized ordinary upload when Node slots are scarce", () => {
     expect(t.events).toEqual(["read"]);
     await expect(lstat(join(t.cwd,".openpouch"))).rejects.toMatchObject({code:"ENOENT"});
   });
-  it.each(["0","901","1.5","3e2","-1"," 8","", "03"])("bad wait %j causes no network reads",async value=>{
+  it.each([901, 1200, 2700])("uses a confirmed separate opening in a long guest wait (%i)", async n => {
+    const t = await setup();
+    const result = await run(["deploy", ".", "--wait-for-capacity", String(n), "--json"], t.ctx);
+    expect(t.events).toEqual(["read", "read", "ordinary"]);
+    expect(result.exitCode).toBe(0);
+  });
+  it.each([901, 2700])("does not extend the owner budget to %i", async n => {
+    const t = await setup();
+    const result = await run(["deploy", ".", "--app", "demo", "--update-only", "demo-abc123",
+      "--wait-for-capacity", String(n), "--json"], t.ctx);
+    expect(result.exitCode).toBe(2);
+    expect(t.events).toHaveLength(0);
+    const direct = await instantCommand(t.ctx, ".", {app: "demo", updateOnly: "demo-abc123", waitForCapacitySeconds: n});
+    expect(direct.exitCode).toBe(2);
+    expect(t.events).toHaveLength(0);
+  });
+  it("stops a long guest wait on a new local file before the one possible upload", async () => {
+    const t = await setup();
+    t.onRead(async () => { if (t.events.length === 2) await writeFile(join(t.cwd, "extra.js"), "0"); });
+    const result = await run(["deploy", ".", "--wait-for-capacity", "2700", "--json"], t.ctx);
+    expect(JSON.parse(result.output).error.preflight).toEqual({lane:"dynamic",reason:"files-changed",uploaded:false});
+    expect(t.events).toEqual(["read", "read"]);
+  });
+  it.each(["0","2701","10000","2700.0","1.5","3e2","-1"," 8","", "03"])("bad wait %j causes no network reads",async value=>{
     const t=await setup();
     expect((await run(["deploy",".","--wait-for-capacity="+value,"--json"],t.ctx)).exitCode).not.toBe(0);
     expect(t.events).toEqual([]);

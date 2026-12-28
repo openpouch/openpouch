@@ -45,7 +45,7 @@ The optional `error.preflight` in [error.schema.json](schemas/error.schema.json)
 
 ## Optional wait in a new guest preflight
 
-Only a dynamic `busy` or `full` preflight with `uploaded: false` can include the closed `wait` object with integer bounds `minSeconds: 1` and `maxSeconds: 900`. [The client rule](CLI.md#new-anonymous-node-preview-during-temporary-pressure) requires a fresh, unchanged, anonymous hosted Node project and excludes an already requested wait. This is a local option, never permission to upload.
+Only a dynamic `busy` or `full` preflight with `uploaded: false` can include the closed `wait` object. The lower bound is `minSeconds: 1`. The current maximum for a [new anonymous hosted Node preview](CLI.md#new-anonymous-node-preview-during-temporary-pressure) is `maxSeconds: 2700` from client 0.7.9. Earlier supporting clients and [exact owned updates](CLI.md#waiting-for-an-owned-node-update) report 900. The schema accepts either value for compatibility. Determine the operation from the actual command, never the number alone. An existing wait suppresses this suggestion. It grants no permission or priority.
 
 ## Optional first-start observation
 

@@ -93,9 +93,9 @@ try {
   assert.deepEqual([publicReads,uploads,visits,bytes>0],[1,1,1,true]);
   const b=await deploy("withdrawn",[],5);
   assert.equal(b.error?.preflight?.uploaded,false);
-  assert.deepEqual(b.error?.preflight?.wait,{minSeconds:1,maxSeconds:900});
+  assert.deepEqual(b.error?.preflight?.wait,{minSeconds:1,maxSeconds:2700});
   assert.deepEqual([publicReads,uploads,visits,bytes],[2,0,0,0]);
-  const c=await deploy("eligible",option,0);
+  const c=await deploy("eligible",["--wait-for-capacity","2700"],0);
   assert.equal(c.runtimeProfile,"isolated-node");
   assert.equal(c.updates,"claim-then-compatible-revision");
   assert.deepEqual([publicReads,uploads,visits,bytes>0],[2,1,1,true]);

@@ -1,5 +1,9 @@
 # Data model — the three openpouch file formats
 
+## Guest wait
+
+**Client 0.7.9.** No new persisted data. Optional integer `waitForCapacitySeconds` in seconds on new anonymous Node previews, 1 through 2700. The optional error hint carries integer seconds. Transient state includes the monotonic deadline in milliseconds, delayed ordinary confirmation, independent restricted confirmation, candidate eligibility, at most two restricted confirmations and a total read counter capped at 32 or 62. Drop the ordinary confirmation on a closed or different lane. The original source selection and empty account and handoff conditions are rechecked before sending a project. No identity data travels in the capacity checks.
+
 ## Transient update review
 
 **Client 0.7.8.** The [default check](CLI.md#check-a-hosted-update-before-packaging) uses no new persisted fields. In memory, bind the resolved source and project directory identities (device and inode), selected member metadata, API origin, authorization and local handoff. For each existing manifest, policy, evidence, deployment handoff and project claim, compare device, inode, bytes, mode, modification and change time in milliseconds. Use a distinct absence marker. Keep the working-directory claim stamp separate. During a validated legacy migration under the private lock, confirm the old stamp, store the claim privately and read back the exact secret-free pointer before advancing only its stamp. Other changes still stop. No credentials or file contents enter the receipt. The optional error wait range is in whole seconds.

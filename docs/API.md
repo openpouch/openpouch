@@ -1,5 +1,9 @@
 # API reference — `@openpouch/core`
 
+## Guest capacity read
+
+Client 0.7.9 keeps `validWait(seconds: number, guest = false): boolean` strict. Accept integers in 1 through 900 or through 2700 only with `guest` true. `nodeAdmission(read, opts, timer?)` performs [bounded reads](CLI.md#new-anonymous-node-preview-during-temporary-pressure) with the existing public availability shape and anonymous adapter. Return validated availability or a local timeout or cancellation. Throw on invalid budgets or unusable replies. No change to HTTP paths, payloads, result codes or the one authorized upload. The guest-specific bound in [error output](SCHEMAS.md#optional-wait-in-a-new-guest-preflight) is a client capability. It never grants access.
+
 ## Client checks before an exact update
 
 **BUILT in client 0.7.8.** A qualifying [hosted update](CLI.md#check-a-hosted-update-before-packaging) now uses the [existing advisory endpoint](#owned-update-capacity) by default. It uses the owner's existing credentials on that origin. The [compatibility read](#older-hosted-controller) is anonymous and is permitted only on the documented missing-route response. An early stop is a local client result. There is no new HTTP status, server lease, queue or service entitlement. A later write can still lose a race.

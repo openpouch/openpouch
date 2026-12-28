@@ -16,7 +16,140 @@ function clock() {
 }
 
 describe("bounded capacity wait", () => {
-  it.each([-1, 0, 0.1, 1.5, 901, NaN, Infinity])("rejects invalid budget %s", async n => {
+  it.each([901, 1200, 2100, 2101, 2700])("accepts %i only for a first anonymous preview", async seconds => {
+    expect(validWait(seconds)).toBe(false);
+    await expect(revisionAdmission(async () => "open", seconds)).rejects.toThrow("invalid capacity wait");
+    const timer = clock(), times: number[] = [];
+    const result = await nodeAdmission(async () => { times.push(timer.now()); return free; },
+      { candidate, waitForCapacitySeconds: seconds }, timer);
+    expect(result).toEqual(free);
+    expect(times).toEqual([0, 20000]);
+  });
+  it("rechecks an apparent opening before any long-wait upload and forgets a lost place", async () => {
+    const timer = clock(), times: number[] = [];
+    const result = await nodeAdmission(async () => {
+      times.push(timer.now());
+      return timer.now() < 5650 || timer.now() >= 1807000 ? free : full;
+    }, { candidate, waitForCapacitySeconds: 2700 }, timer);
+    expect(result).toEqual(free);
+    expect(times.slice(0, 3)).toEqual([0, 20000, 40000]);
+    expect(times.at(-2)).toBeGreaterThanOrEqual(1807000);
+    expect(timer.now() - times.at(-2)!).toBe(20000);
+    expect(timer.now()).toBeLessThan(2700000);
+    expect(times.length).toBeLessThanOrEqual(62);
+  });
+  it.each([0, 450, 1000])("fits the delayed opening after 30 minutes at jitter %i", async jitter => {
+    const timer = { ...clock(), jitter: () => jitter }, times: number[] = [];
+    const result = await nodeAdmission(async () => {
+      times.push(timer.now());
+      return timer.now() >= 1808000 ? free : full;
+    }, { candidate, waitForCapacitySeconds: 2700 }, timer);
+    expect(result).toEqual(free);
+    expect(times.at(-2)).toBeGreaterThanOrEqual(1808000);
+    expect(timer.now()).toBeLessThan(2700000);
+    expect(times.length).toBeLessThanOrEqual(62);
+    expect(times[1]).toBe(20000 + jitter);
+    expect(times.at(-2)! - times.at(-3)!).toBe(55000 + jitter);
+    expect(timer.now() - times.at(-2)!).toBe(20000 + jitter);
+  });
+  it.each([0, 500, 1000])("waits through 42 minutes with a one second hole (jitter %i)", async jitter => {
+    const timer = { ...clock(), jitter: () => jitter }, times: number[] = [];
+    const result = await nodeAdmission(async () => {
+      times.push(timer.now());
+      const t = timer.now();
+      return (t >= 1400000 && t < 1401000) || t >= 2545000 ? free : full;
+    }, {candidate, waitForCapacitySeconds: 2700}, timer);
+    expect(result).toEqual(free);
+    expect(times.length).toBeLessThanOrEqual(62);
+    expect(times.at(-2)).toBeGreaterThanOrEqual(2545000);
+    expect(times.at(-2)! - times.at(-3)!).toBe(55000 + jitter);
+    expect(timer.now() - times.at(-2)!).toBe(20000 + jitter);
+    expect(timer.now()).toBeLessThan(2700000);
+  });
+  it.each([901, 2100, 2101, 2700])("does not upload during a transient 17 second opening (%i)", async seconds => {
+    const timer = clock(), times: number[] = [];
+    const decision = await nodeAdmission(async () => {
+      times.push(timer.now());
+      return timer.now() < 17000 ? free : full;
+    }, {candidate, waitForCapacitySeconds: seconds}, timer);
+    expect(decision).toBe("timeout");
+    expect(times.slice(0, 2)).toEqual([0, 20000]);
+    expect(times.length).toBeLessThanOrEqual(62);
+    expect(times.at(-1)).toBeLessThan(seconds * 1000);
+  });
+  it.each([0, 500, 1000])("observes the read ceiling under changing pressure at jitter %i", async jitter => {
+    const timer = { ...clock(), jitter: () => jitter };
+    let n = 0;
+    const decision = await nodeAdmission(async () => {
+      n++;
+      return n <= 2 ? offer : n % 2 ? free : busy;
+    }, {candidate: async () => false, waitForCapacitySeconds: 2700}, timer);
+    expect(decision).toBe("timeout");
+    expect(n).toBe(62);
+    expect(timer.now()).toBeLessThan(2700000);
+  });
+  it("does not confirm ordinary room with a different offer", async () => {
+    const queue = [free, offer, full, free, free], timer = clock();
+    expect(await nodeAdmission(async () => queue.shift(), {candidate, waitForCapacitySeconds: 901}, timer)).toEqual(free);
+    expect(timer.now()).toBe(60000);
+    expect(queue).toHaveLength(0);
+  });
+  it("waits for ordinary capacity to be stable after a withdrawn offer", async () => {
+    const queue = [offer, free, free], timer = clock();
+    expect(await nodeAdmission(async () => queue.shift(), {candidate, waitForCapacitySeconds: 901}, timer)).toEqual(free);
+    expect(timer.now()).toBe(20000);
+    expect(queue).toHaveLength(0);
+  });
+  it("leaves a separately confirmed isolated offer usable without the ordinary delay", async () => {
+    const timer = clock(), queue = [offer, offer];
+    const decision = await nodeAdmission(async () => queue.shift(), {candidate, waitForCapacitySeconds: 2700}, timer);
+    expect(decision).toEqual({ ...offer, dynamic: "open" });
+    expect(queue).toHaveLength(0);
+    expect(timer.now()).toBe(0);
+  });
+  it("does not treat a final unconfirmed opening as permission", async () => {
+    const timer = clock();
+    const status = await nodeAdmission(async () => timer.now() >= 900000 ? free : full,
+      {candidate, waitForCapacitySeconds: 901}, timer);
+    expect(status).toBe("timeout");
+    expect(timer.now()).toBe(900000);
+  });
+  it("bounds flapping and still has no fallback at the read limit", async () => {
+    const timer = clock();
+    let count = 0;
+    expect(await nodeAdmission(async () => ++count % 2 ? full : free, {candidate, waitForCapacitySeconds: 2700}, timer))
+      .toBe("timeout");
+    expect(count).toBe(62);
+  });
+  it("a cancelled confirmation never calls back for another read", async () => {
+    const ac = new AbortController(), queue = [free, free];
+    const timer = { ...clock(), pause: async (_ms: number, signal?: AbortSignal) => {
+      expect(signal).toBe(ac.signal);
+      ac.abort();
+    }};
+    expect(await nodeAdmission(async () => queue.shift(), {candidate, signal: ac.signal, waitForCapacitySeconds: 2700}, timer))
+      .toBe("cancelled");
+    expect(queue).toHaveLength(1);
+  });
+  it("does not treat a late or incomplete response as an opening", async () => {
+    const timer = clock();
+    let count = 0;
+    expect(await nodeAdmission(async () => {
+      if (++count === 2) await timer.pause(894000);
+      return free;
+    }, { candidate, waitForCapacitySeconds: 901 }, timer)).toBe("timeout");
+    const queue = [free, {ok:true}, free];
+    await expect(nodeAdmission(async () => queue.shift(), {candidate, waitForCapacitySeconds: 2700}, clock()))
+      .rejects.toThrow("availability unknown");
+    expect(queue).toHaveLength(1);
+  });
+  it.each([busy, full])("drops a prior ordinary observation after pressure %#", async closed => {
+    const queue = [free, closed, free, free], timer = clock();
+    expect(await nodeAdmission(async () => queue.shift(), {candidate, waitForCapacitySeconds: 2700}, timer)).toEqual(free);
+    expect(timer.now()).toBe(60000);
+    expect(queue).toHaveLength(0);
+  });
+  it.each([-1, 0, 0.1, 1.5, 2701, NaN, Infinity])("rejects invalid budget %s", async n => {
     expect(validWait(n)).toBe(false);
     await expect(nodeAdmission(async () => free, { candidate, waitForCapacitySeconds: n })).rejects.toThrow();
   });

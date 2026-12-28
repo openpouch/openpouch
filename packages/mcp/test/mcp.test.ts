@@ -641,10 +641,10 @@ it("checks anonymous waiting separately and preserves the strict update contract
     const name="openpouch_deploy";
     const tools=(await client.listTools()).tools;
     const props=(n:string)=>tools.find(t=>t.name===n)?.inputSchema.properties;
-    expect(props(name)).toMatchObject({waitForCapacitySeconds:{minimum:1,maximum:900,type:"integer"}});
+    expect(props(name)).toMatchObject({waitForCapacitySeconds:{minimum:1,maximum:2700,type:"integer"}});
     expect(props("openpouch_update")).toMatchObject({waitForCapacitySeconds:{minimum:1,maximum:900,type:"integer"}});
     expect((await client.callTool({name:"openpouch_update",arguments:{cwd,app:"demo",slug:"demo-ab12cd",waitForCapacitySeconds:1}})).isError).toBe(true);
-    for(const seconds of ["20",0,901,1.5]) {
+    for(const seconds of ["20",0,2701,1.5]) {
       expect((await client.callTool({name,arguments:{cwd,waitForCapacitySeconds:seconds}})).isError).toBe(true);
     }
     expect(events).toHaveLength(0);
@@ -652,7 +652,7 @@ it("checks anonymous waiting separately and preserves the strict update contract
     expect(stopped.isError).toBe(true);
     expect(JSON.stringify(stopped)).toContain("timeout");
     offered=true;
-    const ready=await client.callTool({name,arguments:{cwd,waitForCapacitySeconds:900}});
+    const ready=await client.callTool({name,arguments:{cwd,waitForCapacitySeconds:2700}});
     expect(events).toEqual(["public","public","public","ordinary"]);
     expect(ready.isError).not.toBe(true);
     expect(JSON.stringify(ready)).toContain("isolated-node");

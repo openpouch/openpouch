@@ -95,6 +95,8 @@ Require a consistent version 1 `new` read, anonymous publishing enabled, the pro
 
 For a **new authorized public preview** on the exact hosted base with a compatible trusted client, verify there is no key, existing link, local handoff, policy, environment option, target, name, volume or always-on. Never remove state or bypass a protection. Verify any restricted runtime will work for the app. It requires a self-contained Node server, no outgoing network and only temporary scratch writes. Allow time for startup beyond the requested wait.
 
+The portable checker keeps its conservative 900-second maximum for compatibility with the pinned client. A [longer budget](WORKFLOWS.md#one-attempt-during-sustained-pressure) requires a verified 0.7.9 or later and separate authorization.
+
 Choose one [pre-upload wait](CLI.md#new-anonymous-node-preview-during-temporary-pressure) via `openpouch deploy . --wait-for-capacity 120 --redact-secrets --json` or `openpouch_deploy` with `waitForCapacitySeconds: 120`. Keep the separate health path if required. The client must validate the current state and files before the first POST. A freshly open ordinary lane also suffices. Stop on timeout, cancellation, changed input, missing capability or uncertainty. Do not start a second wait or replay a POST. Verify the resulting link and a feature before sharing. Existing projects keep their original address and their separate owner checks.
 
 ## Resume after changing assistants

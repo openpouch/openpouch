@@ -385,6 +385,8 @@ it("narrows the optional wait to a fresh busy or full Node preflight", () => {
       preflight:{lane:"dynamic",reason:"full",uploaded:false,wait,...overrides}}});
   expect(valid({})).toBe(true);
   expect(valid({reason:"busy"})).toBe(true);
+  expect(valid({wait:{minSeconds:1,maxSeconds:2700}})).toBe(true);
+  expect(valid({wait:{minSeconds:1,maxSeconds:2701}})).toBe(false);
   for (const change of [{lane:"static"},{lane:"build"},{reason:"timeout"},{reason:"unknown"},
     {uploaded:true},{wait:{...wait,maxSeconds:901}},{wait:{...wait,url:"invalid"}},{wait:{maxSeconds:900}}]) {
     expect(valid(change)).toBe(false);

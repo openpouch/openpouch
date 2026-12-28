@@ -83,7 +83,7 @@ const USAGE = [
   "  --limit <n>    (logs) number of log lines, default: 50",
   "  --var K=V      (deploy) set an env var in the deployed app (repeatable); the value never appears in output/logs/evidence",
   "  --app <name>   (deploy) create or update by account name",
-  "  --wait-for-capacity <seconds> (deploy) new anonymous or exact owned Node target, 1–900",
+  "  --wait-for-capacity <seconds> (deploy) new anonymous Node 1–2700, exact owned Node 1–900",
   "  --update-only <slug> (deploy) require this exact owned link with --app, never create",
   "  --if-revision <id>   (deploy) reviewed code revision for --update-only, required without a recorded revision",
   "  --env-file <f> (deploy) load env vars from a dotenv file (KEY=value per line)",
@@ -145,7 +145,7 @@ const COMMAND_HELP: Record<string, string[]> = {
     "  --always-on      request a Node app that stays awake when idle. Check plan limits privately with openpouch whoami --json.",
     "  --volume         request persistent /data for a new Node app on an eligible plan. Exact updates cannot add storage.",
     "                   Neither option can be combined with --wait-for-capacity. Changing a live app can interrupt sessions.",
-    "  --wait-for-capacity <seconds>  1–900 seconds for a fresh anonymous hosted Node preview or an owned Node --update-only target. One upload. No queue or replay.",
+    "  --wait-for-capacity <seconds>  New anonymous hosted Node preview 1–2700 seconds. Above 900, confirm ordinary room twice. Owned Node --update-only target 1–900. One upload. No queue or replay.",
     "                   A supported hosted Node --update-only with unchanged settings checks the exact target once by default.",
     "                   Never retry automatically. Wait only with permission, a stable project and safe session conditions.",
     "  --env-file <f>   load env vars from a dotenv file (KEY=value per line)",
@@ -453,10 +453,10 @@ export async function run(argv: string[], ctx: CliContext): Promise<CliResult> {
   }
   const wait = parsed.values["wait-for-capacity"];
   if (parsed.positionals.some(v => v === "--wait-for-capacity" || v.startsWith("--wait-for-capacity=")) ||
-      (wait !== undefined && (command !== "deploy" || parsed.positionals.length > 2 || !/^[1-9][0-9]{0,2}$/.test(wait) ||
-        Number(wait) > 900 || parsed.tokens.filter(t => t.kind === "option" && t.name === "wait-for-capacity").length !== 1))) {
+      (wait !== undefined && (command !== "deploy" || parsed.positionals.length > 2 || !/^[1-9][0-9]{0,3}$/.test(wait) ||
+        Number(wait) > (parsed.values["update-only"] === undefined ? 2700 : 900) || parsed.tokens.filter(t => t.kind === "option" && t.name === "wait-for-capacity").length !== 1))) {
     return render(errorResult(EXIT.USAGE, "usage", "invalid capacity wait",
-      "Use --wait-for-capacity once with 1 to 900 whole seconds for a new anonymous Node preview or an exact owned Node update."), json);
+      "Use --wait-for-capacity once with whole seconds. New anonymous Node preview 1 to 2700. Exact owned Node update 1 to 900."), json);
   }
   const updateOnly = parsed.values["update-only"];
   const ifRevision = parsed.values["if-revision"];

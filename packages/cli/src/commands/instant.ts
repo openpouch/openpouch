@@ -271,7 +271,7 @@ function beforeUpload(lane: PreviewLane, reason: StopReason, canWait = false): C
     "For an authorized update keep the original settings and use --app NAME --update-only SLUG or openpouch_update with app and slug. " +
     "Only if local revision evidence is missing, review the live source with its owner first and supply --if-revision or ifRevision. " +
     "Keep history. Stop on conflict or active or unknown game sessions. Back up files first.";
-  const keep = optional ? "With permission for this new preview, keep the same folder and options. A single deploy can check capacity first with --wait-for-capacity 120 or MCP waitForCapacitySeconds=120 (1 to 900 seconds). No place is reserved. Never repeat an uncertain upload." :
+  const keep = optional ? "With permission for this new preview, keep the same folder and options. A single deploy can check capacity first with --wait-for-capacity 120 or MCP waitForCapacitySeconds=120 (1 to 2700 seconds). For sustained pressure, only with approval and a long enough tool timeout, use up to 2700 seconds. Above 900, confirm ordinary capacity twice. No place is reserved. Never repeat an uncertain upload." :
     reason === "files-changed" ? "Wait for local changes to finish and review the folder again." :
     reason === "previous-link" ? review + " For a separate new URL, get approval and use a separate reviewed project folder." :
     reason === "exact-required" ? review + " Explicitly require always-on if the app must stay awake." :
@@ -282,7 +282,7 @@ function beforeUpload(lane: PreviewLane, reason: StopReason, canWait = false): C
   const category = reason === "account-required" ? "auth" : reason === "different-kind" || reason === "files-changed" ? "usage" : "provider";
   return summarized(category === "auth" ? EXIT.AUTH : category === "usage" ? EXIT.USAGE : EXIT.PROVIDER,
     { ok: false, error: { category, message, fix, preflight: { lane, reason, uploaded: false,
-      ...(optional ? { wait: { minSeconds: 1, maxSeconds: 900 } } : {}) } } },
+      ...(optional ? { wait: { minSeconds: 1, maxSeconds: 2700 } } : {}) } } },
     message + " No project files were uploaded. " + fix, ["openpouch deploy"]);
 }
 
@@ -619,8 +619,8 @@ export async function instantCommand(
   const guestWait = seconds !== undefined && target === undefined;
   const exactWait = seconds !== undefined && target !== undefined;
   const waitUsage = () => errorResult(EXIT.USAGE, "usage", "waiting requires a fresh anonymous Node preview or an exact owned Node update",
-    "Use 1 to 900 whole seconds. Keep the original account, link and reviewed revision for an update. Omit the wait when changing environment or storage settings.");
-  if (seconds !== undefined && (!validWait(seconds) || (guestWait && (appName !== undefined || reviewed !== undefined)) ||
+    "Use whole seconds. New anonymous Node preview 1 to 2700. Exact owned Node update 1 to 900. Keep the original account, link and reviewed revision for an update. Omit the wait when changing environment or storage settings.");
+  if (seconds !== undefined && (!validWait(seconds, guestWait) || (guestWait && (appName !== undefined || reviewed !== undefined)) ||
       envOpts?.envFile !== undefined || envOpts?.vars !== undefined || envOpts?.volume || envOpts?.alwaysOn)) return waitUsage();
   if (exactWait && envOpts?.signal?.aborted) return updateStopped("cancelled");
   if (reviewed !== undefined && (target === undefined || !validRevision(reviewed))) {
