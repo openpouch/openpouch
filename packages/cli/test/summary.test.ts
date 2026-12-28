@@ -178,6 +178,16 @@ describe("keep-story pricing + tellYourUser hand-off (user feedback #1, 2026-07-
     expect(s).not.toContain("$15");
     expect(s).not.toContain("pricing");
   });
+  it("distinguishes a one-use extension from saving the same URL for updates", () => {
+    const site = {name:"demo", url:"https://demo-x.openpouch.sh", expiresAt:"2026-06-16T14:30:00Z"};
+    for (const text of [instantDeploySummary(site),tellYourUser(site)]) {
+      expect(text).toContain("once");
+      expect(text).toMatch(/7-day extension uses up the link without enabling updates/);
+      expect(text).toMatch(/free account/);
+      expect(text).not.toContain("/claim/");
+    }
+  });
+
   it("tellYourUser (anonymous): URL, exact date, all three keep ways incl. price, doing-nothing-is-fine — never the claim link/token", () => {
     const t = tellYourUser({ url: "https://joey-x.openpouch.sh", expiresAt: "2026-06-16T14:30:00Z" });
     expect(t).toContain("https://joey-x.openpouch.sh");

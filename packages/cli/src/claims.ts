@@ -22,6 +22,26 @@ export async function projectClaimStamp(cwd: string): Promise<string> {
   return file ? [file.dev, file.ino, file.size, file.mode, file.mtimeMs, file.ctimeMs].join(":") : "-";
 }
 
+/** Validate a local pointer or an older receipt in place. Never follow a path in it. */
+export async function matchesPreview(cwd: string, preview: { slug: string; url: string; expiresAt: string }): Promise<boolean> {
+  const local = join(await realpath(cwd), ".openpouch");
+  if (!await existingPrivateDirectory(local)) return false;
+  const raw = await readRegular(join(local, "claim.json"), 16384);
+  if (!raw) return false;
+  const p: unknown = JSON.parse(raw);
+  if (!p || typeof p !== "object" || Array.isArray(p)) return false;
+  const fields = p as Record<string, unknown>;
+  if (fields.slug !== preview.slug || fields.url !== preview.url || fields.expiresAt !== preview.expiresAt) return false;
+  // 0.4.0 also added a non-secret reminder alongside the five receipt
+  // fields. Never render it. Stripping JSON strings before counting separators
+  // rejects duplicate fields, including spellings that differ only by escapes.
+  const length = Object.keys(fields).length;
+  if (length !== 5 && !(length === 6 && validClaim(p) && typeof fields.note === "string")) return false;
+  if (raw.replace(/"(?:[^"\\]|\\.)*"/g, "").split(":").length !== length + 1) return false;
+  return validClaim(p) || (fields.version === 1 && typeof fields.privateFile === "string" &&
+    !fields.privateFile.includes("\0") && isAbsolute(fields.privateFile));
+}
+
 export async function hasProjectClaim(cwd: string): Promise<boolean> {
   return await projectClaimStamp(cwd) !== "-";
 }

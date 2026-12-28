@@ -124,7 +124,8 @@ export function instantDeploySummary(i: InstantDeploySummaryInput): string {
   // openpouch surface, so if the price isn't here, it doesn't exist for them.
   // One honest sentence, no push: doing nothing stays a fine outcome.
   const keep =
-    `A private save link can extend it to 7 days or save it to a free account. ` +
+    `The private save link works once. To update this address later, save it to a free account. ` +
+    `Choosing the 7-day extension uses up the link without enabling updates. ` +
     `It was deliberately left out of this report because it works like a password. ` +
     `The file .openpouch/claim.json points to its protected location. Open it locally, without copying it into chat. ` +
     `Account links can be reused for revisions. Paid plans are listed from $15/month at openpouch.dev/pricing. ` +
@@ -209,7 +210,8 @@ export function tellYourUser(i: {
   }
   return (
     `Your app is live at ${i.url}. ${linkScope} It's a free preview and expires on ${friendlyUtc(i.expiresAt)} ` +
-    `unless you keep it. A free save link extends the preview to 7 days. A free account keeps it while it is used. ` +
+    `unless you keep it. Use the free save link once and keep it private. Choose a free account for future updates at this address. ` +
+    `The 7-day extension uses up the link without enabling updates. ` +
     `Find the same address in your account before sending a revision. Paid plans are listed from $15/month ` +
     `at openpouch.dev/pricing. Check availability first. Doing nothing is fine if you only need this preview.`
   );

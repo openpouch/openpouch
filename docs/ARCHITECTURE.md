@@ -1,5 +1,9 @@
 # Architecture
 
+## Inspect the saved link before admission
+
+`commands/instant.ts` owns the hosted plain-preview decision for both clients. `claims.ts` checks the local receipt. The anonymous Run adapter only reads public deployment metadata. Compare the selected files, project records, account context and endpoint around preparation and the final check. Reuse the normal service admission and single POST. Two metadata reads reduce a race with a concurrent save. Neither is a lock. Existing exact updates retain their own ownership and revision guards.
+
 ## Checking before the first upload
 
 The [verified 0.7.9 CLI and MCP tools](HARNESSES.md#use-the-079-release) share `instantCommand` and `nodeAdmission`. A caller sets an optional budget on a fresh anonymous hosted Node deployment. Public reads, timing and cancellation stay on the client. A second ordinary observation for budgets above 900 seconds can catch a revoked opening. A separate restricted opportunity must meet its own rules. A check holds no server lock, project or place. The command checks the project and credentials again before the only possible POST. There is no background dispatch, retry, new endpoint, new service or change to runtime admission.

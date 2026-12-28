@@ -2,13 +2,13 @@
 
 **Check an update before upload.** For an exact hosted Node update with unchanged settings, this client checks the original target once by default. If `error.preflight.uploaded` is false, no archive went to the server. Keep the link and revision. Only wait with permission and safe session conditions. Never resend an uncertain upload.
 
-**Keep a previous URL.** Older MCP clients such as 0.4.0 can ignore a supplied name. When a project has a prior preview, 0.7.8 can stop a name-only upload with `previous-link`. Preserve the project history. Check the original account and URL privately. Follow the [exact update procedure](https://github.com/openpouch/openpouch/blob/main/docs/WORKFLOWS.md#continue-from-an-older-client) with approval. Repeating a plain upload creates a new address.
+**Keep a previous URL.** Older MCP clients such as 0.4.0 can ignore a supplied name. When a project has a prior preview, 0.7.8 can stop a name-only upload with `previous-link`. Preserve the project history. Check the original account and URL privately. Follow the [exact update procedure](https://github.com/openpouch/openpouch/blob/main/docs/WORKFLOWS.md#continue-from-an-older-client) with approval. In 0.7.10 a plain hosted upload can also stop before a new address is created. If your list is empty while signed out, restore access locally. An approved repeat of a still-temporary preview makes a separate link.
 
 When checking a known live Node preview in its original folder, allow up to 25 seconds for the default home page check. An explicit home page health check keeps its existing timing. If there is no HTTP status, keep the same address. After checking the target and permission, retry the same read-only verification at most once. Never repeat an app action or republish on that evidence.
 
 **When a demo can wait.** Since 0.7.9, a new anonymous hosted Node preview can use up to 2700 seconds with permission. Above 900, the client checks ordinary room twice, 20 to 21 seconds apart. Check the client version, source, permission and tool timeout first. A slot can disappear after the last read. A timeout ends the attempt without an upload. Never retry a submission whose outcome is unclear. For existing addresses the optional update wait remains at most 900 seconds.
 
-**Client 0.7.9.** Review the [two release downloads](https://github.com/openpouch/openpouch/releases/tag/v0.7.9) and checksums before installation. If either is missing or the version differs, stop. A package name alone can select an older local copy. Confirm the install with the owner. Installing a tool gives no permission to share a project.
+**Client 0.7.10.** Review the [two release downloads](https://github.com/openpouch/openpouch/releases/tag/v0.7.10) and checksums before installation. If either is missing or the version differs, stop. A package name alone can select an older local copy. Confirm the install with the owner. Installing a tool gives no permission to share a project.
 
 **If the replacement needs a different runtime**, keep the URL and review the isolated Node requirements with the owner. Never change just the revision, switch to a new link or discard required features. [Review the build locally](https://github.com/openpouch/openpouch/blob/main/docs/WORKFLOWS.md#when-an-update-needs-a-different-runtime).
 
@@ -56,7 +56,7 @@ Only use the next command for an approved new preview in a clean project. Review
 > **Framework frontends (React/Vite/Next/Svelte…): deploy the _built output_, not the source folder.** Build first, then point `deploy` at the build directory:
 > ```bash
 > npm run build
-> npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.7.9/openpouch-0.7.9.tgz openpouch deploy dist     # Vite → dist/ · CRA → build/ · Next static export → out/
+> npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.7.10/openpouch-0.7.10.tgz openpouch deploy dist     # Vite → dist/ · CRA → build/ · Next static export → out/
 > ```
 > If you run `openpouch deploy` in an unbuilt frontend root, it **stops and tells you which folder to deploy** instead of silently shipping source that won't run (use `openpouch deploy .` to force the current folder). Server-side build-on-deploy is live — pass the source folder explicitly (`openpouch deploy .`) and the server runs `npm run build` for you, for both full-stack apps (an Express/Node server with a build step) and unbuilt static SPAs (a Vite/CRA frontend with no server → built, then served as files).
 

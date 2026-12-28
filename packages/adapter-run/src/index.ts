@@ -321,6 +321,8 @@ async function readAvailability(response: Response, hosted: boolean): Promise<Av
 export interface RunAdapter extends ProviderAdapter {
   /** A point-in-time read for new previews. Never send an account credential. */
   availability(signal?: AbortSignal): Promise<Availability>;
+  /** A public receipt check, never an ownership or authorization decision. */
+  stillTemporary?(expected: { slug: string; url: string; expiresAt: string }, signal?: AbortSignal): Promise<boolean>;
   /** Instant-lane primitive: upload a gzipped tarball, get an ephemeral preview.
    *  `env` (optional) carries the deployed app's env vars/secrets — sent in a
    *  header, never the body/URL; values must never be logged (D7). */
@@ -453,6 +455,37 @@ export function createRunAdapter(config: RunAdapterConfig): RunAdapter {
     // The box API can't be asked for runtime env vars (privacy by design) —
     // inspect must not render our empty getEnvVarNames() as "no env vars".
     envIntrospection: "unavailable",
+
+    async stillTemporary(expected, signal) {
+      // Only a coherent prior guest receipt can ask about its own public slug.
+      // No request to the app itself, and no credentials, redirects or account inference.
+      try {
+        const { slug, url, expiresAt } = expected;
+        if (base !== "https://openpouch.sh" || typeof slug !== "string" ||
+            !/^[a-z0-9][a-z0-9-]{0,23}-[a-z0-9]{6}$/.test(slug) ||
+            url !== `https://${slug}.openpouch.sh` || typeof expiresAt !== "string" ||
+            new Date(expiresAt).toISOString() !== expiresAt || signal?.aborted) return false;
+        const response = await doFetch(`${base}/api/deployments/${slug}`, {
+          method: "GET", credentials: "omit", redirect: "error", cache: "no-store",
+          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(6000)]) : AbortSignal.timeout(6000),
+        });
+        if (response.redirected || !response.ok || response.status !== 200 || signal?.aborted) {
+          await response.body?.cancel().catch(() => {});
+          return false;
+        }
+        const body = await readCapacityBody(response);
+        const item = body?.deployment;
+        if (!body || body.ok !== true || Object.keys(body).length !== 2 ||
+            !item || typeof item !== "object" || Array.isArray(item)) return false;
+        const d = item as Record<string, unknown>;
+        return Object.keys(d).length === 7 && d.id === slug && d.slug === slug && d.url === url &&
+          d.status === "live" && d.claimed === false && d.expiresAt === expiresAt &&
+          typeof d.createdAt === "string" && new Date(d.createdAt).toISOString() === d.createdAt &&
+          d.createdAt < expiresAt && !signal?.aborted;
+      } catch {
+        return false;
+      }
+    },
 
     async availability(signal) {
       // Intentionally bypass rawApi: even an authenticated adapter must not

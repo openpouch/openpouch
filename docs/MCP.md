@@ -1,5 +1,9 @@
 # MCP server specification — tool by tool
 
+## Switching assistants
+
+In 0.7.10, the plain hosted deploy tool uses [the same earlier-preview guard](CLI.md#when-a-new-upload-could-replace-local-history). If `error.preflight.reason` is `previous-link`, stop. Keep the history, recover local account access privately, and use `openpouch_list`. Review the original URL and revision before an approved `openpouch_update`. Do not retry under a newly invented name. No tool or required input was added.
+
 ## Extended guest budget
 
 **Built in client 0.7.9.** Check the selected server version and `tools/list` before using more than 900 seconds. Only `openpouch_deploy` supports an upper bound of 2700 and only on a [fresh anonymous hosted Node project](CLI.md#new-anonymous-node-preview-during-temporary-pressure). Above 900, ordinary capacity needs two positive observations separated by 20 to 21 seconds. The client must allow the wait and the rest of the operation. Keep a shorter owner-approved budget if the outer deadline is shorter. Never extend time or start another call on your own. The result is a snapshot. `openpouch_update` retains its 900-second maximum.

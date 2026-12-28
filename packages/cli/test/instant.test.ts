@@ -1081,7 +1081,13 @@ describe("harness secret and verification boundaries", () => {
     const result = await instantCommand({ cwd, env: {}, createAdapter: () => adapter, probeUrl: healthyProbe });
     expect(result.json.envVars).toEqual(["RETAINED_NAME"]); expect(result.json.envVarsVerified).toBe(true);
     const evidence=JSON.parse(await readFile(join(cwd,"deploy.evidence.json"),"utf8")); expect(evidence.deployments[0].envVarNames).toEqual(["RETAINED_NAME"]);
-    const old = await instantCommand({ cwd, env: {}, createAdapter: () => mockRunAdapter(), probeUrl: healthyProbe }); expect(old.json.envVarsVerified).toBe(false);
+    // Use the same folder and a confirmed temporary receipt. Do not fork
+    // the recorded link just because the test adapter has no status probe.
+    let checked = 0;
+    const old = await instantCommand({ cwd, env: {}, createAdapter: () => ({ ...mockRunAdapter(),
+      stillTemporary: async () => { checked++; return true; } }), probeUrl: healthyProbe });
+    expect(checked).toBe(2);
+    expect(old.json.envVarsVerified).toBe(false);
   });
 });
 

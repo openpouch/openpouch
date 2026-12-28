@@ -1,5 +1,15 @@
 # WORKFLOWS — the agent-legible recipes (PRD R9)
 
+## Continue with a different agent
+
+Keep the original project and its deployment history. If someone has the URL already, ask whether to preserve it. Check the actual installed tool. A plain upload makes a new address when permitted. A saved game may use the exact origin for player progress.
+
+1. An empty list when signed out is inconclusive. Restore the original account privately on the machine that will upload. Never paste keys or save links into a chat. Use `openpouch list --json` or `openpouch_list` to match the exact URL. If only a seven-day extension was chosen, it does not confer account ownership.
+2. Follow [the existing verified update workflow](#continue-from-an-older-client). Keep the original URL, check the owning account and revision and get approval. Preserve any state first. Wait until live rooms and sessions are safe to interrupt. If the account does not contain the exact link, stop. A similar name is insufficient.
+3. For an intentionally separate URL use a separately reviewed clean project folder with permission. Preserve the old working copy. Never remove its history to make a preflight pass. Check it for secrets before using any other folder.
+
+In hosted CLI and MCP 0.7.10, `previous-link` can appear before checking new capacity even when no name was provided. A still-temporary unclaimed preview can allow another plain upload. This does not update the existing URL.
+
 ## One attempt during sustained pressure
 
 **Built in client 0.7.9.** Start by asking what must be preserved. An existing address, team project or live game requires its own continuity checks. Never remove history, change account, remove a backend or create a substitute link to obtain room.

@@ -155,7 +155,10 @@ describe("openpouch MCP server (harness-neutral, stdio-compatible)", () => {
     await writeFile(join(dir, "index.html"), "<h1>hi</h1>");
     let seenApp: string | undefined;
     let seenEnv: Record<string, string> | undefined;
+    let priorReads = 0;
+    let stillGuest = true;
     const runStub = {
+      stillTemporary: async () => { priorReads++; return stillGuest; },
       listDeployments: async () => [],
       id: "openpouch-run" as const,
       listServices: async () => [],
@@ -227,6 +230,13 @@ describe("openpouch MCP server (harness-neutral, stdio-compatible)", () => {
     const envFile = join(home, "fixture.env"); await writeFile(envFile, "PRIVATE_CONFIG=fictional-env-marker\n", { mode: 0o600 });
     const privateResult = await client.callTool({ name: "openpouch_deploy", arguments: { envFile, redactSecrets: false } });
     expect(seenEnv).toEqual({ PRIVATE_CONFIG: "fictional-env-marker" });
+    expect(parseText(privateResult).ok).toBe(true);
+    expect(priorReads).toBe(2);
+    stillGuest = false;
+    const saved = await client.callTool({ name: "openpouch_deploy", arguments: { envFile } });
+    expect(parseText(saved)).toMatchObject({ ok: false, error: { preflight: { uploaded: false, reason: "previous-link" } } });
+    expect(priorReads).toBe(3);
+    expect(JSON.stringify(saved)).not.toContain("fictional-env-marker");
     expect(JSON.stringify(privateResult)).not.toContain("fictional-env-marker");
     expect(JSON.stringify(privateResult)).not.toContain("sekrit");
     expect(inventory.tools.find(tool => tool.name === "openpouch_deploy")!.inputSchema.properties).toHaveProperty("envFile");

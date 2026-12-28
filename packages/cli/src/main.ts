@@ -128,6 +128,8 @@ const COMMAND_HELP: Record<string, string[]> = {
     "Before a new upload, the CLI checks capacity without sending project data.",
     "A full new-preview lane can still allow an owned update. Use --update-only",
     "to keep the original link. A normal deploy can create another URL.",
+    "In the original project, an ordinary hosted upload checks the earlier public",
+    "preview before replacing its local records. If saved, verify the owner first.",
     "Multiplayer updates can end live games. Stop if matches are active or unknown.",
     "Proceed only with new joins blocked and after the game confirms zero live",
     "matches on the current server. Capacity cannot tell you this.",

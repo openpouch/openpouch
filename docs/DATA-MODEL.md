@@ -1,5 +1,9 @@
 # Data model — the three openpouch file formats
 
+## Earlier hosted preview evidence
+
+No durable field is added. For the plain upload check use the latest preview in evidence, the single preview environment and the local receipt together. Match the hosted provider, live evidence, service ID, URL and expiration in UTC with milliseconds. Exclude named and account-owned notes. Require a regular project claim file up to 16 KiB with the five original strings (`slug`, `url`, `claimUrl`, `claimToken`, `expiresAt`) plus the optional legacy string `note`, or the five pointer fields (`version` equal to 1, `slug`, `url`, `expiresAt`, absolute `privateFile` without NUL). Reject duplicate fields. Never follow the pointer during the check. Existing private migration can replace a legacy record with its verified pointer before posting. Neither layout authenticates a person.
+
 ## Guest wait
 
 **Client 0.7.9.** No new persisted data. Optional integer `waitForCapacitySeconds` in seconds on new anonymous Node previews, 1 through 2700. The optional error hint carries integer seconds. Transient state includes the monotonic deadline in milliseconds, delayed ordinary confirmation, independent restricted confirmation, candidate eligibility, at most two restricted confirmations and a total read counter capped at 32 or 62. Drop the ordinary confirmation on a closed or different lane. The original source selection and empty account and handoff conditions are rechecked before sending a project. No identity data travels in the capacity checks.
