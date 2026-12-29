@@ -2,7 +2,7 @@
 
 ## When a new upload could replace local history
 
-For the default hosted instant lane, without a name, exact target or explicit guest wait, a plain upload now checks local preview history before admission. This applies to CLI 0.7.10 and the same MCP deploy operation. A project claim file or a latest hosted preview record triggers the guard. Owner notes, a saved preview, a one-time extension, missing evidence, inconsistent metadata or an inconclusive status check stop the new upload. An initialized manifest on its own remains compatible with prior new previews. Check the link with the user if the history is missing. A separate selected build folder must also pass the project check.
+For the default hosted instant lane, without a name, exact target or explicit guest wait, a plain upload now checks local preview history before admission. This applies to CLI 0.7.11 and the same MCP deploy operation. A project claim file or a latest hosted preview record triggers the guard. Owner notes, a saved preview, a one-time extension, missing evidence, inconsistent metadata or an inconclusive status check stop the new upload. An initialized manifest on its own remains compatible with prior new previews. Check the link with the user if the history is missing. A separate selected build folder must also pass the project check.
 
 Only a coherent guest receipt permits the [two read checks](API.md#is-the-last-public-preview-still-temporary), before capacity and again before upload. A concurrent change can still occur after the last read. `previous-link` has exit 5, `error.preflight.uploaded: false` and no suggested retry. An invalid local file, permission problem, changed selection or cancellation may instead stop earlier. Keep the existing folder. [Recover access first](WORKFLOWS.md#continue-with-a-different-agent). An intentional repeat while still temporary creates a separate URL.
 
@@ -45,9 +45,9 @@ When required protection, previously confirmed protection or a reported setting 
 
 For a link that must remain awake, use the reviewed `--app NAME --update-only SLUG --if-revision REVISION --always-on` on an eligible Node app after permission and capacity checks. Never combine this request with `--wait-for-capacity`. Omission leaves behavior to the server. An older host can lose a reservation on a name-only update. No new flag or request header.
 
-**Derived from:** `packages/cli/src/` (actual implementation) · **As of:** 2026-12-28 (0.7.10 source) · Built: `availability`, `deploy`, `list`, `delete`, `signup`, `activate`, `whoami`, `upgrade`, `data`, `init`, `inspect`, `plan`, `preview`, `prod`, `approve`, `verify`, `logs`, `rollback`, `feedback` (+ `--version`/`-v`/`version`, `help [command]`). The MCP server (BUILT, see MCP.md) wraps these same command functions. Account/API-key/quota subsystem (B3, SSOT D16): full spec in [ACCOUNTS.md](ACCOUNTS.md).
+**Derived from:** `packages/cli/src/` (actual implementation) · **As of:** 2026-12-29 (0.7.11 source) · Built: `availability`, `deploy`, `list`, `delete`, `signup`, `activate`, `whoami`, `upgrade`, `data`, `init`, `inspect`, `plan`, `preview`, `prod`, `approve`, `verify`, `logs`, `rollback`, `feedback` (+ `--version`/`-v`/`version`, `help [command]`). The MCP server (BUILT, see MCP.md) wraps these same command functions. Account/API-key/quota subsystem (B3, SSOT D16): full spec in [ACCOUNTS.md](ACCOUNTS.md).
 
-For the pinned CLI, follow the [0.7.10 installation guide](HARNESSES.md#use-the-0710-release) and verify `openpouch --version`. npm 0.4.0 lacks the availability and exact-update commands.
+For the pinned CLI, follow the [0.7.11 installation guide](HARNESSES.md#use-the-0711-release) and verify `openpouch --version`. npm 0.4.0 lacks the availability and exact-update commands.
 
 ## Invocation & global behavior
 
@@ -113,7 +113,7 @@ A dependency-free project produced by npm 10 can include its exact default test 
 openpouch deploy . --wait-for-capacity 120 --json
 ```
 
-The optional first-preview wait accepts a whole number of seconds from 1 through 2700 in 0.7.10. Up to 900 seconds the existing behavior applies. This section covers only new anonymous hosted Node projects. An [owned Node update](#waiting-for-an-owned-node-update) keeps its separate authenticated check and 900-second limit. With no flag there is no timed poll. For up to 900 seconds, wait only after a valid full or busy response. Space ordinary reads by 10–11 seconds during the first five minutes and 20–21 seconds thereafter.
+The optional first-preview wait accepts a whole number of seconds from 1 through 2700 in 0.7.11. Up to 900 seconds the existing behavior applies. This section covers only new anonymous hosted Node projects. An [owned Node update](#waiting-for-an-owned-node-update) keeps its separate authenticated check and 900-second limit. With no flag there is no timed poll. For up to 900 seconds, wait only after a valid full or busy response. Space ordinary reads by 10–11 seconds during the first five minutes and 20–21 seconds thereafter.
 
 **For sustained pressure**, choose a longer budget only with the owner's permission and enough time for delivery. With 901–2700 seconds, space reads following pressure by 20–21 seconds for the first five minutes. After five minutes space them by 40–41 seconds for budgets up to 2100 seconds and 55–56 seconds for larger budgets. When ordinary space appears, even on the first read, check again after 20–21 seconds before proceeding. Require a second ordinary opening. A closed gate discards the previous observation. A separate restricted opportunity must qualify independently and receive its own immediate confirmation. Two positive snapshots cannot guarantee a place, continuous availability or a successful upload. Use a single authorized attempt as shown in the [workflow](WORKFLOWS.md#one-attempt-during-sustained-pressure).
 
