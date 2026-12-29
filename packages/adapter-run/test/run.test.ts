@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { RunApiError, RunNetworkError, createRunAdapter } from "../src/index.js";
+import { activeUpdateHint, RunApiError, RunNetworkError, createRunAdapter } from "../src/index.js";
 
 function mockFetch(handler: (url: string, init?: RequestInit) => { status?: number; body: unknown }) {
   const calls: { url: string; init?: RequestInit }[] = [];
@@ -18,6 +18,62 @@ function mockFetch(handler: (url: string, init?: RequestInit) => { status?: numb
 }
 
 describe("openpouch-run adapter", () => {
+  it.each(["start", "early", "slash", "otherHost", "otherApp", "otherUrl", "falseText", "extra", "type", "code", "unknown",
+    "null", "mock", "cookie", "missing", "array", "wrongTarget", "logs", "deny", "redirect", "bodyType", "named",
+    "duplicate", "tooLarge", "escaped", "fake", "notJson", "badUtf", "bodyless", "anonymous"] as const)(
+    "exact hosted 409 accepts only one known refusal envelope: %s", async kind => {
+      const slug = "demo-slug", app = "demo", revision = "f".repeat(32);
+      const apiBase = "https://openpouch.sh" + (kind === "otherHost" ? ".invalid" : kind === "slash" ? "/" : "");
+      const post = "https://openpouch.sh/api/deployments/" + slug + "/update";
+      const updateStarted = kind !== "early";
+      const fix = (updateStarted ? "The build counted toward your limit. " : "No build was started or counted. ") +
+        "The original link is unchanged. Do not retry automatically. Confirm all sessions have ended, then check the exact link and revision before another upload.";
+      let attempts = 0;
+      const adapter = createRunAdapter({ apiBase, apiKey: kind === "anonymous" ? "anonymous" : "fixture", fetchImpl: async (target, init) => {
+        attempts++;
+        expect(init?.method).toBe("POST");
+        expect(init?.redirect).toBe("error");
+        const body = { ok: false, error: "active runtime request — drain connections before updating", app,
+          url: "https://demo-slug.openpouch.sh", updateStarted, fix,
+          ...(kind === "otherApp" ? {app:"diff"} : {}),
+          ...(kind === "otherUrl" ? {url:"https://other.invalid"} : {}),
+          ...(kind === "falseText" ? {fix: "No build was started or counted."} : {}),
+          ...(kind === "extra" ? {rolledBack:false} : {}),
+          ...(kind === "type" ? {updateStarted:1} : {}),
+          ...(kind === "unknown" ? {ok:true} : {}),
+          ...(kind === "null" ? {updateStarted:null} : {}),
+          ...(kind === "cookie" ? {token:"ignore"} : {}),
+          ...(kind === "missing" ? {updateStarted:undefined} : {}),
+          ...(kind === "logs" ? {logs:""} : {}),
+          ...(kind === "deny" ? {error:"permission denied"} : {}),
+        };
+        const frame = JSON.stringify(kind === "array" ? [body] : body);
+        const wire = kind === "duplicate" ? '{"updateStarted":false,' + frame.slice(1)
+          : kind === "escaped" ? '{"\\u0075pdateStarted":false,' + frame.slice(1)
+          : kind === "tooLarge" ? " ".repeat(4097) + frame
+          : kind === "notJson" ? "untrusted upstream steps" : kind === "badUtf" ? new Uint8Array([0xff])
+          : kind === "bodyless" ? null : frame;
+        const response = new Response(wire,{status:kind === "code" ? 503 : 409,
+          headers:{"content-type":kind === "bodyType" ? "text/html" : "application/json"}});
+        if (kind !== "mock") Object.defineProperty(response, "url", {value: kind === "wrongTarget" ? post + "/" : String(target)});
+        if (kind === "redirect") Object.defineProperty(response, "redirected", {value:true});
+        return response;
+      }});
+      let caught: unknown;
+      try {
+        await adapter.instantDeploy(new Uint8Array([1,2]), {app, ...(kind === "named" ? {} : {updateOnly:slug,baseRevision:revision})});
+      } catch (e) { caught = e; }
+      expect(attempts).toBe(1);
+      expect(caught).toBeInstanceOf(RunApiError);
+      const hint = activeUpdateHint(kind === "fake" ? Object.assign(new RunApiError(409,"simulation"),caught) : caught);
+      if (["start","early","slash"].includes(kind)) {
+        expect(hint).toContain(updateStarted ? "The build counted toward" : "No build was started");
+        expect(hint).toContain("Stop. Do not retry automatically.");
+        expect(hint).not.toContain(slug);
+        expect(hint).not.toContain(revision);
+      } else expect(hint).toBeUndefined();
+    });
+
   it("instantDeploy POSTs the tarball with the project hint and returns the preview", async () => {
     const { impl, calls } = mockFetch((url) => {
       expect(url).toBe("https://run.test/api/deployments");

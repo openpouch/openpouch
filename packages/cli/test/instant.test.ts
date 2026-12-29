@@ -1,5 +1,6 @@
+import { createRunAdapter } from "@openpouch/adapter-run";
 import { execFileSync } from "node:child_process";
-import { lstat, link, symlink, unlink, mkdtemp, readFile, realpath, writeFile, mkdir } from "node:fs/promises";
+import { readdir, lstat, link, symlink, unlink, mkdtemp, readFile, realpath, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { defaultPolicy, type ProviderAdapter } from "@openpouch/core";
@@ -1735,6 +1736,57 @@ describe("before the archive", () => {
       }) };
     return { events, ctx, cwd, home };
   }
+  it.each(["counted", "early", "unexpected", "conflict", "legacy", "unknown", "spoof", "wrongTarget"] as const)(
+    "reports only confirmed active update phases without another upload: %s", async kind => {
+      const { ctx, events, cwd } = await fixture({ ...capacity, dynamic: "open" }, [existing]);
+      const make = ctx.createAdapter!;
+      const post = "https://openpouch.sh/api/deployments/" + existing.slug + "/update";
+      const error = "active runtime request — drain connections before updating";
+      const counted = kind !== "early";
+      const fix = (counted ? "The build counted toward your limit. " : "No build was started or counted. ") +
+        "The original link is unchanged. Do not retry automatically. Confirm all sessions have ended, then check the exact link and revision before another upload.";
+      const data = { ok: false, error, app: existing.app, url: existing.url, updateStarted: counted, fix,
+        ...(kind === "legacy" ? { updateStarted: undefined } : {}),
+        ...(kind === "unknown" ? { updateStarted: "yes" } : {}),
+        ...(kind === "conflict" ? { error: "the live revision changed" } : {}),
+        ...(kind === "unexpected" ? { fix: "untrusted upstream steps" } : {}),
+        ...(kind === "wrongTarget" ? { url: "https://other.invalid" } : {}),
+      };
+      const context: CliContext = { ...ctx, createAdapter: (id, key) => {
+        const run = createRunAdapter({ apiKey: key, apiBase: "https://openpouch.sh", fetchImpl: async (target, init) => {
+          events.push("upload");
+          expect(String(target)).toBe(post);
+          expect(init?.method).toBe("POST");
+          expect(init?.redirect).toBe("error");
+          return Object.defineProperty(Response.json(data, {status: 409}), "url", {value: post});
+        }});
+        return { ...make(id, key), instantDeploy: kind === "spoof" ? async () => {
+          events.push("upload");
+          throw Object.assign(new Error("openpouch-run 409: " + error), { status: 409, category: "provider", fix, updateStarted: true });
+        } : run.instantDeploy };
+      } };
+      const before = await readdir(cwd);
+      const result = await instantCommand(context, ".", { app: existing.app, updateOnly: existing.slug, ifRevision: existing.revision });
+      expect(events.filter(e => e === "upload")).toHaveLength(1);
+      expect(result.exitCode).toBe(5);
+      const issue = result.json.error as { message: string; fix: string; suggestedCommand?: string };
+      expect(issue.suggestedCommand).toBeUndefined();
+      expect(issue.fix).toContain("--update-only");
+      expect(issue.fix).not.toContain("untrusted upstream");
+      if (kind === "early" || kind === "counted") {
+        expect(issue.fix).toContain(counted ? "The build counted toward your limit." : "No build was started or counted.");
+        expect(issue.fix).toContain("Do not retry automatically");
+        expect(issue.fix).toContain("openpouch_update");
+        expect(issue.fix).toContain("openpouch_list");
+        expect(issue.fix).toContain("Polling");
+        expect(issue.fix).toContain("Never retry as a create");
+      } else {
+        expect(issue.fix).not.toMatch(/counted|No build was started|Polling/);
+        if (kind === "conflict") expect(issue.fix).toContain("reconcile changes");
+      }
+      expect(await readdir(cwd)).toEqual(before);
+    });
+
   const needsAwake = "always-on is not part of the free tier";
   const tooMany = "you already run 2 dynamic app(s); the free tier allows 2";
   const tooManyLive = "you already have 25 live deployment(s); the free tier allows 25";

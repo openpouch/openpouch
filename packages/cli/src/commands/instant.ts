@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { lstat, readdir, realpath, stat } from "node:fs/promises";
 import { basename, join, posix, resolve, sep } from "node:path";
-import { checkedAvailability, startupIssue, type Availability, type InstantDeployResult, type PreviewCapacity, type RunAdapter } from "@openpouch/adapter-run";
+import { activeUpdateHint, checkedAvailability, startupIssue, type Availability, type InstantDeployResult, type PreviewCapacity, type RunAdapter } from "@openpouch/adapter-run";
 import {
   appendDeployment,
   resumeCli,
@@ -1449,6 +1449,11 @@ export async function instantCommand(
       const hostedRefusal = posting && authenticated &&
         (ownerBase === "https://openpouch.sh" || ownerBase === "https://openpouch.sh/") &&
         (e as { serverLogs?: unknown }).serverLogs === undefined;
+      if (hostedRefusal && target !== undefined && e.status === 409 &&
+          e.message === "openpouch-run 409: active runtime request — drain connections before updating") {
+        const advice = activeUpdateHint(e);
+        if (advice) return errorResult(EXIT.PROVIDER, e.category, clean(e.message), advice);
+      }
       // The isolated worker can reject a compatible base with unsuitable new
       // source. Its 409 also contains "revision", but rebasing cannot fix it.
       if (hostedRefusal && target !== undefined && e.status === 409 &&

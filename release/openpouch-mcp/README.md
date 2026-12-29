@@ -2,13 +2,15 @@
 
 **Check an update before upload.** For an exact hosted Node update with unchanged settings, this client checks the original target once by default. If `error.preflight.uploaded` is false, no archive went to the server. Keep the link and revision. Only wait with permission and safe session conditions. Never resend an uncertain upload.
 
-**Keep a previous URL.** Older MCP clients such as 0.4.0 can ignore a supplied name. When a project has a prior preview, 0.7.8 can stop a name-only upload with `previous-link`. Preserve the project history. Check the original account and URL privately. Follow the [exact update procedure](https://github.com/openpouch/openpouch/blob/main/docs/WORKFLOWS.md#continue-from-an-older-client) with approval. In 0.7.10 a plain hosted upload can also stop before a new address is created. If your list is empty while signed out, restore access locally. An approved repeat of a still-temporary preview makes a separate link.
+**Keep a previous URL.** Older MCP clients such as 0.4.0 can ignore a supplied name. When a project has a prior preview, 0.7.8 can stop a name-only upload with `previous-link`. Preserve the project history. Check the original account and URL privately. Follow the [exact update procedure](https://github.com/openpouch/openpouch/blob/main/docs/WORKFLOWS.md#continue-from-an-older-client) with approval. In 0.7.11 a plain hosted upload can also stop before a new address is created. If your list is empty while signed out, restore access locally. An approved repeat of a still-temporary preview makes a separate link.
 
 When checking a known live Node preview in its original folder, allow up to 25 seconds for the default home page check. An explicit home page health check keeps its existing timing. If there is no HTTP status, keep the same address. After checking the target and permission, retry the same read-only verification at most once. Never repeat an app action or republish on that evidence.
 
 **When a demo can wait.** Since 0.7.9, a new anonymous hosted Node preview can use up to 2700 seconds with permission. Above 900, the client checks ordinary room twice, 20 to 21 seconds apart. Check the client version, source, permission and tool timeout first. A slot can disappear after the last read. A timeout ends the attempt without an upload. Never retry a submission whose outcome is unclear. For existing addresses the optional update wait remains at most 900 seconds.
 
-**Client 0.7.10.** Review the [two release downloads](https://github.com/openpouch/openpouch/releases/tag/v0.7.10) and checksums before installation. If either is missing or the version differs, stop. A package name alone can select an older local copy. Confirm the install with the owner. Installing a tool gives no permission to share a project.
+**A small Node preview when the main pool is full.** A self-contained HTTP server with no dependencies can still qualify with npm’s default test script and an empty version 3 lockfile. The client checks the files locally and confirms the live offer before a single upload. Keep your package files. If an active request blocks an exact update, the client can explain whether that build counted. Wait for live sessions to finish and ask before any later attempt.
+
+**Client 0.7.11.** Review the [two release downloads](https://github.com/openpouch/openpouch/releases/tag/v0.7.11) and checksums before installation. If either is missing or the version differs, stop. A package name alone can select an older local copy. Confirm the install with the owner. Installing a tool gives no permission to share a project.
 
 **If the replacement needs a different runtime**, keep the URL and review the isolated Node requirements with the owner. Never change just the revision, switch to a new link or discard required features. [Review the build locally](https://github.com/openpouch/openpouch/blob/main/docs/WORKFLOWS.md#when-an-update-needs-a-different-runtime).
 
@@ -54,15 +56,15 @@ The private save link for an anonymous deployment stays in protected storage out
 For a reviewed download, configure your client with the following command. The first run may fetch the archive.
 
 ```
-npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.7.10/openpouch-mcp-0.7.10.tgz openpouch-mcp
+npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.7.11/openpouch-mcp-0.7.11.tgz openpouch-mcp
 ```
 
-It speaks MCP over stdio. Check that the selected server reports version 0.7.10 and lists all 19 tools including `openpouch_update` and `openpouch_availability`. If a configuration already exists, inspect it with its owner before changing it.
+It speaks MCP over stdio. Check that the selected server reports version 0.7.11 and lists all 19 tools including `openpouch_update` and `openpouch_availability`. If a configuration already exists, inspect it with its owner before changing it.
 
 ### Claude Code
 
 ```
-claude mcp add openpouch -- npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.7.10/openpouch-mcp-0.7.10.tgz openpouch-mcp
+claude mcp add openpouch -- npx --yes --package=https://github.com/openpouch/openpouch/releases/download/v0.7.11/openpouch-mcp-0.7.11.tgz openpouch-mcp
 ```
 
 ### Codex / Cursor / Windsurf (and most clients) — config block
@@ -72,13 +74,13 @@ claude mcp add openpouch -- npx --yes --package=https://github.com/openpouch/ope
   "mcpServers": {
     "openpouch": {
       "command": "npx",
-      "args": ["--yes", "--package=https://github.com/openpouch/openpouch/releases/download/v0.7.10/openpouch-mcp-0.7.10.tgz", "openpouch-mcp"]
+      "args": ["--yes", "--package=https://github.com/openpouch/openpouch/releases/download/v0.7.11/openpouch-mcp-0.7.11.tgz", "openpouch-mcp"]
     }
   }
 }
 ```
 
-(Codex uses `~/.codex/config.toml`; the equivalent is `command = "npx"`, `args = ["--yes", "--package=https://github.com/openpouch/openpouch/releases/download/v0.7.10/openpouch-mcp-0.7.10.tgz", "openpouch-mcp"]` under an `[mcp_servers.openpouch]` table.)
+(Codex uses `~/.codex/config.toml`; the equivalent is `command = "npx"`, `args = ["--yes", "--package=https://github.com/openpouch/openpouch/releases/download/v0.7.11/openpouch-mcp-0.7.11.tgz", "openpouch-mcp"]` under an `[mcp_servers.openpouch]` table.)
 
 ## Links
 

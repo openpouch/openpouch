@@ -377,6 +377,36 @@ async function* streamBody(response: Response): AsyncGenerator<Uint8Array> {
   } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
 }
 
+// An exact hosted write can be stopped on either side of the build quota.
+// Bind the observation to the thrown error, not to an arbitrary message,
+// response property or caller-supplied hint. Never retain identifiers here.
+const observedStarts = new WeakMap<RunApiError, boolean>();
+export function activeUpdateHint(error: unknown): string | undefined {
+  const started = error instanceof RunApiError ? observedStarts.get(error) : undefined;
+  if (started === undefined) return;
+  return "The host kept the original link because a request was still active. " +
+    (started ? "The build counted toward your limit. " : "No build was started or counted. ") +
+    "Stop. Do not retry automatically. Let all sessions finish. Polling can pause during a live session. " +
+    "Review the same link, app and current revision with the owner using openpouch list --json or openpouch_list. " +
+    "Keep --update-only and the reviewed revision (MCP: openpouch_update). Never retry as a create.";
+}
+
+function reportedStart(data: unknown, path: string, init: RequestInit): boolean | undefined {
+  const slug = /^\/api\/deployments\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\/update$/.exec(path)?.[1];
+  if (!slug || !data || typeof data !== "object" || Array.isArray(data)) return;
+  const row = data as Record<string, unknown>;
+  if (Object.keys(row).sort().join(",") !== "app,error,fix,ok,updateStarted,url" ||
+      row["ok"] !== false || row["error"] !== "active runtime request — drain connections before updating" ||
+      row["url"] !== "https://" + slug + ".openpouch.sh" || typeof row["updateStarted"] !== "boolean") return;
+  const headers = new Headers(init.headers);
+  const app = headers.get("x-openpouch-app");
+  if (!app || app !== row["app"] || !/^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/.test(app) ||
+      !/^[a-f0-9]{32}$/.test(headers.get("x-openpouch-base-revision") ?? "")) return;
+  const expected = (row["updateStarted"] ? "The build counted toward your limit. " : "No build was started or counted. ") +
+    "The original link is unchanged. Do not retry automatically. Confirm all sessions have ended, then check the exact link and revision before another upload.";
+  if (row["fix"] === expected) return row["updateStarted"];
+}
+
 export function createRunAdapter(config: RunAdapterConfig): RunAdapter {
   const doFetch = config.fetchImpl ?? fetch;
   const base = config.apiBase.replace(/\/$/, "");
@@ -399,8 +429,14 @@ export function createRunAdapter(config: RunAdapterConfig): RunAdapter {
       let fix: string | undefined;
       let serverLogs: string | undefined;
       let startup: StartupIssue | undefined;
+      let counted: boolean | undefined;
       try {
-        const body = (await res.json()) as { ok?: unknown; error?: string; fix?: string; logs?: string; startup?: unknown; recoveryRequired?: unknown; rolledBack?: unknown };
+        const hosted409 = res.status === 409 && init?.method === "POST" && init.redirect === "error" &&
+          path.endsWith("/update") && base === "https://openpouch.sh" && !!config.apiKey &&
+          config.apiKey !== "anonymous" && !res.redirected && res.url === base + path &&
+          /^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(res.headers.get("content-type") ?? "");
+        const body = (hosted409 ? await readCapacityBody(res) : await res.json()) as { ok?: unknown; error?: string; fix?: string; logs?: string; startup?: unknown; recoveryRequired?: unknown; rolledBack?: unknown };
+        if (hosted409) counted = reportedStart(body, path, init);
         if (res.status === 422 && init?.method === "POST" && path === "/api/deployments" && body?.ok === false &&
             body.recoveryRequired === undefined && body.rolledBack === undefined &&
             typeof body.error === "string" && body.error.startsWith("dynamic deploy failed: ")) {
@@ -428,7 +464,9 @@ export function createRunAdapter(config: RunAdapterConfig): RunAdapter {
           fix = "Check the owning account, app name and existing rights. Keep the requested link and options. Do not downgrade protection, delete a link or buy a plan to retry.";
         }
       }
-      throw new RunApiError(res.status, detail, fix, serverLogs, !config.apiKey, startup);
+      const failure = new RunApiError(res.status, detail, fix, serverLogs, !config.apiKey, startup);
+      if (counted !== undefined) observedStarts.set(failure, counted);
+      throw failure;
     }
     return res;
   }

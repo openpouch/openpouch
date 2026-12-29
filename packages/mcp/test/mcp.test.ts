@@ -702,6 +702,44 @@ it("passes a structured startup result to an agent with no second upload", async
   } finally { await client.close(); await server.close(); }
 });
 
+it.each([true, false])("preserves confirmed active update phase for agents (%s)", async updateStarted => {
+  const {createRunAdapter} = await import("@openpouch/adapter-run");
+  const cwd = await mkdtemp(join(tmpdir(),"op-same-origin-help-"));
+  await writeFile(join(cwd,"package.json"),JSON.stringify({name:"demo",main:"server.js"}));
+  await writeFile(join(cwd,"server.js"),"console.log(1)");
+  const calls:string[] = [];
+  const slug="old-abc123", app="studio", revision="a".repeat(32);
+  const item={id:slug,slug,app,status:"live",url:"https://"+slug+".openpouch.sh",kind:"dynamic",runtimeStatus:"running",
+    supportsExactUpdate:true,revision,expiresAt:"2099-01-02T03:04:05.000Z"};
+  const hosted=createRunAdapter({apiBase:"https://openpouch.sh",apiKey:"fixture",fetchImpl:async (target,init) => {
+    calls.push("post");
+    expect(init?.method).toBe("POST");
+    expect(init?.redirect).toBe("error");
+    const fix = (updateStarted ? "The build counted toward your limit. " : "No build was started or counted. ") +
+      "The original link is unchanged. Do not retry automatically. Confirm all sessions have ended, then check the exact link and revision before another upload.";
+    return Object.defineProperty(Response.json({ok:false,app,url:item.url,updateStarted,fix,
+      error:"active runtime request — drain connections before updating"},{status:409}),"url",{value:String(target)});
+  }});
+  const adapter={ ...hosted, listDeployments:async () => { calls.push("owner");return [item]; },
+    updateAvailability:async () => { calls.push("check"); return "open"; } };
+  const server=createOpenpouchServer({baseCtx:{cwd,env:{OPENPOUCH_API_KEY:"fixture"},createAdapter:()=>adapter}});
+  const [a,b]=InMemoryTransport.createLinkedPair();
+  const client=new Client({name:"test-agent",version:"0"});
+  await server.connect(b);
+  await client.connect(a);
+  try{
+    const reply=await client.callTool({name:"openpouch_update",arguments:{slug,app,ifRevision:revision}});
+    expect(reply.isError).toBe(true);
+    const parsed=parseText(reply) as {error:{fix:string}};
+    expect(parsed.error.fix).toContain(updateStarted ? "The build counted" : "No build was started");
+    expect(parsed.error.fix).toContain("Do not retry automatically");
+    expect(parsed.error.fix).toContain("openpouch_update");
+    expect(parsed.error.fix).toContain("openpouch_list");
+    expect(parsed.error.fix).not.toContain(slug);
+    expect(calls).toEqual(["owner","check","owner","post"]);
+  }finally{await client.close();await server.close();}
+});
+
 it.each([false, true].flatMap(older => [900, undefined].map(seconds => ({ older, seconds }))))(
   "rechecks the original owner for earlier host $older and wait $seconds", async ({ older, seconds }) => {
   const cwd = await mkdtemp(join(tmpdir(),"op-reviewed-update-"));

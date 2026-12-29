@@ -3,6 +3,41 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { checkedAvailability, type Availability } from "@openpouch/adapter-run";
 import { readProjectFile } from "@openpouch/core";
 
+// npm init -y adds a test stub even to a server with no dependencies. Accept
+// only its inert defaults, not arbitrary package commands or install graphs.
+const defaultTest = 'echo "Error: no test specified" && exit 1';
+const lockName = "package-lock.json";
+
+function sameJson(raw: string, value: unknown): boolean {
+  const lf = raw.replace(/\r\n/g, "\n");
+  const text = lf.endsWith("\n") ? lf.slice(0, -1) : lf;
+  return text === JSON.stringify(value) || text === JSON.stringify(value, null, 2);
+}
+
+async function emptyNpmProject(root: string, metadata: ReadonlyMap<string, string>,
+  raw: string, pkg: Record<string, unknown>): Promise<boolean> {
+  const {name, version, license} = pkg;
+  if (typeof name !== "string" || !/^[a-z0-9][a-z0-9._-]{0,213}$/.test(name) ||
+      typeof version !== "string" || !/^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$/.test(version) ||
+      ("license" in pkg && (typeof license !== "string" || !/^[A-Za-z0-9.-]{1,64}$/.test(license))) ||
+      Object.keys(pkg).some(k => !["name", "version", "license", "main", "scripts", "description",
+        "author", "keywords", "private", "type"].includes(k)) ||
+      ("type" in pkg && pkg.type !== "commonjs" && pkg.type !== "module") ||
+      ("private" in pkg && typeof pkg.private !== "boolean") ||
+      ("main" in pkg && typeof pkg.main !== "string") ||
+      ("scripts" in pkg && pkg.scripts === null) ||
+      ("description" in pkg && typeof pkg.description !== "string") ||
+      ("author" in pkg && typeof pkg.author !== "string") ||
+      ("keywords" in pkg && (!Array.isArray(pkg.keywords) || pkg.keywords.some(v => typeof v !== "string"))) ||
+      Buffer.byteLength(raw) !== Number(metadata.get("package.json")?.split(":")[2]) || !sameJson(raw, pkg)) return false;
+  if (!metadata.has(lockName)) return true;
+  const lock = await readProjectFile(join(root, lockName), 4096);
+  // Compare against a literal root-only npm v3 record. No resolution, entries,
+  // links, integrity fields, install hooks, duplicate keys or stale metadata.
+  return !!lock && Buffer.byteLength(lock) === Number(metadata.get(lockName)?.split(":")[2]) &&
+    sameJson(lock, {name, version, lockfileVersion:3, requires:true, packages:{"":{name, version, license}}});
+}
+
 /** A small, conservative subset of the hosted classifier. This only predicts
  * admission. The host checks the entire archive and enforces isolation. */
 export async function selfContained(root: string, metadata: ReadonlyMap<string, string>): Promise<boolean> {
@@ -16,7 +51,7 @@ export async function selfContained(root: string, metadata: ReadonlyMap<string, 
     const size = Number(mark.split(":")[2]);
     if (file.length > 240 || parts.length > 12 || paths.has(key) || !Number.isSafeInteger(size) || size < 0 ||
         parts.some(p => !/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}$/.test(p) ||
-          /^(?:node_modules|npm-shrinkwrap\.json|package-lock\.json|.*\.lock)$/i.test(p))) return false;
+          (file !== lockName && /^(?:node_modules|npm-shrinkwrap\.json|package-lock\.json|.*\.lock)$/i.test(p)))) return false;
     total += size;
     if (total > 4 * 1024 * 1024) return false;
     paths.add(key);
@@ -24,14 +59,18 @@ export async function selfContained(root: string, metadata: ReadonlyMap<string, 
   }
   if (paths.size + dirs.size > 512 || [...dirs].some(n => paths.has(n))) return false;
   try {
-    const pkg = JSON.parse((await readProjectFile(join(root, "package.json"), 65536)) ?? "null");
+    const raw = await readProjectFile(join(root, "package.json"), 65536);
+    if (!raw) return false;
+    const pkg = JSON.parse(raw);
     if (!pkg || typeof pkg !== "object" || Array.isArray(pkg) ||
         ["workspaces", "bundleDependencies", "bundledDependencies"].some(k => k in pkg)) return false;
     for (const k of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) {
       if (k in pkg && (!pkg[k] || typeof pkg[k] !== "object" || Array.isArray(pkg[k]) || Object.keys(pkg[k]).length)) return false;
     }
     const scripts = pkg.scripts ?? {};
-    if (typeof scripts !== "object" || Array.isArray(scripts) || Object.keys(scripts).some(k => k !== "start")) return false;
+    if (typeof scripts !== "object" || Array.isArray(scripts) ||
+        Object.keys(scripts).some(k => k !== "start" && !(k === "test" && scripts.test === defaultTest))) return false;
+    if ((metadata.has(lockName) || "test" in scripts) && !await emptyNpmProject(root, metadata, raw, pkg)) return false;
     const known = ["server.js", "index.js", "app.js"].filter(k => metadata.has(k));
     const entry = typeof scripts.start === "string" && scripts.start.startsWith("node ") ? scripts.start.slice(5) :
       "start" in scripts ? undefined : pkg.main ?? (known.length === 1 ? known[0] : undefined);

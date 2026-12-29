@@ -14,6 +14,14 @@ Client 0.7.9 keeps `validWait(seconds: number, guest = false): boolean` strict. 
 
 **BUILT in client 0.7.8.** A qualifying [hosted update](CLI.md#check-a-hosted-update-before-packaging) now uses the [existing advisory endpoint](#owned-update-capacity) by default. It uses the owner's existing credentials on that origin. The [compatibility read](#older-hosted-controller) is anonymous and is permitted only on the documented missing-route response. An early stop is a local client result. There is no new HTTP status, server lease, queue or service entitlement. A later write can still lose a race.
 
+## A request was still using this exact link
+
+**Built in this revision.** The client may explain one previously ambiguous hosted 409. This is diagnostic only. The adapter binds a Boolean to its own thrown error in a process-local WeakMap, with no identity, persistence, tracking, additional requests or changes to successful responses. `activeUpdateHint(error)` returns locally generated advice only for that very error. Cloning the object, replaying the message or attaching a field to another error cannot supply this signal.
+
+After the usual validated, keyed POST to the exact update route require the canonical hosted base, redirect mode error, an unredirected response at the identical URL, JSON content type and status 409. Use the capacity reader's 4096-byte, strict UTF-8 and duplicate-property limits. Accept just six keys. Require `ok` false, `app` equal to the sent name, `url` equal to the canonical HTTPS origin for the sent slug, `error` equal to “active runtime request — drain connections before updating”, `updateStarted` Boolean and `fix` exactly equal to the corresponding deployed message checked in `reportedStart`. No logs, contradictory hints or extra fields. A malformed response cannot establish a quota result. Only the exact hosted CLI write consumes the observation. See the [safe next step](CLI.md#when-an-update-meets-a-live-request).
+
+Build and verify in isolation using the repository lockfile, `npm run build`, `npm run typecheck` and `npm test -- --maxWorkers=1`. The adapter tests cover origin, response identity, schema, malformed and contradictory responses. CLI and in-memory MCP tests check a single write, both quota outcomes and unchanged local evidence. No live update is required.
+
 ## Exact update compatibility
 
 **BUILT in client 0.7.6.** A POST for an authenticated exact update may return HTTP 409 with `error` equal to `this revision needs a different runtime`. The current hosted service could not validate the candidate against the isolated Node profile. This includes an inconclusive compatibility check. It refuses that replacement before publishing it. Do not infer the base changed, infer the precise file responsible, or treat a failed check as guaranteed support on another target.

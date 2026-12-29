@@ -12,6 +12,10 @@ In 0.7.10, the plain hosted deploy tool uses [the same earlier-preview guard](CL
 
 **BUILT in client 0.7.8.** Use `openpouch_update` with the original `slug`, `app`, source and reviewed `ifRevision`. Leave `waitForCapacitySeconds` absent for the [default check](CLI.md#check-a-hosted-update-before-packaging). No new tool or required argument. `isError` with `error.preflight.uploaded: false` means the archive never left the client. `busy` and `full` can include the allowed wait range. Explain the stop to the owner. Never queue another write automatically. If sessions are active or unknown, review the running app with its owner first. For a replaceable demo and explicit permission, call the same tool with the same target and a whole-second wait within that range. Set the caller timeout to allow for preparation and verification. Do not retry on a timeout or ambiguous result.
 
+## Active requests during updates
+
+**Built in this revision.** For a [confirmed active request](API.md#a-request-was-still-using-this-exact-link), `openpouch_update` returns the CLI error with `isError: true`. Read `error.fix` to distinguish a counted build from a stop before build. The hold can belong to a visitor, including one in a polling session. Stop. Never retry automatically, switch to create or advise interrupting a session. Confirm completion with the owner and use `openpouch_list` to review the same address, app and current revision with its source. Retain all safeguards. There is no new tool, argument or response field.
+
 ## Runtime refusal on an update
 
 **BUILT in 0.7.6.** For the [hosted compatibility response](API.md#exact-update-compatibility), `openpouch_update` returns the CLI's provider error and static guidance in `error.fix`. Preserve the exact target. Show the compatibility issue to the owner, [review locally](WORKFLOWS.md#when-an-update-needs-a-different-runtime) and stop. No call to `openpouch_deploy`, automatic retry or change of `ifRevision`. The tool count, schemas and permissions are unchanged.
