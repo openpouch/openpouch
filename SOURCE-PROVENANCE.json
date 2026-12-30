@@ -1,7 +1,7 @@
 {
-  "sourceCommit": "d202bc708db8389286528f5461a186d1e88c74ff",
-  "sourcePackageVersion": "0.7.11",
-  "assembledAt": "2026-12-29T09:18:42+00:00",
+  "sourceCommit": "dd4106811dd31e2d7da2a1e100e0a7a3f348d9b4",
+  "sourcePackageVersion": "0.7.12",
+  "assembledAt": "2026-12-30T02:46:45.317877+00:00",
   "publicationVerified": false,
-  "note": "The public source commit above produced the verified GitHub release. This guide revision updates only the documented installation paths, plugin definitions and artifact checks."
+  "note": "Built on the public source commit above. The current tree contains the reviewed capacity wait changes. Check release archives separately."
 }

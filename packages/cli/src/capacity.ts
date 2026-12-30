@@ -102,6 +102,15 @@ const clock = {
   jitter: () => Math.floor(Math.random() * 1001),
 };
 
+// Keep normal cadence until the next check would exceed the original
+// deadline. Spend only a remaining regular poll, never the isolated budget.
+// Leave at least two seconds for a response. Avoid lining up final polls.
+function lastPause(remaining: number, jitter: () => number): number | undefined {
+  const end = Math.floor(remaining) - 2000;
+  if (end < 4000) return;
+  return end - Math.floor(jitter() * Math.min(3, (end - 4000) / 1000));
+}
+
 /** Bounded, cancellable, anonymous GETs only. No queue, claim, upload or
  * retry of a mutation. A fresh ordinary check must confirm the limited lane. */
 export async function nodeAdmission(read: (signal?: AbortSignal) => Promise<unknown>,
@@ -115,6 +124,10 @@ export async function nodeAdmission(read: (signal?: AbortSignal) => Promise<unkn
   let checking = false;
   let polls = 0;
   let confirmations = 0;
+  let finalRead = false;
+  let staggered = false;
+  let followed = false;
+  const short = seconds !== undefined && seconds >= 10 && seconds <= 120;
   const started = timer.now();
   const maxReads = seconds !== undefined && seconds > 300 ? 62 : 32;
   for (;;) {
@@ -153,16 +166,38 @@ export async function nodeAdmission(read: (signal?: AbortSignal) => Promise<unkn
       // repeatedly disappears. An unconfirmed alternate never permits upload.
       confirmations++;
       checking = true;
+      // Concurrent clients can see the same offer. With explicit time to
+      // wait, spread only the second read. No project data has been sent.
+      const remaining = until - timer.now();
+      const spread = short && remaining >= 6000
+        ? Math.floor(timer.jitter() * (confirmations === 1 ? 1.5 : 3.5)) : 0;
+      staggered = spread > 0;
+      if (staggered) {
+        try { await timer.pause(spread, signal); }
+        catch (e) { if (signal?.aborted) return "cancelled"; throw e; }
+      }
       continue;
     }
+    const recheck: boolean = checking && staggered && !followed && confirmations === 1
+      && (state.dynamic === "busy" || state.dynamic === "full") && until - timer.now() >= 4000;
+    if (recheck) followed = true;
     checking = false;
     if (seconds === undefined) return state;
     // Space checks further apart for the extended budget. The two
     // observations cost two reads and confer no reservation.
     const cadence = timer.now() - started >= 300000 ? 20000 : 10000;
     const sustained = seconds > 2100 && cadence === 20000 ? 55000 : cadence * 2;
-    const ms = (confirmingRoom ? 20000 : extended ? sustained : cadence) + timer.jitter();
-    if (until - timer.now() <= ms) return "timeout";
+    let ms = recheck ? 1400 + 2 * timer.jitter()
+      : (confirmingRoom ? 20000 : extended ? sustained : cadence) + timer.jitter();
+    const remaining = until - timer.now();
+    if (remaining <= ms) {
+      // Preserve the extended two-snapshot rule. At most 30/60 normal reads.
+      if (extended || finalRead || polls - confirmations >= maxReads - 2) return "timeout";
+      const last = lastPause(remaining, () => timer.jitter());
+      if (last === undefined) return "timeout";
+      finalRead = true;
+      ms = last;
+    }
     try { await timer.pause(ms, signal); }
     catch (e) { if (signal?.aborted) return "cancelled"; throw e; }
   }
@@ -180,6 +215,7 @@ export async function revisionAdmission(read: (signal: AbortSignal) => Promise<u
   // service's two 6 s HTTP reads, never a delayed poll or a repeated write.
   const started = timer.now(), until = started + (seconds ?? 12) * 1000;
   let compatible = false;
+  let finalRead = false;
   for (let reads = 0; reads < 60; reads++) {
     if (signal?.aborted) return "cancelled";
     const left = until - timer.now();
@@ -206,8 +242,16 @@ export async function revisionAdmission(read: (signal: AbortSignal) => Promise<u
     if (state === "open" || state === "disabled" || state === "unavailable") return state;
     if (state !== "busy" && state !== "full") return "unknown";
     if (seconds === undefined) return state;
-    const ms = (timer.now() - started >= 300000 ? 20000 : 10000) + timer.jitter();
-    if (reads === 59 || until - timer.now() <= ms) return "timeout";
+    if (reads === 59) return "timeout";
+    let ms = (timer.now() - started >= 300000 ? 20000 : 10000) + timer.jitter();
+    const remaining = until - timer.now();
+    if (remaining <= ms) {
+      if (finalRead) return "timeout";
+      const last = lastPause(remaining, () => timer.jitter());
+      if (last === undefined) return "timeout";
+      finalRead = true;
+      ms = last;
+    }
     try { await timer.pause(ms, signal); }
     catch { return signal?.aborted ? "cancelled" : "unknown"; }
   }

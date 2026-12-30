@@ -232,6 +232,192 @@ describe("bounded capacity wait", () => {
   });
 });
 
+describe("two consecutive readings for one short isolated offer", () => {
+  function logged(jitter = 1000) {
+    const times: number[] = [];
+    const timer = { ...clock(), jitter: () => jitter };
+    function run(states: unknown[], seconds?: number, eligible = true) {
+      return nodeAdmission(async () => {
+        times.push(timer.now());
+        if (!states.length) throw new Error("unexpected request");
+        return states.shift();
+      }, { candidate: async () => eligible,
+        ...(seconds === undefined ? {} : {waitForCapacitySeconds: seconds}) }, timer);
+    }
+    return { run, timer, times };
+  }
+
+  it.each([undefined, 1, 9, 121, 300, 301, 900, 901, 2700])("keeps the previous confirmation at %s", async seconds => {
+    const f = logged();
+    expect(await f.run([offer, offer], seconds)).toEqual({ ...offer, dynamic: "open" });
+    expect(f.times).toEqual([0, 0]);
+  });
+  it.each([10, 24, 120])("spreads the confirmation only after the offer, budget %i", async seconds => {
+    const f = logged();
+    expect(await f.run([offer, offer], seconds)).toEqual({ ...offer, dynamic: "open" });
+    expect(f.times).toEqual([0, 1500]);
+  });
+  it("does not make the sole project wait for a normal opening or an invalid gate", async () => {
+    for (const value of [free, { ...offer, anonymous: false }]) {
+      const f = logged();
+      expect(await f.run([value], 24)).toEqual(value.anonymous ? free : { ...full, anonymous: false });
+      expect(f.times).toEqual([0]);
+    }
+    const f = logged();
+    expect(await f.run([offer, free], 24, false)).toEqual(free);
+    expect(f.times).toEqual([0, 11000]);
+  });
+  it.each([busy, full])("keeps all checks before the unique upload when the first offer disappears %#", async closed => {
+    const f = logged();
+    const sequence = [offer, closed, offer, closed, free];
+    expect(await f.run(sequence, 24)).toEqual(free);
+    expect(f.times).toEqual([0, 1500, 4900, 8400, 19400]);
+    expect(sequence).toEqual([]);
+  });
+  it("never confirms more than two restricted offers and keeps looking for ordinary room", async () => {
+    const f = logged();
+    const sequence = [offer, busy, offer, full, offer, busy, offer, offer, free];
+    expect(await f.run(sequence, 120)).toEqual(free);
+    expect(f.times).toEqual([0, 1500, 4900, 8400, 19400, 30400, 41400, 52400, 63400]);
+  });
+  it("can finish without pacing at zero jitter", async () => {
+    const f = logged(0);
+    expect(await f.run([offer, full, offer, offer], 24)).toEqual({ ...offer, dynamic: "open" });
+    expect(f.times).toEqual([0, 0, 10000, 10000]);
+  });
+  it("does not spend a confirmation on the wrong kind of opening", async () => {
+    const f=logged();
+    expect(await f.run([offer, free], 120)).toEqual(free);
+    expect(f.times).toEqual([0, 1500]);
+    const g=logged();
+    expect(await g.run([offer, { ...full, anonymous: false }], 120)).toEqual({ ...full, anonymous: false });
+    expect(g.times).toEqual([0, 1500]);
+  });
+  it("uses the same deadline during inspection", async () => {
+    for (const [spent, requests] of [[4000, 2], [4001, 2], [9999, 2], [10000, 1]] as const) {
+      const f = logged();
+      const decision = await nodeAdmission(async () => {
+        f.times.push(f.timer.now());
+        return offer;
+      }, { candidate: async () => { await f.timer.pause(spent); return true; }, waitForCapacitySeconds: 10 }, f.timer);
+      expect(f.times).toHaveLength(requests);
+      expect(f.timer.now()).toBe(spent === 4000 ? 5500 : spent);
+      if (spent === 10000) expect(decision).toBe("timeout");
+      else expect(decision).toEqual({ ...offer, dynamic: "open" });
+    }
+  });
+  it.each([1, 2, 3])("stops a cancellation at pause %i before the next read", async at => {
+    const controller = new AbortController();
+    const f = logged();
+    const readings = [offer, busy, offer, offer];
+    let steps = 0;
+    const timer = { ...f.timer, pause: async (by: number, signal?: AbortSignal) => {
+      expect(signal).toBe(controller.signal);
+      if (++steps === at) { controller.abort(); throw new Error("cancel"); }
+      await f.timer.pause(by);
+    }};
+    expect(await nodeAdmission(async () => readings.shift(), {
+      candidate, waitForCapacitySeconds: 120, signal: controller.signal
+    }, timer)).toBe("cancelled");
+    expect(readings).toHaveLength(4 - at);
+  });
+  it("keeps a second read mandatory and a failed snapshot final", async () => {
+    const f=logged();
+    await expect(f.run([offer, { ...offer, version: 99 }, offer], 24)).rejects.toThrow("availability unknown");
+    expect(f.times).toEqual([0, 1500]);
+    const g=logged();
+    expect(await g.run([offer, busy, full], 10)).toBe("timeout");
+    expect(g.times).toEqual([0, 1500, 4900]);
+  });
+});
+
+describe("using the remaining first-preview wait", () => {
+  function run(seconds: number, reply: (ms: number, n: number) => unknown, delay = 0, jitter = 0) {
+    const dates: number[] = [];
+    const timer = { ...clock(), jitter: () => jitter };
+    const result = nodeAdmission(async () => {
+      dates.push(timer.now());
+      await timer.pause(delay);
+      return reply(timer.now(), dates.length);
+    }, {candidate, waitForCapacitySeconds: seconds}, timer);
+    return { dates, result, timer };
+  }
+
+  it.each([busy, full])("uses a ten-second budget even when the ordinary cadence is longer %#", async blocked => {
+    for (const jitter of [0, 500, 1000]) {
+      const t = run(10, ms => ms < 5000 ? blocked : free, 100, jitter);
+      expect(await t.result).toEqual(free);
+      expect(t.dates).toEqual([0, 8000 - 3 * jitter]);
+    }
+  });
+  it.each([10, 20, 30, 120, 200, 320, 480, 600])("can still check near the end of %i seconds", async seconds => {
+    const t = run(seconds, ms => ms >= seconds * 1000 - 4000 ? free : full, 0, 0);
+    expect(await t.result).toEqual(free);
+    expect(t.dates.at(-1)).toBe(seconds * 1000 - 2000);
+    expect(t.dates.length).toBeLessThanOrEqual(seconds <= 300 ? 30 : 60);
+  });
+  it("uses the last opening on the isolated lane only after two valid observations", async () => {
+    const t = run(10, (_, n) => n === 1 ? full : offer);
+    expect(await t.result).toEqual({ ...offer, dynamic: "open" });
+    expect(t.dates).toEqual([0, 8000, 8000]);
+    const g = run(10, (_, n) => n === 2 ? offer : full);
+    expect(await g.result).toBe("timeout");
+    expect(g.dates).toEqual([0, 8000, 8000]);
+  });
+  it("does not squeeze in a last check without time for a useful response", async () => {
+    for (const [seconds, jitter, delay] of [[1, 0, 0], [3, 0, 0], [5, 0, 0], [6, 1000, 1], [10, 500, 4001]]) {
+      const t = run(seconds!, () => full, delay!, jitter!);
+      expect(await t.result).toBe("timeout");
+      expect(t.dates).toEqual([0]);
+    }
+  });
+  it("never asks a third time after a final denial or an error", async () => {
+    for (const value of [full, busy, { ...full, anonymous: false }, { ...full, version: 3 }]) {
+      const t = run(10, (_, n) => n === 1 ? full : n === 2 ? value : free);
+      if (value.version !== 1) await expect(t.result).rejects.toThrow("availability unknown");
+      else expect(await t.result).toEqual(value.anonymous ? "timeout" : value);
+      expect(t.dates).toEqual([0, 8000]);
+    }
+  });
+  it.each([6, 7, 8, 9, 10, 300, 301, 600, 900])("leaves a response window with jitter, budget %i", async seconds => {
+    for (const jitter of [0, 1, 237, 500, 999, 1000]) {
+      const t = run(seconds, () => full, 0, jitter);
+      expect(await t.result).toBe("timeout");
+      expect(t.dates.length).toBeLessThanOrEqual(seconds > 300 ? 60 : 30);
+      for (let i = 1; i < t.dates.length; i++) {
+        const previous = t.dates[i - 1]!, gap = t.dates[i]! - previous;
+        const normal = (previous < 300000 ? 10000 : 20000) + jitter;
+        if (gap === normal) continue;
+        expect(i).toBe(t.dates.length - 1);
+        expect(previous + normal).toBeGreaterThanOrEqual(seconds * 1000);
+        expect(gap).toBeGreaterThanOrEqual(4000);
+        expect(t.dates[i]!).toBeLessThanOrEqual(seconds * 1000 - 2000);
+      }
+    }
+  });
+  it("respects the original deadline and cancellation inside or after the final pause", async () => {
+    const f = run(10, (_, n) => n === 1 ? full : free, 2000);
+    expect(await f.result).toBe("timeout");
+    expect(f.dates).toEqual([0, 8000]);
+    for (const step of ["sleep", "read", "late"]) {
+      const abort = new AbortController();
+      let n = 0;
+      const timer = clock();
+      const result = await nodeAdmission(async () => {
+        if (++n === 1) return full;
+        if (step === "read") abort.abort();
+        return free;
+      }, {candidate, waitForCapacitySeconds: 10, signal: abort.signal},
+      { ...timer, pause: async (by: number) => {
+        if (step === "sleep") abort.abort();
+        await timer.pause(step === "late" ? 10000 : by);
+      } });
+      expect(result).toBe(step === "late" ? "timeout" : "cancelled");
+      expect(n).toBe(step === "read" ? 2 : 1);
+    }
+  });
+});
+
 describe("predicting an isolated Node preview", () => {
   async function check(pkg: unknown, src: string, extra?: string, bytes = 48) {
     const dir = await mkdtemp(join(tmpdir(),"op-profile-"));
@@ -265,6 +451,40 @@ describe("predicting an isolated Node preview", () => {
 });
 
 describe("bounded exact revision wait", () => {
+  it.each([10, 20, 120, 600])("checks a late opening with exactly one authenticated target at %i", async seconds => {
+    const t = clock(), dates: number[] = [];
+    const result = await revisionAdmission(async s => {
+      expect(s.aborted).toBe(false);
+      dates.push(t.now());
+      return t.now() >= seconds * 1000 - 4000 ? "open" : "full";
+    }, seconds, undefined, t);
+    expect(result).toBe("open");
+    expect(dates.at(-1)).toBe(seconds * 1000 - 2000);
+    expect(dates.length).toBeLessThanOrEqual(60);
+  });
+  it("only waits for the same ordinary lane when the earlier host has no exact route", async () => {
+    const t = clock(), dates: number[] = [];
+    let privateReads = 0;
+    const result = await revisionAdmission(async () => { privateReads++; return "hosted-legacy"; },
+      10, undefined, t, async () => { dates.push(t.now()); return offer; });
+    expect(result).toBe("timeout");
+    expect(privateReads).toBe(1);
+    expect(dates).toEqual([0, 8000]);
+  });
+  it("preserves the original target deadline during the last owner check", async () => {
+    for (const cancelled of [false, true]) {
+      const t = clock(), controller = new AbortController();
+      let reads = 0;
+      const result = await revisionAdmission(async () => {
+        if (++reads === 1) return "busy";
+        if (cancelled) controller.abort();
+        await t.pause(2000);
+        return "open";
+      }, 10, controller.signal, t);
+      expect(reads).toBe(2);
+      expect(result).toBe(cancelled ? "cancelled" : "timeout");
+    }
+  });
   it("uses a single shared read budget on a confirmed earlier hosted release",async()=>{
     const t=clock();
     const at:number[]=[];
@@ -316,7 +536,10 @@ describe("bounded exact revision wait", () => {
     expect(at[0]).toBe(0);
     expect(at.length).toBeLessThanOrEqual(60);
     expect(at.at(-1)).toBeLessThan(seconds*1000);
-    for(let i=1;i<at.length;i++) expect(at[i]! - at[i-1]!).toBe(at[i-1]!<300000 ? 10000 : 20000);
+    for (let i = 1; i < at.length; i++) {
+      const start = at[i-1]!, normal = start < 300000 ? 10000 : 20000;
+      expect(at[i]).toBe(start + normal < seconds * 1000 ? start + normal : seconds * 1000 - 2000);
+    }
   });
   it("only allows a live open decision and ignores time spent after the deadline",async () => {
     const timer = clock();

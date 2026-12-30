@@ -8,6 +8,8 @@ Require a non-redirected 200 with a bounded 4096-byte UTF-8 JSON object, exactly
 
 ## Guest capacity read
 
+Client 0.7.12 can use a remaining ordinary read near the end of a requested wait of up to 900 seconds. A short wait on a new guest preview can stagger the second check of an eligible restricted offer. See [the intervals and caps](CLI.md#new-anonymous-node-preview-during-temporary-pressure). The clock, cancellation, read limits and single-upload guard also apply to these checks.
+
 Client 0.7.9 keeps `validWait(seconds: number, guest = false): boolean` strict. Accept integers in 1 through 900 or through 2700 only with `guest` true. `nodeAdmission(read, opts, timer?)` performs [bounded reads](CLI.md#new-anonymous-node-preview-during-temporary-pressure) with the existing public availability shape and anonymous adapter. Return validated availability or a local timeout or cancellation. Throw on invalid budgets or unusable replies. No change to HTTP paths, payloads, result codes or the one authorized upload. The guest-specific bound in [error output](SCHEMAS.md#optional-wait-in-a-new-guest-preflight) is a client capability. It never grants access.
 
 ## Client checks before an exact update
