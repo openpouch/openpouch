@@ -2,7 +2,7 @@
 
 ## When a new upload could replace local history
 
-For the default hosted instant lane, without a name, exact target or explicit guest wait, a plain upload now checks local preview history before admission. This applies to CLI 0.7.11 and the same MCP deploy operation. A project claim file or a latest hosted preview record triggers the guard. Owner notes, a saved preview, a one-time extension, missing evidence, inconsistent metadata or an inconclusive status check stop the new upload. An initialized manifest on its own remains compatible with prior new previews. Check the link with the user if the history is missing. A separate selected build folder must also pass the project check.
+For the default hosted instant lane, without a name, exact target or explicit guest wait, a plain upload now checks local preview history before admission. This applies to CLI 0.7.12 and the same MCP deploy operation. A project claim file or a latest hosted preview record triggers the guard. Owner notes, a saved preview, a one-time extension, missing evidence, inconsistent metadata or an inconclusive status check stop the new upload. An initialized manifest on its own remains compatible with prior new previews. Check the link with the user if the history is missing. A separate selected build folder must also pass the project check.
 
 Only a coherent guest receipt permits the [two read checks](API.md#is-the-last-public-preview-still-temporary), before capacity and again before upload. A concurrent change can still occur after the last read. `previous-link` has exit 5, `error.preflight.uploaded: false` and no suggested retry. An invalid local file, permission problem, changed selection or cancellation may instead stop earlier. Keep the existing folder. [Recover access first](WORKFLOWS.md#continue-with-a-different-agent). An intentional repeat while still temporary creates a separate URL.
 
@@ -45,9 +45,9 @@ When required protection, previously confirmed protection or a reported setting 
 
 For a link that must remain awake, use the reviewed `--app NAME --update-only SLUG --if-revision REVISION --always-on` on an eligible Node app after permission and capacity checks. Never combine this request with `--wait-for-capacity`. Omission leaves behavior to the server. An older host can lose a reservation on a name-only update. No new flag or request header.
 
-**Derived from:** `packages/cli/src/` (actual implementation) · **As of:** 2026-12-29 (0.7.11 source) · Built: `availability`, `deploy`, `list`, `delete`, `signup`, `activate`, `whoami`, `upgrade`, `data`, `init`, `inspect`, `plan`, `preview`, `prod`, `approve`, `verify`, `logs`, `rollback`, `feedback` (+ `--version`/`-v`/`version`, `help [command]`). The MCP server (BUILT, see MCP.md) wraps these same command functions. Account/API-key/quota subsystem (B3, SSOT D16): full spec in [ACCOUNTS.md](ACCOUNTS.md).
+**Derived from:** `packages/cli/src/` (actual implementation) · **As of:** 2026-12-30 (0.7.12 source) · Built: `availability`, `deploy`, `list`, `delete`, `signup`, `activate`, `whoami`, `upgrade`, `data`, `init`, `inspect`, `plan`, `preview`, `prod`, `approve`, `verify`, `logs`, `rollback`, `feedback` (+ `--version`/`-v`/`version`, `help [command]`). The MCP server (BUILT, see MCP.md) wraps these same command functions. Account/API-key/quota subsystem (B3, SSOT D16): full spec in [ACCOUNTS.md](ACCOUNTS.md).
 
-For the pinned CLI, follow the [0.7.11 installation guide](HARNESSES.md#use-the-0711-release) and verify `openpouch --version`. npm 0.4.0 lacks the availability and exact-update commands.
+For the pinned CLI, follow the [0.7.12 installation guide](HARNESSES.md#use-the-0712-release) and verify `openpouch --version`. npm 0.4.0 lacks the availability and exact-update commands.
 
 ## Invocation & global behavior
 

@@ -8,7 +8,7 @@ Keep the original project and its deployment history. If someone has the URL alr
 2. Follow [the existing verified update workflow](#continue-from-an-older-client). Keep the original URL, check the owning account and revision and get approval. Preserve any state first. Wait until live rooms and sessions are safe to interrupt. If the account does not contain the exact link, stop. A similar name is insufficient.
 3. For an intentionally separate URL use a separately reviewed clean project folder with permission. Preserve the old working copy. Never remove its history to make a preflight pass. Check it for secrets before using any other folder.
 
-In hosted CLI and MCP 0.7.11, `previous-link` can appear before checking new capacity even when no name was provided. A still-temporary unclaimed preview can allow another plain upload. This does not update the existing URL.
+In hosted CLI and MCP 0.7.12, `previous-link` can appear before checking new capacity even when no name was provided. A still-temporary unclaimed preview can allow another plain upload. This does not update the existing URL.
 
 ## One attempt during sustained pressure
 
@@ -21,7 +21,9 @@ For a **new** anonymous Node demo on the hosted service, review the project, pri
 
 This checks availability and makes at most one upload. There is no reservation. If the check ends without room, explain that the source remains local. Keep it intact. If a submission could have happened, resolve its outcome before doing anything else. Avoid blind retries, even when the response says 503. On success check the actual link and an intended action before sharing.
 
-**First project made with npm?** In 0.7.11, a small standalone Node HTTP server can still be eligible with the default test placeholder and a matching empty npm v3 lockfile. Keep the original files. The [local check](CLI.md#capacity-before-the-archive) and a fresh offer from the service both matter. A project with dependencies needs ordinary capacity. A shared link needs the [update workflow](CLI.md#when-an-update-meets-a-live-request).
+**First project made with npm?** In 0.7.12, a small standalone Node HTTP server can still be eligible with the default test placeholder and a matching empty npm v3 lockfile. Keep the original files. The [local check](CLI.md#capacity-before-the-archive) and a fresh offer from the service both matter. A project with dependencies needs ordinary capacity. A shared link needs the [update workflow](CLI.md#when-an-update-meets-a-live-request).
+
+With an explicitly chosen wait, 0.7.12 can check once more near the deadline when there is time. A check does not reserve a place. Keep one upload in flight. If a response goes missing, verify the original result first.
 
 ## When a hosted update stops before upload
 
@@ -61,7 +63,7 @@ With client 0.7.5 a [previous-link stop](CLI.md#a-name-after-a-previous-preview)
 
 Read the effective setting from the deployment reply or the same revision in the authenticated list. If the result is unclear, stop and investigate privately. Keep the link and evidence. Avoid automatic retries, creating a new name, releasing a reservation or using a different account. Confirm health independently.
 
-**As of:** 2026-12-29 (0.7.11 client source) · derived from the actual CLI/MCP code in this repo. On any conflict, the code + tests win and this doc must be fixed.
+**As of:** 2026-12-30 (0.7.12 client source) · derived from the actual CLI/MCP code in this repo. On any conflict, the code + tests win and this doc must be fixed.
 
 openpouch's surfaces (CLI, MCP, `AGENTS.md`, `llms.txt`) list *verbs*. This doc lists the **workflows** — the ordered sequences those verbs combine into — so an agent runs a recipe, not a guess. R9 ("agent-legibility") treats this as a standing requirement: every multi-step thing an agent should do has a named recipe here, written so any harness can follow it.
 
@@ -362,4 +364,4 @@ For a fresh, anonymous Node preview on the hosted service, an agent with permiss
 
 ## Wait for an existing Node update
 
-With an authorized replacement and a verified account, follow [the 0.7.11 update procedure](CLI.md#waiting-for-an-owned-node-update). For live games [check active rooms](#update-a-multiplayer-game-at-the-same-url) and skip the optional wait. Preserve the exact URL and reviewed revision. An anonymous capacity read can only delay an update. Check who owns the link again after waiting. On timeout, stop and preserve the original. Never switch to a new name to avoid a refusal.
+With an authorized replacement and a verified account, follow [the 0.7.12 update procedure](CLI.md#waiting-for-an-owned-node-update). For live games [check active rooms](#update-a-multiplayer-game-at-the-same-url) and skip the optional wait. Preserve the exact URL and reviewed revision. An anonymous capacity read can only delay an update. Check who owns the link again after waiting. On timeout, stop and preserve the original. Never switch to a new name to avoid a refusal.

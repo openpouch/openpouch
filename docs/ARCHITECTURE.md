@@ -6,7 +6,7 @@
 
 ## Checking before the first upload
 
-The [verified 0.7.11 CLI and MCP tools](HARNESSES.md#use-the-0711-release) share `instantCommand` and `nodeAdmission`. A caller sets an optional budget on a fresh anonymous hosted Node deployment. Public reads, timing and cancellation stay on the client. A second ordinary observation for budgets above 900 seconds can catch a revoked opening. A separate restricted opportunity must meet its own rules. A check holds no server lock, project or place. The command checks the project and credentials again before the only possible POST. There is no background dispatch, retry, new endpoint, new service or change to runtime admission.
+The [verified 0.7.12 CLI and MCP tools](HARNESSES.md#use-the-0712-release) share `instantCommand` and `nodeAdmission`. A caller sets an optional budget on a fresh anonymous hosted Node deployment. Public reads, timing and cancellation stay on the client. A second ordinary observation for budgets above 900 seconds can catch a revoked opening. A separate restricted opportunity must meet its own rules. A check holds no server lock, project or place. The command checks the project and credentials again before the only possible POST. There is no background dispatch, retry, new endpoint, new service or change to runtime admission.
 
 ## Hosted exact update check
 
@@ -14,7 +14,7 @@ The [verified 0.7.11 CLI and MCP tools](HARNESSES.md#use-the-0711-release) share
 
 The CLI and MCP share the validated evidence writer in `packages/core/src/evidence-io.ts`. It derives a [target-specific recovery command](CLI.md#confirm-the-environment-after-a-handoff) from the newest deployment. The release builder injects the client version, and the CLI reuses the same command formatter after instant deployment. The provider selection defaults and service API stay unchanged.
 
-Architecture of the 0.5.0 service and 0.7.11 clients. Availability, account, checkout and runtime settings depend on the target service. Check the running service separately.
+Architecture of the 0.5.0 service and 0.7.12 clients. Availability, account, checkout and runtime settings depend on the target service. Check the running service separately.
 
 The CLI and MCP server run locally. Both call the same command handlers; MCP exposes 19 tools and deliberately no approve tool. The core package defines strict manifest/policy/evidence schemas, policy decisions, signing payloads and the provider interface. Three adapters connect to Render, Vercel and openpouch-run. The instant lane's server, run-d, is included in this repository; the optional governed lane controls the user's own provider service.
 

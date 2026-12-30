@@ -2,7 +2,7 @@
   "mcpServers": {
     "openpouch": {
       "command": "npx",
-      "args": ["--yes", "--package=https://github.com/openpouch/openpouch/releases/download/v0.7.11/openpouch-mcp-0.7.11.tgz", "openpouch-mcp"]
+      "args": ["--yes", "--package=https://github.com/openpouch/openpouch/releases/download/v0.7.12/openpouch-mcp-0.7.12.tgz", "openpouch-mcp"]
     }
   }
 }
