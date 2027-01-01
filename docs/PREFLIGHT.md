@@ -165,6 +165,8 @@ The object is added only after the normal owner checks succeed for a dynamic pro
 
 4. **Skip the wait for games.** Stop if sessions are live or unclear. Do not rely on the checker to detect games, a pending write, settings, sessions or a client version. If an earlier transfer has an uncertain result, stop and review the original state with the owner. Never replay a request. If another option is required, keep it and skip this wait. With permission for a single exact revision and enough time, use the [private update check](CLI.md#waiting-for-an-owned-node-update) supported by the 0.7.12 client. Keep the reviewed name, URL, revision and any required health path. The delivery can still be rejected. Check the original URL, result, behavior and new revision before reporting success.
 
+The 120-second suggestion is a short check. Even a 900-second maximum in the hint does not establish that the link or caller has that much time. Check both separately. Use the longer wait only on an existing named app. Before the first transfer, use the [longer CLI window](CLI.md#waiting-for-an-owned-node-update) only with explicit permission for that duration, a fixed reviewed revision and no risk of a session starting. Rule out sessions through verification and allow extra time for packaging, upload, build, start and checks. Choose one window. Never queue a second command.
+
 ## Check an update at the original address
 
 For multiplayer, [protect live matches first](WORKFLOWS.md#update-a-multiplayer-game-at-the-same-url). A successful local comparison checks the target. It cannot confirm whether a game is empty. Defer the update when in doubt.

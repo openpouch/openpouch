@@ -513,8 +513,12 @@ Skip the wait for a live game. A capacity check cannot establish that matches fi
 **New in the 0.7.0 client.** Check the installed version before using this option. Use a server supporting the authenticated [update check](API.md#owned-update-capacity) or the narrow hosted compatibility case below. The earlier 0.6.0 installers only allow the wait on new previews. Get the exact link, name and current revision with `openpouch list --json` from the owning account. Compare the source and build with the owner, check backups and agree on a safe time to replace the process. The URL can stay fixed while live matches or process memory disappear. When the game has active rooms, wait for the rooms to finish.
 
 ```sh
-openpouch deploy . --app "$APP" --update-only "$SLUG" --if-revision "$REVIEWED_REVISION" --wait-for-capacity 120 --json
+openpouch deploy . --app "$APP" --update-only "$SLUG" --if-revision "$REVIEWED_REVISION" --wait-for-capacity 120 --redact-secrets --json
 ```
+
+**Choose one window before you start.** For a stopped, non-interactive Node demo you already own and have named on 0.7.12, a two-minute check can end while the service is still full. With approval to wait up to 15 minutes, replace `120` with `900` in the same foreground command. Run it once. It may proceed to upload immediately if the check passes. The check reserves no space and may finish early. Keep the project files fixed. Check actual link expiry and your command timeout separately. Both must cover the wait, packaging, upload, build, start and verification. The checker may show a 900-second maximum even when less time remains.
+
+Skip this wait for games or if anyone is connected or could start a session before verification finishes. A stopped process can wake while you wait. A revision check protects the reviewed code base. Live sessions need their own safeguards. Stop on a conflict, cancellation or timeout. If an upload might have started, inspect the original record and service privately before deciding what happened. Never send another upload to check.
 
 Use the reviewed local handoff or an explicit reviewed revision for a fresh checkout. The owning account must still have the same live dynamic URL, current revision and exact update support. Keep the existing name or choose one unused name for an unnamed link. Preserve environment, volume and always-on settings. Omit `--env-file`, `--var`, `--volume` and `--always-on`. An optional health path still applies. See [the default check from client 0.7.8](#check-a-hosted-update-before-packaging) for eligible hosted exact updates without the wait flag.
 
